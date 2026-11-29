@@ -43,12 +43,12 @@ function seedJobs(sb: Sandbox, effort: string, dollars: number[], harness = 'fak
   sb.seed(events)
 }
 
-test('prior is scaled by effort: xhigh quotes 15x medium, low half', async () => {
+test('prior is scaled by effort: xhigh quotes 15x medium, low is medium', async () => {
   const sb = sandbox().at('2026-11-15T01:00:00Z')
   expect(await quote(sb, 'medium')).toBe('$0.10 (prior; fewer than 5 samples)')
   expect(await quote(sb, 'high')).toBe('$0.30 (prior; fewer than 5 samples)')
   expect(await quote(sb, 'xhigh')).toBe('$1.50 (prior; fewer than 5 samples)')
-  expect(await quote(sb, 'low')).toBe('$0.05 (prior; fewer than 5 samples)')
+  expect(await quote(sb, 'low')).toBe('$0.10 (prior; fewer than 5 samples)')
 }, 60000)
 
 test('Muse (meta) rows follow their own effort curve, not the Claude one', async () => {

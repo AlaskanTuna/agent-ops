@@ -28,15 +28,15 @@ export interface Estimate {
  *   omp fixed-effects fit: xhigh 30x (one model, wide error)
  * Chosen: high 3x (inside the 1.1x to 3.8x pairs, near the 2.8x fit) and
  * xhigh 15x (observed 16x to 18x, the fit says 30x). The xhigh figure rests
- * on one model. `low` has no paid samples and is a guess; max has none
- * either and is set a little above xhigh. Muse (harness meta) does not
+ * on one model. `low` has no paid samples, so it is treated as medium (never below it);
+ * max has none either and is set a little above xhigh. Muse (harness meta) does not
  * follow this curve, so it has its own row: muse-spark edit xhigh median
  * $0.036 (n 174) vs high $0.052 (n 27), test 0.016 vs 0.041, implementation
  * 0.050 vs 0.047. High cost about 1.4x xhigh, and medium has no samples.
  * Unknown or empty effort counts as medium. A walk-forward backtest of
  * these numbers is in the commit message.
  */
-export const EFFORT_MULTIPLIER: Record<string, number> = { low: 0.5, medium: 1, high: 3, xhigh: 15, max: 18 }
+export const EFFORT_MULTIPLIER: Record<string, number> = { low: 1, medium: 1, high: 3, xhigh: 15, max: 18 }
 const EFFORT_MULTIPLIER_BY_HARNESS: Record<string, Record<string, number>> = {
   meta: { low: 1, medium: 1, high: 1.4, xhigh: 1, max: 1 }
 }
