@@ -91,6 +91,28 @@ function writeBlock(root: string, block: string): void {
   }
 }
 
+/**
+ * A chain that ends before any job_start (a busy trial slot, a pinned model
+ * that cannot run) still leaves one ledger event, so `wait`, `ack` and
+ * `incident add --job` find it instead of reporting an unknown job.
+ */
+function recordNoAttempt(root: string, dir: string, detail: string): void {
+  const { caller, session } = detectCaller()
+  appendEvent({
+    v: 1,
+    ts: nowIso(),
+    event: 'chain_end',
+    id: newId(),
+    job: root,
+    root,
+    outcome: 'no_attempt',
+    detail,
+    caller,
+    ...(session !== undefined ? { session } : {}),
+    repo: repoName(dir)
+  })
+}
+
 /** Render the live block through the same ledger path a later `wait` would use. */
 function liveBlock(
   root: string,
@@ -147,7 +169,8 @@ export async function runDetached(o: RunOptions, passthrough: string[]): Promise
   // A cold start (catalog load, data-class lookup) can take well over 5 s
   // before the chain writes its lease, so wait up to 60 s.
   while (Date.now() - start < 60000) {
-    if (existsSync(leasePath(root))) {
+    // A chain that refused or failed before it took a lease leaves its block.
+    if (existsSync(leasePath(root)) || existsSync(join(dataDir(), 'logs', `${root}.block`))) {
       seen = true
       break
     }
@@ -250,6 +273,8 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
     console.log(block)
     return { code: 3, block, root: o.root ?? '' }
   }
+  // --pin never uses another model: remember the row it names.
+  const pinnedRow: CatalogRow | undefined = o.pin ? startRow : undefined
   const pickInput = (): PickInput => ({
     kind: o.kind,
     startTier: o.startTier ?? startRow?.tier,
@@ -325,6 +350,31 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
   if (o.startEffort !== undefined && startRow) {
     const i = list.findIndex((c) => c.row.harness === startRow.harness && c.row.model === startRow.model)
     if (i >= 0) list[i] = { ...list[i], effort: o.startEffort }
+  }
+  if (pinnedRow && !(list[0]?.row.harness === pinnedRow.harness && list[0]?.row.model === pinnedRow.model)) {
+    // The pinned row dropped out of the list (cooling, not routable for this
+    // chunk). The list now holds other models: use none of them.
+    const key = `${pinnedRow.harness}/${pinnedRow.model}`
+    const pinRoot = o.root ?? newId()
+    const cooling = coolingOf(readState(nowMs()), pinnedRow)
+    const failedText = cooling
+      ? `FAILED ${cooling.outcome}: ${key} is cooling down until ${formatLocalHM(cooling.until)}; --pin allows no other model`
+      : `REFUSED ${key} is not eligible for this chunk (status, tier, brief size, data class or --no-paid); --pin allows no other model`
+    recordNoAttempt(pinRoot, dir, failedText)
+    const block = liveBlock(
+      pinRoot,
+      { notes: [], failedText },
+      {
+        job: pinRoot,
+        harness: pinnedRow.harness,
+        model: pinnedRow.model,
+        outcome: cooling?.outcome ?? 'refused',
+        attempt: 0
+      }
+    )
+    console.log(block)
+    writeBlock(pinRoot, block)
+    return { code: cooling ? 1 : 3, block, root: pinRoot }
   }
   if (o.pin && list.length > 1) list = list.slice(0, 1)
   if (list.length === 0) {
@@ -413,7 +463,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
     let prevJob = ''
     let activeTrial: string | undefined
     let trialNoted = false
-    let finalJob = o.root ?? ''
+    let finalJob = root
     let finalHarness = ''
     let finalModel = ''
     let finalOutcome = 'unknown'
@@ -458,12 +508,14 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           continue
         }
         const triedText = attempts.map((a) => `${a.harness}/${a.model} (${a.outcome})`).join(', ')
+        const failedText = `FAILED all candidates exhausted. Tried: ${triedText}`
+        if (attempt === 0) recordNoAttempt(root, dir, failedText)
         const block = liveBlock(
           root,
           {
             ...(preFallback ? { preFallback } : {}),
             notes,
-            failedText: `FAILED all candidates exhausted. Tried: ${triedText}`
+            failedText
           },
           liveValues()
         )
@@ -502,8 +554,42 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       const gated = next.row.status === 'trial' && trialStanding(next.row, readLearned(), nowMs()) === 'trial-last'
       const heldKey = trialKey ?? (gated ? gateRowKey : undefined)
       if (heldKey && !takeTrial(heldKey)) {
-        deferred.add(gateRowKey)
-        continue
+        const another = nextCandidate(list, tried, skippedHarness, new Set([...deferred, gateRowKey]))
+        if (another) {
+          deferred.add(gateRowKey)
+          continue
+        }
+        // Nothing else can run (always so with --pin): wait for the slot, for
+        // at most the job's timeout, rather than end with nothing tried.
+        const slotNote = `NOTE waiting for trial slot on ${gateRowKey} (one job at a time until proven)`
+        if (!notes.includes(slotNote)) {
+          notes.push(slotNote)
+          console.error(slotNote)
+        }
+        const waitStart = Date.now()
+        let got = false
+        while (!signal && Date.now() - waitStart < timeoutS * 1000) {
+          await sleepMs(500)
+          if (takeTrial(heldKey)) {
+            got = true
+            break
+          }
+        }
+        if (!got) {
+          const waitedS = Math.round((Date.now() - waitStart) / 1000)
+          const failedText = signal
+            ? `FAILED interrupted by ${signal} while waiting for the trial slot on ${gateRowKey}`
+            : `FAILED ${gateRowKey} is busy: another job held its trial slot for ${waitedS}s (one job at a time until proven). Retry later.`
+          if (attempt === 0) recordNoAttempt(root, dir, failedText)
+          const block = liveBlock(
+            root,
+            { ...(preFallback ? { preFallback } : {}), notes, failedText },
+            { ...liveValues(), harness: next.row.harness, model: next.row.model }
+          )
+          console.log(block)
+          writeBlock(root, block)
+          return { code: signal === 'SIGTERM' ? 143 : signal === 'SIGINT' ? 130 : 1, block, root }
+        }
       }
       attempt += 1
       const job = attempt === 1 ? root : newId()

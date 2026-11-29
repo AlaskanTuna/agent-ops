@@ -187,7 +187,7 @@ fanout status                                             # cooldowns, new model
 fanout report --since 30d                                 # success rate and cost per model
 ```
 
-Task kinds: `transcribe`, `reformat`, `rename`, `summarize`, `extract`, `inventory` start at tier 1; `edit`, `refactor`, `test`, `issue` start at tier 2. See [fanout/README.md](/fanout/README.md) for the data layout, catalog layers and how to add an adapter.
+Task kinds: `transcribe`, `reformat`, `rename`, `summarize`, `extract`, `inventory` start at tier 1; `edit`, `refactor`, `test`, `issue`, `review` start at tier 2 (`review` is read-only: it writes no files). `run` and `pick` refuse any other kind, and an empty brief, with exit 2. See [fanout/README.md](/fanout/README.md) for the data layout, catalog layers and how to add an adapter.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 

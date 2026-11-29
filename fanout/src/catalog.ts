@@ -347,3 +347,15 @@ export function kindInfo(kind: string): KindInfo {
   }
   return { tier: 2, writes: true, prior: [300000, 600000, 30000] }
 }
+
+/** Every kind `run` and `pick` accept, in catalog order. */
+export function kindNames(): string[] {
+  return Object.keys(kindsJson as unknown as Record<string, KindInfo>)
+}
+
+/** The refusal text for a kind outside the catalog, or undefined when it is valid. */
+export function unknownKindMessage(kind: string): string | undefined {
+  const names = kindNames()
+  if (names.includes(kind)) return undefined
+  return `unknown kind ${kind}; valid kinds: ${names.join(', ')}`
+}

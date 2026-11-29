@@ -1,5 +1,6 @@
 import { existsSync, statSync } from 'node:fs'
-import { kindInfo, loadCatalog } from '../catalog'
+import { kindInfo, loadCatalog, unknownKindMessage } from '../catalog'
+import { briefProblem } from '../brief'
 import { adapterFor } from '../adapters/index'
 import { chunkClass, rowClass, upstreamClass } from '../dataclass'
 import { estimate, formatUsd } from '../cost'
@@ -53,8 +54,18 @@ export async function runPick(rawArgs: string[]): Promise<number> {
     console.error(usage())
     return 2
   }
+  const badKind = unknownKindMessage(kind)
+  if (badKind) {
+    console.error(badKind)
+    return 2
+  }
   if (!existsSync(brief)) {
     console.error(`cannot read brief ${brief}`)
+    return 2
+  }
+  const badBrief = briefProblem(brief)
+  if (badBrief) {
+    console.error(badBrief)
     return 2
   }
   const briefBytes = statSync(brief).size
