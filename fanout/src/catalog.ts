@@ -3,6 +3,7 @@ import { parseCsv } from './csv'
 import { orderEfforts } from './effort'
 import { readBenchmarks, type BenchmarkMap } from './benchmarks'
 import type { Billing } from './adapters/types'
+import { harnessConfigured, siblingOf } from './adapters/siblings'
 import { autoCatalogPath, catalogOverridePath, privateCatalogPath } from './paths'
 // @ts-expect-error bun text import: inlined at bundle time, no type declarations
 import bundledCsv from '../catalog/catalog.default.csv' with { type: 'text' }
@@ -307,18 +308,40 @@ export function loadCatalog(): LoadedCatalog {
     }
     wildcards.push({ raw: layerWildcards, layer })
   })
-  for (const { raw, layer } of wildcards) {
-    for (const w of raw) {
-      for (const entry of rows.values()) {
-        if (entry.row.harness !== w.harness) continue
-        if (entry.specLayer >= layer) continue
-        mergeInto(entry.row, { ...w, harness: entry.row.harness, model: entry.row.model })
+  const applyWildcards = (wanted: (harness: string) => boolean): void => {
+    for (const { raw, layer } of wildcards) {
+      for (const w of raw) {
+        if (!wanted(w.harness)) continue
+        for (const entry of rows.values()) {
+          if (entry.row.harness !== w.harness) continue
+          if (entry.specLayer >= layer) continue
+          mergeInto(entry.row, { ...w, harness: entry.row.harness, model: entry.row.model })
+        }
       }
     }
   }
+  // A discovered row of a sibling harness (codex2) takes its tier, status and
+  // efforts from the primary's row (codex) once the primary's own wildcards
+  // have applied. The sibling's wildcards run after, so a `codex2,*` line wins.
+  applyWildcards((h) => siblingOf(h) === undefined)
+  for (const entry of rows.values()) {
+    const sibling = siblingOf(entry.row.harness)
+    if (!sibling || entry.specLayer !== 0) continue
+    const primary = rows.get(`${sibling.primary}/${entry.row.model}`)
+    if (!primary || primary.waiting) continue
+    const { harness, model, effortsSupported } = entry.row
+    Object.assign(entry.row, primary.row, { harness, model })
+    entry.row.efforts = [...primary.row.efforts]
+    entry.row.aliases = [...primary.row.aliases]
+    entry.row.climb = [...primary.row.climb]
+    entry.row.effortsSupported = effortsSupported.length > 0 ? effortsSupported : [...primary.row.effortsSupported]
+  }
+  applyWildcards((h) => siblingOf(h) !== undefined)
   const out: CatalogRow[] = []
   for (const [key, entry] of rows) {
     if (entry.waiting) continue
+    // A sibling harness whose account home is missing is not set up here.
+    if (!harnessConfigured(entry.row.harness)) continue
     const problem = validateFinal(entry.row)
     if (problem) {
       const autoOnly = entry.specLayer === 0

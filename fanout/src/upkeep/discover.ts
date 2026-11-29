@@ -2,6 +2,7 @@ import ignoreText from '../../catalog/discovery-ignore.txt' with { type: 'text' 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { adapterFor } from '../adapters/index'
+import { harnessConfigured, siblingHarnesses } from '../adapters/siblings'
 import { orderEfforts } from '../effort'
 import type { Billing, ModelInfo } from '../adapters/types'
 import { loadCatalog } from '../catalog'
@@ -74,7 +75,7 @@ function autoTier(info: ModelInfo, benchmarks: BenchmarkEntry[]): 1 | 2 | 3 {
 }
 
 function defaultBilling(harness: string, model: string): Billing {
-  if (harness === 'codex' || harness === 'agy') return 'subscription'
+  if (harness === 'codex' || harness === 'codex2' || harness === 'agy') return 'subscription'
   if (harness === 'meta' || harness === 'river' || harness === 'openrouter-fanout' || harness === 'omp') return 'paid'
   if (harness === 'modelscope') return 'per_call'
   if (harness === 'opencode') {
@@ -149,7 +150,11 @@ async function listHarness(harness: string): Promise<Listed> {
 
 export async function runDiscover(): Promise<string> {
   const { rows } = loadCatalog()
-  const harnesses = [...new Set(rows.map((r) => r.harness))].sort()
+  // A sibling harness (codex2) is listed whenever its account home exists, even
+  // before the catalog has a row for it; that is how its first rows appear.
+  const harnesses = [
+    ...new Set([...rows.map((r) => r.harness), ...siblingHarnesses().filter((h) => harnessConfigured(h))])
+  ].sort()
   const catalogKeys = new Set(rows.map((r) => `${r.harness}/${r.model}`))
   const listed = await Promise.all(harnesses.map((h) => listHarness(h)))
   const failed = listed.filter((l) => l.failed !== undefined)
