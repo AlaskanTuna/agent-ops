@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runChain, runDetached } from '../run'
+import { briefProblem } from '../brief'
+import { unknownKindMessage } from '../catalog'
 import { notifyOnce } from '../notify'
 import { findChainRoot } from './ack'
 import { registerCommand } from '../cli'
@@ -95,8 +97,19 @@ export async function runRun(rawArgs: string[]): Promise<number> {
     console.error('--escalate-from cannot be combined with --model or --pin')
     return 2
   }
+  // Refuse before anything detaches or any model is called.
+  const badKind = unknownKindMessage(kind)
+  if (badKind) {
+    console.error(badKind)
+    return 2
+  }
   if (!existsSync(brief)) {
     console.error(`cannot read brief ${brief}`)
+    return 2
+  }
+  const badBrief = briefProblem(brief)
+  if (badBrief) {
+    console.error(badBrief)
     return 2
   }
   if (detach) {
