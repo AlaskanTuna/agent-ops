@@ -3,10 +3,10 @@ import { join } from 'node:path'
 import { type Adapter, type Usage } from './adapters/types'
 import { type CatalogRow, kindInfo, loadCatalog } from './catalog'
 import { LEDGER_WINDOW_MS, nowMs } from './clock'
-import { readEvents } from './events'
+import { readEvents, type FanoutEvent } from './events'
 import { runDir } from './paths'
 
-export type EstimateBasis = 'prior' | 'history' | 'per_call'
+export type EstimateBasis = 'prior' | 'history' | 'history_scaled' | 'per_call'
 
 export interface Estimate {
   usd?: number
@@ -16,21 +16,90 @@ export interface Estimate {
   samples: number
 }
 
-export function estimate(row: CatalogRow, kind: string, o?: { maxTurns?: number }): Estimate | undefined {
+/**
+ * Cost of a paid job relative to the same job at `medium` effort, measured on
+ * the ledger (paid jobs since 2026-11-15, same model and kind, cost_usd).
+ * Only pairs inside one model+kind say anything about effort:
+ *   claude-haiku-5-5 edit: high $0.282 vs medium $0.074 (n 27 vs 2)  = 3.8x
+ *   claude-opus-5-5 inventory: high $0.169 vs medium $0.154 (n 1 vs 1) = 1.1x
+ *   omp fixed-effects fit (log cost ~ model+kind + effort):  high 2.8x
+ *   claude-opus-5-5 inventory: xhigh median $2.71 (n 11), 5.4M tokens vs
+ *     about 0.02M at medium/high, i.e. 18x medium, 16x high
+ *   omp fixed-effects fit: xhigh 30x (one model, wide error)
+ * Chosen: high 3x (inside the 1.1x to 3.8x pairs, near the 2.8x fit) and
+ * xhigh 15x (observed 16x to 18x, the fit says 30x). The xhigh figure rests
+ * on one model. `low` has no paid samples and is a guess; max has none
+ * either and is set a little above xhigh. Muse (harness meta) does not
+ * follow this curve, so it has its own row: muse-spark edit xhigh median
+ * $0.036 (n 174) vs high $0.052 (n 27), test 0.016 vs 0.041, implementation
+ * 0.050 vs 0.047. High cost about 1.4x xhigh, and medium has no samples.
+ * Unknown or empty effort counts as medium. A walk-forward backtest of
+ * these numbers is in the commit message.
+ */
+export const EFFORT_MULTIPLIER: Record<string, number> = { low: 0.5, medium: 1, high: 3, xhigh: 15, max: 18 }
+const EFFORT_MULTIPLIER_BY_HARNESS: Record<string, Record<string, number>> = {
+  meta: { low: 1, medium: 1, high: 1.4, xhigh: 1, max: 1 }
+}
+const MIN_SAMPLES = 5
+const HISTORY_QUANTILE = 0.75
+
+export function effortMultiplier(row: CatalogRow, effort: string | undefined): number {
+  return (EFFORT_MULTIPLIER_BY_HARNESS[row.harness] ?? EFFORT_MULTIPLIER)[effort ?? ''] ?? 1
+}
+
+export interface HistorySample {
+  effort: string
+  tokensIn: number
+  tokensCached: number
+  tokensOut: number
+}
+
+export interface EstimateOptions {
+  maxTurns?: number
+  effort?: string
+}
+
+/** Linear-interpolated quantile, q in [0, 1]. */
+export function quantile(values: number[], q: number): number {
+  const sorted = [...values].sort((a, b) => a - b)
+  const pos = (sorted.length - 1) * q
+  const lo = Math.floor(pos)
+  const hi = Math.ceil(pos)
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo)
+}
+
+function costOf(row: CatalogRow, tin: number, tcached: number, tout: number): number {
+  return (tin * (row.priceIn ?? 0) + tcached * (row.priceCached ?? 0) + tout * (row.priceOut ?? 0)) / 1e6
+}
+
+/**
+ * Paid estimate in order of trust: p75 of history at the same effort, p75 of
+ * effort-normalised history at any effort scaled to this effort, then the
+ * kind prior scaled by the effort multiplier. A history tier needs 5 samples.
+ */
+export function estimateFromSamples(
+  row: CatalogRow,
+  prior: [number, number, number],
+  effort: string | undefined,
+  samples: HistorySample[]
+): Estimate {
+  const usd = (s: HistorySample) => costOf(row, s.tokensIn, s.tokensCached, s.tokensOut)
+  const mult = effortMultiplier(row, effort)
+  const same = samples.filter((s) => s.effort === (effort ?? ''))
+  if (same.length >= MIN_SAMPLES) {
+    return { usd: quantile(same.map(usd), HISTORY_QUANTILE), basis: 'history', samples: same.length }
+  }
+  if (samples.length >= MIN_SAMPLES) {
+    const medium = samples.map((s) => usd(s) / effortMultiplier(row, s.effort))
+    return { usd: quantile(medium, HISTORY_QUANTILE) * mult, basis: 'history_scaled', samples: samples.length }
+  }
+  return { usd: costOf(row, ...prior) * mult, basis: 'prior', samples: 0 }
+}
+
+export function estimate(row: CatalogRow, kind: string, o?: EstimateOptions): Estimate | undefined {
   if (row.billing === 'paid') {
-    const history = historyTokens(row, kind)
-    if (history && history.samples >= 5) {
-      const usd =
-        (history.tokensIn * (row.priceIn ?? 0) +
-          history.tokensCached * (row.priceCached ?? 0) +
-          history.tokensOut * (row.priceOut ?? 0)) /
-        1e6
-      return { usd, basis: 'history', samples: history.samples }
-    }
     const prior = kindInfo(kind).prior ?? [300000, 600000, 30000]
-    const [tin, tcached, tout] = prior
-    const usd = (tin * (row.priceIn ?? 0) + tcached * (row.priceCached ?? 0) + tout * (row.priceOut ?? 0)) / 1e6
-    return { usd, basis: 'prior', samples: 0 }
+    return estimateFromSamples(row, prior, o?.effort, historySamples(row, kind))
   }
   if (row.billing === 'per_call') {
     const calls = o?.maxTurns ?? 8
@@ -39,32 +108,21 @@ export function estimate(row: CatalogRow, kind: string, o?: { maxTurns?: number 
   return undefined
 }
 
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b)
-  const mid = Math.floor(sorted.length / 2)
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
-}
-
 /**
- * Median (in, cached, out) of `ok` job_ends with an accepted verdict for the
- * same kind and model family. The last verdict per job counts.
+ * Tokens of `ok` job_ends with an accepted verdict for the same kind and
+ * model family, with the effort each job ran at. The last verdict per job
+ * counts.
  */
-function historyTokens(
+export function collectSamples(
+  events: FanoutEvent[],
+  families: Map<string, string>,
   row: CatalogRow,
   kind: string
-): { tokensIn: number; tokensCached: number; tokensOut: number; samples: number } | undefined {
-  let families: Map<string, string>
-  try {
-    families = new Map(loadCatalog().rows.map((r) => [`${r.harness}/${r.model}`, r.family]))
-  } catch {
-    return undefined
-  }
-  if (families.get(`${row.harness}/${row.model}`) !== row.family) return undefined
-  const events = readEvents(nowMs() - LEDGER_WINDOW_MS)
-  const kinds = new Map<string, string>()
+): HistorySample[] {
+  const starts = new Map<string, { kind: string; effort: string }>()
   for (const e of events) {
     if (e.event === 'job_start' && typeof e.job === 'string' && typeof e.kind === 'string') {
-      kinds.set(e.job, e.kind)
+      starts.set(e.job, { kind: e.kind, effort: typeof e.effort === 'string' ? e.effort : '' })
     }
   }
   const verdicts = new Map<string, boolean>()
@@ -73,25 +131,33 @@ function historyTokens(
       verdicts.set(e.job, e.accepted)
     }
   }
-  const collect = { in: [] as number[], cached: [] as number[], out: [] as number[] }
+  const out: HistorySample[] = []
   for (const e of events) {
     if (e.event !== 'job_end' || e.outcome !== 'ok') continue
     if (typeof e.job !== 'string' || verdicts.get(e.job) !== true) continue
-    if (kinds.get(e.job) !== kind) continue
-    const key = `${String(e.harness)}/${String(e.model)}`
-    if (families.get(key) !== row.family) continue
+    const start = starts.get(e.job)
+    if (start?.kind !== kind) continue
+    if (families.get(`${String(e.harness)}/${String(e.model)}`) !== row.family) continue
     if (typeof e.tokens_in !== 'number' || typeof e.tokens_out !== 'number') continue
-    collect.in.push(e.tokens_in)
-    collect.cached.push(typeof e.tokens_cached === 'number' ? e.tokens_cached : 0)
-    collect.out.push(e.tokens_out)
+    out.push({
+      effort: start.effort,
+      tokensIn: e.tokens_in,
+      tokensCached: typeof e.tokens_cached === 'number' ? e.tokens_cached : 0,
+      tokensOut: e.tokens_out
+    })
   }
-  if (collect.in.length < 5) return undefined
-  return {
-    tokensIn: median(collect.in),
-    tokensCached: median(collect.cached),
-    tokensOut: median(collect.out),
-    samples: collect.in.length
+  return out
+}
+
+function historySamples(row: CatalogRow, kind: string): HistorySample[] {
+  let families: Map<string, string>
+  try {
+    families = new Map(loadCatalog().rows.map((r) => [`${r.harness}/${r.model}`, r.family]))
+  } catch {
+    return []
   }
+  if (families.get(`${row.harness}/${row.model}`) !== row.family) return []
+  return collectSamples(readEvents(nowMs() - LEDGER_WINDOW_MS), families, row, kind)
 }
 
 export function paidCostUsd(usage: Usage, row: CatalogRow): number {

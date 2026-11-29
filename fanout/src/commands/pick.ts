@@ -128,13 +128,18 @@ export async function runPick(rawArgs: string[]): Promise<number> {
   if (!paid) {
     console.log('PAID none (no paid or per-call model in the chain)')
   } else {
-    const est = estimate(paid.row, kind, { maxTurns })
+    const est = estimate(paid.row, kind, { maxTurns, effort: paid.effort })
     if (paid.row.billing === 'per_call' && est?.mc !== undefined) {
       console.log(
         `PAID ${paid.row.harness}/${paid.row.model} ESTIMATE ${est.mc} MC (${est.calls} turns x ${paid.row.priceCall} MC, upper-bound guess)`
       )
     } else if (est?.usd !== undefined) {
-      const basis = est.basis === 'history' ? `history; ${est.samples} samples` : 'prior; fewer than 5 samples'
+      const basis =
+        est.basis === 'history'
+          ? `history; ${est.samples} samples`
+          : est.basis === 'history_scaled'
+            ? `history scaled to effort ${paid.effort || 'default'}; ${est.samples} samples`
+            : 'prior; fewer than 5 samples'
       console.log(`PAID ${paid.row.harness}/${paid.row.model} ESTIMATE ${formatUsd(est.usd)} (${basis})`)
     } else {
       console.log('PAID none (no paid or per-call model in the chain)')
