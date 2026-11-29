@@ -15,7 +15,7 @@ import { killGroup, readStartTicks, runProcess, workerEnv } from './exec'
 import { acquireLease, leasePath } from './lease'
 import { reapStaleLeases } from './reaper'
 import { dataDir } from './paths'
-import { candidates, nextCandidate, nextRung, resolveModel, type PickInput } from './pick'
+import { applyEffort, candidates, nextCandidate, nextRung, resolveModel, type PickInput } from './pick'
 import { formatLocalHM, renderBlock, type PreFallback, type RenderExtra } from './result'
 import {
   appendLearned,
@@ -29,11 +29,11 @@ import {
   trialStanding,
   waitTarget
 } from './state'
-import { resolveEffort } from './effort'
 import { scrubTail } from './scrub'
 import { newId } from './ulid'
 import { nowIso, nowMs, sleepClock } from './clock'
 import { openWorkspace } from './workspace'
+import { type Attachment, attachedLine, resolveAttachments, unattachedPaths } from './attach'
 
 export interface RunOptions {
   brief: string
@@ -54,6 +54,7 @@ export interface RunOptions {
   noPaid?: boolean
   maxTurns?: number
   allow?: string[]
+  attach?: string[]
   bypass?: boolean
   dryRun?: boolean
 }
@@ -247,6 +248,15 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
   const briefText = readFileSync(o.brief, 'utf8')
   const briefBytes = Buffer.byteLength(briefText, 'utf8')
   const briefSha = createHash('sha256').update(briefText, 'utf8').digest('hex')
+  const resolvedAttach = resolveAttachments(o.attach ?? [])
+  if ('error' in resolvedAttach) {
+    console.error(resolvedAttach.error)
+    return { code: 2, block: '', root: o.root ?? '' }
+  }
+  const attachments: Attachment[] = resolvedAttach.attachments
+  for (const p of unattachedPaths(briefText, o.dir, attachments).slice(0, 5)) {
+    console.error(`NOTE brief mentions ${p} outside the worktree; workers may not be able to read it — pass --attach`)
+  }
   const { rows, warnings, fatal } = loadCatalog()
   if (fatal) {
     console.log(fatal)
@@ -409,23 +419,12 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
     return { code: 2, block: '', root: o.root ?? '' }
   }
   if (o.effort !== undefined) {
-    const target = list[0].row
-    const key = `${target.harness}/${target.model}`
-    const resolved = resolveEffort(target, o.effort)
-    if ('refuse' in resolved) {
-      console.error(
-        resolved.refuse === 'none'
-          ? `${key} takes no effort option`
-          : `effort ${o.effort} is not one of ${resolved.supported.join('|')} for ${key}`
-      )
+    const applied = applyEffort(list, o.effort)
+    if ('refuse' in applied) {
+      console.error(applied.refuse)
       return { code: 2, block: '', root: o.root ?? '' }
     }
-    if (resolved.clamped) {
-      console.error(
-        `NOTE effort ${o.effort} → ${resolved.effort} for ${key} (supported: ${resolved.supported.join('|')})`
-      )
-    }
-    list[0] = { ...list[0], effort: resolved.effort }
+    if (applied.note) console.error(applied.note)
   }
   const timeoutS = o.timeoutS ?? 1500
   const maxAttempts = o.maxAttempts ?? 8
@@ -453,6 +452,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
     const redacted = built.argv.map((a) => (built.secrets.includes(a) ? '[secret]' : a))
     const line = `DRYRUN ${first.row.harness}/${first.row.model} effort=${first.effort} cwd=${built.cwd} argv=${JSON.stringify(redacted)}`
     console.log(line)
+    for (const a of attachments) console.log(`ATTACH .fanout/inputs/${a.name} <- ${a.src}`)
     return { code: 0, block: line, root: o.root ?? '' }
   }
   const job = o.root ?? newId()
@@ -478,6 +478,13 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
   process.once('SIGTERM', onTerm)
   process.once('SIGINT', onInt)
   try {
+    // The worker reads its brief from this copy, which also names the attached inputs.
+    let workerBrief = o.brief
+    if (attachments.length > 0) {
+      workerBrief = join(dataDir(), 'logs', `${root}.brief`)
+      mkdirSync(join(dataDir(), 'logs'), { recursive: true, mode: 0o700 })
+      writeFileSync(workerBrief, `${briefText.replace(/\s+$/, '')}\n\n${attachedLine(attachments)}\n`, { mode: 0o600 })
+    }
     const { caller, session } = detectCaller()
     const repo = repoName(dir)
     const tried = new Set<string>()
@@ -646,7 +653,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         })
       }
       const startTs = nowMs()
-      const ws = openWorkspace(dir, root, job, attempt)
+      const ws = openWorkspace(dir, root, job, attempt, attachments)
       // An adapter can refuse a candidate before anything starts (brief too large for argv, missing key):
       // note it and move on without a job_start, so nothing is spent and nothing is reported as run.
       let built: BuiltCommand
@@ -655,7 +662,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           model: next.row.model,
           effort: next.effort,
           cwd: ws.cwd,
-          briefPath: o.brief,
+          briefPath: workerBrief,
           job,
           outDir: join(dataDir(), 'logs'),
           timeoutS,
@@ -671,7 +678,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         tried.add(`${next.row.harness}/${next.row.model}`)
         pendingSkips.push({ from: `${next.row.harness}/${next.row.model}`, reason: why })
         pendingReason = 'fallback'
-        if (ws.mode === 'git') ws.finish(job)
+        ws.finish(job)
         attempt -= 1
         if (activeTrial) {
           releaseTrial(activeTrial)
@@ -754,6 +761,8 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           finalWorktree = ws.worktree
           const fin = ws.finish(job)
           if (fin.patch) finalPatch = fin.patch
+        } else {
+          ws.finish(job)
         }
       }
       const endTs = nowMs()

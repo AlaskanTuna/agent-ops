@@ -246,3 +246,50 @@ test('the old claude-fanout harness name still works and says it was renamed', a
   expect(r.code).toBe(0)
   expect(r.stderr).toContain('NOTE claude-fanout was renamed openrouter-fanout')
 })
+
+test('pick accepts run selection flags and shows the effective model and effort', async () => {
+  const s = sb()
+  const r = await s.fanout([
+    'pick',
+    '--brief',
+    s.brief(),
+    '--dir',
+    s.repo,
+    '--kind',
+    'transcribe',
+    '--model',
+    'fake/f1-b',
+    '--pin',
+    '--effort',
+    'low',
+    '--expect',
+    'fake/f1-b',
+    '--attach',
+    s.brief()
+  ])
+  expect(r.code).toBe(0)
+  expect(r.stdout.split('\n')[0]).toMatch(/^PICK harness=fake model=f1-b tier=1 billing=subscription effort=low /)
+  expect(r.stdout).toMatch(/^THEN $/m)
+})
+
+test('pick prints the effort clamp NOTE like run', async () => {
+  const s = sb()
+  const r = await s.fanout(['pick', '--brief', s.brief(), '--dir', s.repo, '--kind', 'transcribe', '--effort', 'xhigh'])
+  expect(r.code).toBe(0)
+  expect(r.stderr).toContain('NOTE effort xhigh → ')
+  expect(r.stdout.split('\n')[0]).not.toContain('effort=xhigh')
+})
+
+test('pick refuses an unknown effort like run', async () => {
+  const s = sb()
+  const r = await s.fanout(['pick', '--brief', s.brief(), '--dir', s.repo, '--kind', 'transcribe', '--effort', 'bogus'])
+  expect(r.code).toBe(2)
+  expect(r.stderr).toContain('effort bogus is not one of')
+})
+
+test('pick --pin lists nothing after the first', async () => {
+  const s = sb()
+  const r = await s.fanout(['pick', '--brief', s.brief(), '--dir', s.repo, '--kind', 'transcribe', '--pin'])
+  expect(r.code).toBe(0)
+  expect(r.stdout).toMatch(/^THEN $/m)
+})

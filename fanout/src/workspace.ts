@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } 
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { dataDir, runDir } from './paths'
+import { type Attachment, copyAttachments, removeAttachments } from './attach'
 
 export interface Workspace {
   cwd: string
@@ -17,6 +18,7 @@ interface GitOpts {
   rel: string
   sha: string
   worktree: string
+  attached: boolean
 }
 
 function git(top: string, args: string[], extraEnv?: Record<string, string>): { code: number; out: string } {
@@ -76,6 +78,8 @@ function snapshot(top: string, root: string): string | undefined {
 
 function gitWorkspace(o: GitOpts): Workspace {
   const cwd = o.rel ? join(o.worktree, o.rel) : o.worktree
+  // Attached inputs live in <cwd>/.fanout; they are never part of the job's edits.
+  const fanoutDir = o.rel ? `${o.rel}/.fanout` : '.fanout'
   try {
     mkdirSync(cwd, { recursive: true })
   } catch {
@@ -99,10 +103,11 @@ function gitWorkspace(o: GitOpts): Workspace {
             .trim()
             .replace(/^"(.*)"$/, '$1')
         )
-      return files
+      return o.attached ? files.filter((f) => !isUnder(f, fanoutDir)) : files
     },
     finish(job: string): { patch?: string } {
-      if (git(o.worktree, ['add', '-A']).code !== 0) return {}
+      const addArgs = o.attached ? ['add', '-A', '--', '.', `:(exclude)${fanoutDir}`] : ['add', '-A']
+      if (git(o.worktree, addArgs).code !== 0) return {}
       const diff = Bun.spawnSync(['git', '-C', o.worktree, 'diff', '--cached', '--binary', o.sha], {
         stdout: 'pipe',
         stderr: 'ignore'
@@ -118,6 +123,11 @@ function gitWorkspace(o: GitOpts): Workspace {
       }
     }
   }
+}
+
+function isUnder(path: string, dir: string): boolean {
+  const p = path.replace(/\/$/, '')
+  return p === dir || p.startsWith(`${dir}/`)
 }
 
 function walkManifest(dir: string, base: string, out: Map<string, string>, cap: number): boolean {
@@ -147,7 +157,8 @@ function walkManifest(dir: string, base: string, out: Map<string, string>, cap: 
   return false
 }
 
-function plainWorkspace(dir: string): Workspace {
+function plainWorkspace(dir: string, attach: Attachment[]): Workspace {
+  if (attach.length > 0) copyAttachments(dir, attach)
   const before = new Map<string, string>()
   const cappedAtStart = walkManifest(dir, '', before, 5000)
   void cappedAtStart
@@ -165,19 +176,26 @@ function plainWorkspace(dir: string): Workspace {
       for (const k of before.keys()) {
         if (!after.has(k)) changed.push(k)
       }
-      return changed
+      return attach.length > 0 ? changed.filter((f) => !isUnder(f, '.fanout')) : changed
     },
     finish(_job: string): { patch?: string } {
+      if (attach.length > 0) removeAttachments(dir)
       return {}
     }
   }
 }
 
-export function openWorkspace(dir: string, root: string, job: string, attempt: number): Workspace {
+export function openWorkspace(
+  dir: string,
+  root: string,
+  job: string,
+  attempt: number,
+  attach: Attachment[] = []
+): Workspace {
   const top = toplevel(dir)
-  if (!top) return plainWorkspace(dir)
+  if (!top) return plainWorkspace(dir, attach)
   const sha = snapshot(top, root)
-  if (!sha) return plainWorkspace(dir)
+  if (!sha) return plainWorkspace(dir, attach)
   const rel = relative(top, dir) === '' ? '' : relative(top, dir)
   mkdirSync(join(dataDir(), 'worktrees'), { recursive: true, mode: 0o700 })
   try {
@@ -187,11 +205,13 @@ export function openWorkspace(dir: string, root: string, job: string, attempt: n
   }
   const worktree = join(dataDir(), 'worktrees', `${job}-a${attempt}`)
   const wt = git(top, ['worktree', 'add', '--detach', worktree, sha])
-  if (wt.code !== 0) return plainWorkspace(dir)
+  if (wt.code !== 0) return plainWorkspace(dir, attach)
   try {
     writeFileSync(`${worktree}.fanout-repo`, top)
   } catch {
     // marker failures never break a run
   }
-  return gitWorkspace({ top, rel, sha, worktree })
+  const ws = gitWorkspace({ top, rel, sha, worktree, attached: attach.length > 0 })
+  if (attach.length > 0) copyAttachments(ws.cwd, attach)
+  return ws
 }

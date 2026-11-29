@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runChain, runDetached } from '../run'
 import { briefProblem } from '../brief'
+import { resolveAttachments } from '../attach'
 import { unknownKindMessage } from '../catalog'
 import { notifyOnce } from '../notify'
 import { findChainRoot } from './ack'
@@ -32,6 +33,7 @@ export async function runRun(rawArgs: string[]): Promise<number> {
   let bypass = false
   let dryRun = false
   const allow: string[] = []
+  const attach: string[] = []
   const args = [...rawArgs]
   while (args.length > 0) {
     const a = args.shift()
@@ -53,6 +55,7 @@ export async function runRun(rawArgs: string[]): Promise<number> {
       }
       maxTurns = Math.floor(n)
     } else if (a === '--allow') allow.push(args.shift() ?? '')
+    else if (a === '--attach') attach.push(args.shift() ?? '')
     else if (a === '--bypass') bypass = true
     else if (a === '--dry-run') dryRun = true
     else if (a === '--tier') {
@@ -112,6 +115,11 @@ export async function runRun(rawArgs: string[]): Promise<number> {
     console.error(badBrief)
     return 2
   }
+  const badAttach = resolveAttachments(attach)
+  if ('error' in badAttach) {
+    console.error(badAttach.error)
+    return 2
+  }
   if (detach) {
     const passthrough = rawArgs.filter((a) => a !== '--detach')
     const { code } = await runDetached({ brief, dir, kind, dataClass, timeoutS, startTier }, passthrough)
@@ -135,6 +143,7 @@ export async function runRun(rawArgs: string[]): Promise<number> {
     noPaid,
     maxTurns,
     allow,
+    attach,
     bypass,
     dryRun
   })

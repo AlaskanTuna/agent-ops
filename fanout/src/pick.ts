@@ -5,6 +5,7 @@ import { upstreamClass } from './dataclass'
 import { compareRows } from './rank'
 import { nowMs } from './clock'
 import { runDir } from './paths'
+import { resolveEffort } from './effort'
 import { coolingOf, isCooling, readLearned, readState, trialStanding } from './state'
 
 export interface PickInput {
@@ -219,4 +220,27 @@ export function resolveModel(rows: CatalogRow[], spec: string, harness?: string)
     return ka < kb ? -1 : ka > kb ? 1 : 0
   })
   return matches[0]
+}
+
+/**
+ * Apply `--effort` to the head of a candidate list, the same way for `run` and
+ * `pick`: a refusal text for an effort the head cannot take, else an optional
+ * clamp note. The head entry is replaced in place.
+ */
+export function applyEffort(list: Candidate[], requested: string): { refuse: string } | { note?: string } {
+  const target = list[0].row
+  const key = `${target.harness}/${target.model}`
+  const resolved = resolveEffort(target, requested)
+  if ('refuse' in resolved) {
+    return {
+      refuse:
+        resolved.refuse === 'none'
+          ? `${key} takes no effort option`
+          : `effort ${requested} is not one of ${resolved.supported.join('|')} for ${key}`
+    }
+  }
+  list[0] = { ...list[0], effort: resolved.effort }
+  return resolved.clamped
+    ? { note: `NOTE effort ${requested} → ${resolved.effort} for ${key} (supported: ${resolved.supported.join('|')})` }
+    : {}
 }

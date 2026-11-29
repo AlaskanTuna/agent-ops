@@ -1,4 +1,4 @@
-import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 
 const scenario = process.argv[2] ?? 'ok'
 const briefPath = process.argv[3] ?? ''
@@ -152,6 +152,29 @@ async function main(): Promise<number> {
       })
       if (out) writeFileSync(out, p.stdout.toString())
       writeOutputs()
+      process.stdout.write('done\n')
+      usage()
+      return 0
+    }
+    case 'inputs_probe': {
+      // Report what the worker can see in its cwd: the attached inputs and the brief it was handed.
+      const root = '.fanout/inputs'
+      const listing: string[] = []
+      const walk = (d: string): void => {
+        for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+          const p = `${d}/${e.name}`
+          if (e.isDirectory()) walk(p)
+          else listing.push(`${p}=${readFileSync(p, 'utf8').trim()}`)
+        }
+      }
+      if (existsSync(root)) walk(root)
+      let brief = ''
+      try {
+        brief = readFileSync(briefPath, 'utf8')
+      } catch {
+        brief = ''
+      }
+      writeFileSync('probe.txt', `${listing.join('\n')}\n--brief--\n${brief}`)
       process.stdout.write('done\n')
       usage()
       return 0

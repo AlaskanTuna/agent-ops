@@ -4,7 +4,7 @@ import { briefProblem } from '../brief'
 import { adapterFor } from '../adapters/index'
 import { chunkClass, rowClass, upstreamClass } from '../dataclass'
 import { estimate, formatUsd } from '../cost'
-import { candidates, resolveModel } from '../pick'
+import { applyEffort, candidates, resolveModel } from '../pick'
 import { reapStaleLeases } from '../reaper'
 import { registerCommand } from '../cli'
 
@@ -14,7 +14,7 @@ function supportedNote(row: { effortsSupported: string[] }): string {
 }
 
 function usage(): string {
-  return 'usage: fanout pick --brief <file> --dir <dir> --kind <kind> [--harness <h>] [--tier <n>] [--all] [--public|--private] [--max-turns <n>]'
+  return 'usage: fanout pick --brief <file> --dir <dir> --kind <kind> [--harness <h>] [--tier <n>] [--all] [--public|--private] [--max-turns <n>] [--model <h/m>] [--pin] [--effort <level>] [--expect <h/m>] [--attach <path>]'
 }
 
 export async function runPick(rawArgs: string[]): Promise<number> {
@@ -26,6 +26,8 @@ export async function runPick(rawArgs: string[]): Promise<number> {
   let all = false
   let maxTurns = 8
   let model: string | undefined
+  let pin = false
+  let effort: string | undefined
   const args = [...rawArgs]
   while (args.length > 0) {
     const a = args.shift()
@@ -34,6 +36,10 @@ export async function runPick(rawArgs: string[]): Promise<number> {
     else if (a === '--kind') kind = args.shift() ?? ''
     else if (a === '--harness') harness = args.shift() ?? ''
     else if (a === '--model') model = args.shift() ?? ''
+    else if (a === '--pin') pin = true
+    else if (a === '--effort') effort = args.shift() ?? ''
+    // --expect and --attach take a value that does not change the selection.
+    else if (a === '--expect' || a === '--attach') args.shift()
     else if (a === '--tier') {
       const t = Number(args.shift() ?? '')
       if (t !== 1 && t !== 2 && t !== 3) {
@@ -129,6 +135,15 @@ export async function runPick(rawArgs: string[]): Promise<number> {
     }
     console.log('REFUSED no eligible candidate')
     return 3
+  }
+  if (pin && list.length > 1) list.splice(1)
+  if (effort !== undefined) {
+    const applied = applyEffort(list, effort)
+    if ('refuse' in applied) {
+      console.error(applied.refuse)
+      return 2
+    }
+    if (applied.note) console.error(applied.note)
   }
   const [first, ...rest] = list
   console.log(
