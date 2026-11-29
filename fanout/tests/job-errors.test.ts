@@ -57,15 +57,15 @@ test('job_error does not cool the model', async () => {
   expect(sb.ledger().find((e) => e.event === 'limit_hit')).toBeUndefined()
 }, 60000)
 
-test('a clean exit that changed nothing is no_effect', async () => {
+test('a clean exit that changed nothing is no_effect, after one nudged retry', async () => {
   const sb = sandbox().at('2026-11-15T01:00:00Z')
   sb.catalogPrivate(NO_PAID)
   sb.script({ 'fake/f1-a': ['ok_no_write'] })
   const r = await sb.fanout(runArgs(sb))
   expect(r.code).toBe(1)
-  expect(r.stdout.split('\n')[0]).toMatch(/outcome=no_effect attempt=1/)
+  expect(r.stdout.split('\n')[0]).toMatch(/outcome=no_effect attempt=2/)
   expect(r.stdout).toMatch(/^FAILED no_effect: the worker exited 0 but changed no file\. Read LOG=/m)
-  expect(sb.ledger().filter((e) => e.event === 'job_start')).toHaveLength(1)
+  expect(sb.ledger().filter((e) => e.event === 'job_start')).toHaveLength(2)
   expect(sb.ledger().find((e) => e.event === 'limit_hit')).toBeUndefined()
 }, 30000)
 
@@ -77,7 +77,7 @@ test('no_effect in a non-git directory', async () => {
   sb.script({ 'fake/f1-a': ['ok_no_write'] })
   const r = await sb.fanout(['run', '--brief', sb.brief(), '--dir', plain, '--kind', 'transcribe'])
   expect(r.code).toBe(1)
-  expect(r.stdout.split('\n')[0]).toMatch(/outcome=no_effect attempt=1/)
+  expect(r.stdout.split('\n')[0]).toMatch(/outcome=no_effect attempt=2/)
 }, 30000)
 
 test('a stdout-only kind stays ok', async () => {

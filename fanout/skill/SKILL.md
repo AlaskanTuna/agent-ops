@@ -9,7 +9,7 @@ One CLI routes each chunk of bulk work to the right worker model, falls back on 
 
 ## 1. When
 
-By kind, never by size. Mechanical, fully specified work only: transcribe, reformat, rename, summarize, extract, inventory, edit, refactor, test, issue. Never design, review, or verification.
+By kind, never by size. Mechanical, fully specified work only: transcribe, reformat, rename, summarize, extract, inventory, edit, refactor, test, issue, and `review` (a read-only second-opinion report you then check yourself). Never design work, and never let a worker's review stand in for your own verification.
 
 ## 2. Preflight
 
@@ -32,7 +32,7 @@ The `codex2` harness is the same `codex` CLI on a second ChatGPT account (`CODEX
 
 ## 6. Result block rules (hard)
 
-For every `FALLBACK` line (including `not started`, a pre-start reroute) and every `COST` line, tell the user in the next message (fallback: from, to, why; cost: estimate and actual, calls and MC for per-call), then run `fanout ack <job>`. `ack` is refused while the chain still runs, so use `fanout wait`. Never present an estimate as an actual. `FAILED job_error` means the chunk is too large or malformed (split it). `FAILED no_effect` means the worker changed nothing (read `LOG=`, re-brief). `RETRY`, `NOTE`, and `DENIALS` are informational. A desktop notification repeats each `FALLBACK` and `COST` line, but the user still hears it from you.
+For every `FALLBACK` line (including `not started`, a pre-start reroute) and every `COST` line, tell the user in the next message (fallback: from, to, why; cost: estimate and actual, calls and MC for per-call), then run `fanout ack <job>`. `ack` is refused while the chain still runs, so use `fanout wait`. Never present an estimate as an actual. `FAILED job_error` means the chunk is too large or malformed (split it). `FAILED no_effect` means the worker changed nothing, even after the one nudged retry that fanout makes on the same model (read `LOG=`, re-brief; `--no-nudge` turns the retry off). `NOTE worker says no change is needed: <reason>` means the retry answered `NO_CHANGE_NEEDED:`; the ledger still says `no_effect`, so check the claim yourself. `RETRY`, `NOTE`, and `DENIALS` are informational. A desktop notification repeats each `FALLBACK` and `COST` line, but the user still hears it from you.
 
 ## 6b. Report what went wrong
 
