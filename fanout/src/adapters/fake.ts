@@ -118,7 +118,8 @@ export class FakeAdapter implements Adapter {
         price_call: 'priceCall',
         data_class: 'dataClass',
         min_brief_bytes: 'minBriefBytes',
-        aa_slug: 'aaSlug'
+        aa_slug: 'aaSlug',
+        efforts_supported: 'effortsSupported'
       }
       for (const [k, v] of Object.entries(o)) out[rename[k] ?? k] = v
       return out as unknown as ModelInfo

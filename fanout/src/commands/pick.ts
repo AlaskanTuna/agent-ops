@@ -7,6 +7,11 @@ import { candidates, resolveModel } from '../pick'
 import { reapStaleLeases } from '../reaper'
 import { registerCommand } from '../cli'
 
+/** ` supported=low|medium|...` when the CLI told discovery which levels it takes. */
+function supportedNote(row: { effortsSupported: string[] }): string {
+  return row.effortsSupported.length > 0 ? ` supported=${row.effortsSupported.join('|')}` : ''
+}
+
 function usage(): string {
   return 'usage: fanout pick --brief <file> --dir <dir> --kind <kind> [--harness <h>] [--tier <n>] [--all] [--public|--private] [--max-turns <n>]'
 }
@@ -116,7 +121,7 @@ export async function runPick(rawArgs: string[]): Promise<number> {
   }
   const [first, ...rest] = list
   console.log(
-    `PICK harness=${first.row.harness} model=${first.row.model} tier=${first.row.tier} billing=${first.row.billing} effort=${first.effort} data=${actualClass}`
+    `PICK harness=${first.row.harness} model=${first.row.model} tier=${first.row.tier} billing=${first.row.billing} effort=${first.effort} data=${actualClass}${supportedNote(first.row)}`
   )
   console.log(
     `THEN ${rest
@@ -143,7 +148,7 @@ export async function runPick(rawArgs: string[]): Promise<number> {
   if (all) {
     list.forEach((c, i) => {
       console.log(
-        `CAND ${i + 1} ${c.row.harness}/${c.row.model} tier=${c.row.tier} effort=${c.effort} billing=${c.row.billing} class=${c.row.dataClass} status=${c.row.status}`
+        `CAND ${i + 1} ${c.row.harness}/${c.row.model} tier=${c.row.tier} effort=${c.effort} billing=${c.row.billing} class=${c.row.dataClass} status=${c.row.status}${supportedNote(c.row)}`
       )
     })
   }

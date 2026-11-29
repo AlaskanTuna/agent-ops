@@ -29,6 +29,7 @@ import {
   trialStanding,
   waitTarget
 } from './state'
+import { resolveEffort } from './effort'
 import { scrubTail } from './scrub'
 import { newId } from './ulid'
 import { nowIso, nowMs, sleepClock } from './clock'
@@ -102,6 +103,14 @@ function liveBlock(
   return block
 }
 
+function chainLogTail(path: string): string {
+  try {
+    return readFileSync(path, 'utf8').trim().split('\n').slice(-3).join(' ')
+  } catch {
+    return ''
+  }
+}
+
 export async function runDetached(o: RunOptions, passthrough: string[]): Promise<{ code: number; block: string }> {
   const briefText = readFileSync(o.brief, 'utf8')
   const briefBytes = Buffer.byteLength(briefText, 'utf8')
@@ -141,22 +150,36 @@ export async function runDetached(o: RunOptions, passthrough: string[]): Promise
     detached: true,
     stdio: ['ignore', fd >= 0 ? fd : 'ignore', fd >= 0 ? fd : 'ignore']
   })
+  let exited: number | undefined
+  child.on('exit', (code, signal) => {
+    exited = code ?? (signal ? 1 : 0)
+  })
   child.unref()
   const start = Date.now()
   let seen = false
   // A cold start (catalog load, data-class lookup) can take well over 5 s
-  // before the chain writes its lease, so wait up to 60 s.
+  // before the chain writes its lease, so wait up to 60 s. A chain that dies
+  // before it writes the lease (a refused effort, say) is reported at once.
   while (Date.now() - start < 60000) {
     if (existsSync(leasePath(root))) {
       seen = true
       break
     }
+    if (exited !== undefined) {
+      // The chain may have finished between two polls; its block file says so.
+      seen = existsSync(leasePath(root)) || existsSync(join(dataDir(), 'logs', `${root}.block`))
+      break
+    }
     await sleepMs(50)
   }
   if (!seen) {
-    const block = `FAILED detach: the chain did not start (see logs/${root}.chain)`
+    const reason = chainLogTail(chainLog)
+    const block =
+      exited !== undefined
+        ? `FAILED detach: the chain exited ${exited} before it started${reason ? `: ${reason}` : ''} (see logs/${root}.chain)`
+        : `FAILED detach: the chain did not start (see logs/${root}.chain)`
     console.log(block)
-    return { code: 1, block }
+    return { code: exited ? exited : 1, block }
   }
   console.log(`JOB ${root}`)
   console.log(`WAIT run: fanout wait ${root}`)
@@ -338,15 +361,21 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
   if (o.effort !== undefined) {
     const target = list[0].row
     const key = `${target.harness}/${target.model}`
-    if (target.efforts.length === 0) {
-      console.error(`${key} takes no effort option`)
+    const resolved = resolveEffort(target, o.effort)
+    if ('refuse' in resolved) {
+      console.error(
+        resolved.refuse === 'none'
+          ? `${key} takes no effort option`
+          : `effort ${o.effort} is not one of ${resolved.supported.join('|')} for ${key}`
+      )
       return { code: 2, block: '', root: o.root ?? '' }
     }
-    if (!target.efforts.includes(o.effort)) {
-      console.error(`effort ${o.effort} is not one of ${target.efforts.join('|')} for ${key}`)
-      return { code: 2, block: '', root: o.root ?? '' }
+    if (resolved.clamped) {
+      console.error(
+        `NOTE effort ${o.effort} → ${resolved.effort} for ${key} (supported: ${resolved.supported.join('|')})`
+      )
     }
-    list[0] = { ...list[0], effort: o.effort }
+    list[0] = { ...list[0], effort: resolved.effort }
   }
   const timeoutS = o.timeoutS ?? 1500
   const maxAttempts = o.maxAttempts ?? 8

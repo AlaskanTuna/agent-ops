@@ -48,7 +48,8 @@ test('the default and private catalogs win over discovery', async () => {
   sb.bin('agy', '#!/bin/sh\necho "gemini-4-argon-medium gemini-4-argon-high"\n')
   const r = await discover(sb)
   expect(r.code).toBe(0)
-  expect(autoFor(sb, 'agy/gemini-4-argon')).toBeUndefined()
+  // only a stub that carries the supported levels, never a routable row
+  expect(autoFor(sb, 'agy/gemini-4-argon')?.tier).toBeUndefined()
   const pick = await sb.fanout(['pick', '--all', '--brief', sb.brief(), '--dir', sb.repo, '--kind', 'transcribe'])
   expect(pick.stdout).toContain('agy/gemini-4-argon tier=3')
 }, 30000)
