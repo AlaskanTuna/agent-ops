@@ -3,6 +3,7 @@ import { billingRank, type Candidate } from './pick'
 import { readBenchmarks, type BenchmarkMap } from './benchmarks'
 import { loadCatalog } from './catalog'
 import { userBand } from './state'
+import { primaryHarness } from './adapters/siblings'
 
 interface TierBench {
   /** Metrics present on every scored row of the tier. */
@@ -82,8 +83,11 @@ export function compareRows(a: Candidate, b: Candidate, kind: string): number {
     if (ea === undefined && eb !== undefined) return 1
     if (ea !== undefined && eb === undefined) return -1
   }
-  const ka = `${a.row.harness}/${a.row.model}`
-  const kb = `${b.row.harness}/${b.row.model}`
+  // A sibling harness (codex2) ranks as its primary (codex): same score, same
+  // place in the order. Only the last tie-break below puts the primary first,
+  // so the sibling lands right after the primary row of the same model.
+  const ka = `${primaryHarness(a.row.harness)}/${a.row.model}`
+  const kb = `${primaryHarness(b.row.harness)}/${b.row.model}`
   const band = userBand(ka, kb, kind)
   if (band !== 0) return band
   const tb = tierBench(a.row.tier)
@@ -92,5 +96,9 @@ export function compareRows(a: Candidate, b: Candidate, kind: string): number {
   if (sa !== undefined && sb !== undefined && sa !== sb) return sb - sa
   if (sa !== undefined && sb === undefined) return -1
   if (sa === undefined && sb !== undefined) return 1
-  return ka < kb ? -1 : ka > kb ? 1 : 0
+  if (ka !== kb) return ka < kb ? -1 : 1
+  const pa = a.row.harness === primaryHarness(a.row.harness)
+  const pb = b.row.harness === primaryHarness(b.row.harness)
+  if (pa !== pb) return pa ? -1 : 1
+  return a.row.harness < b.row.harness ? -1 : a.row.harness > b.row.harness ? 1 : 0
 }

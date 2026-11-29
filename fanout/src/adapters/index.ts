@@ -1,6 +1,6 @@
 import type { Adapter, BuildInput, BuiltCommand, Classified, RunOutput, Usage } from './types'
 import { SkipCandidate } from './types'
-import { CodexAdapter } from './codex'
+import { CodexAdapter, Codex2Adapter } from './codex'
 import { AgyAdapter } from './agy'
 import { FakeAdapter } from './fake'
 import { MetaAdapter } from './meta'
@@ -44,6 +44,9 @@ export function adapterFor(harness: string): Adapter {
   }
   if (harness === 'codex') {
     return new CodexAdapter()
+  }
+  if (harness === 'codex2') {
+    return new Codex2Adapter()
   }
   if (harness === 'agy') {
     return new AgyAdapter()

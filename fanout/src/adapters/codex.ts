@@ -1,7 +1,9 @@
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Adapter, BuildInput, BuiltCommand, Classified, ModelInfo, Preflight, RunOutput, Usage } from './types'
 import { classify as sharedClassify, type Rule } from '../classify'
 import { orderEfforts } from '../effort'
+import { siblingHome } from './siblings'
 
 import codexJson from '../../patterns/codex.json'
 
@@ -18,7 +20,7 @@ function codexRules(): Rule[] {
 }
 
 export class CodexAdapter implements Adapter {
-  readonly name = 'codex'
+  readonly name: string = 'codex'
   readonly envAllow = ['CODEX_HOME']
   readonly rules: Rule[] = codexRules()
 
@@ -31,7 +33,21 @@ export class CodexAdapter implements Adapter {
     else argv.push('--sandbox', 'workspace-write')
     const reportPath = join(i.outDir, `${i.job}.report.md`)
     argv.push('--json', '--output-last-message', reportPath, '-')
-    return { argv, cwd: i.cwd, env: {}, stdinPath: i.briefPath, secrets: [], reportPath }
+    return { argv, cwd: i.cwd, env: this.accountEnv(), stdinPath: i.briefPath, secrets: [], reportPath }
+  }
+
+  /** Env that selects the account; the main account uses the caller's CODEX_HOME. */
+  protected accountEnv(): Record<string, string> {
+    return {}
+  }
+
+  /** Why the account cannot run, or undefined when it can. */
+  protected unavailable(): string | undefined {
+    return undefined
+  }
+
+  private spawnEnv(): Record<string, string | undefined> {
+    return { ...process.env, ...this.accountEnv() }
   }
 
   classify(r: RunOutput, nowMs: number): Classified {
@@ -66,7 +82,7 @@ export class CodexAdapter implements Adapter {
   }
 
   async listModels(): Promise<ModelInfo[]> {
-    const p = Bun.spawnSync(['codex', 'debug', 'models'], { stdout: 'pipe', stderr: 'ignore' })
+    const p = Bun.spawnSync(['codex', 'debug', 'models'], { stdout: 'pipe', stderr: 'ignore', env: this.spawnEnv() })
     if (p.exitCode !== 0) return []
     try {
       const parsed = JSON.parse(p.stdout.toString()) as {
@@ -94,10 +110,31 @@ export class CodexAdapter implements Adapter {
   }
 
   async preflight(o?: { quick?: boolean }): Promise<Preflight> {
+    const missing = this.unavailable()
+    if (missing) return { ok: false, outcome: 'model_unavailable', detail: missing }
     if (!Bun.which('codex')) return { ok: false, outcome: 'model_unavailable', detail: 'codex not found on PATH' }
     if (o?.quick) return { ok: true }
-    const p = Bun.spawnSync(['codex', 'login', 'status'], { stdout: 'ignore', stderr: 'pipe' })
+    const p = Bun.spawnSync(['codex', 'login', 'status'], { stdout: 'ignore', stderr: 'pipe', env: this.spawnEnv() })
     if (p.exitCode === 0) return { ok: true }
     return { ok: false, outcome: 'auth_error', detail: 'codex login status failed' }
+  }
+}
+
+/**
+ * The second Codex account: the same `codex` binary with CODEX_HOME forced to
+ * ~/.codex-2. Its name is its own cooldown and ledger key, so a quota on one
+ * account never cools the other. Unavailable until ~/.codex-2 exists.
+ */
+export class Codex2Adapter extends CodexAdapter {
+  readonly name: string = 'codex2'
+
+  protected accountEnv(): Record<string, string> {
+    const home = siblingHome(this.name)
+    return home ? { CODEX_HOME: home } : {}
+  }
+
+  protected unavailable(): string | undefined {
+    const home = siblingHome(this.name)
+    return home !== undefined && !existsSync(home) ? `${home} not found` : undefined
   }
 }
