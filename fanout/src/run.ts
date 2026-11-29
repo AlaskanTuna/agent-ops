@@ -688,7 +688,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       const billable = next.row.billing === 'paid' || next.row.billing === 'per_call'
       if (billable) {
         try {
-          const e = estimate(next.row, o.kind, { maxTurns })
+          const e = estimate(next.row, o.kind, { maxTurns, effort: next.effort })
           if (e && (e.usd !== undefined || e.mc !== undefined)) {
             est = e
             console.error(estimateLine(next.row, e))

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { LEDGER_WINDOW_MS, nowIso, nowMs } from '../clock'
 import { readEvents } from '../events'
@@ -10,6 +10,91 @@ import { registerStep } from './index'
 const DAY_MS = 24 * 3600 * 1000
 const STRIP_AFTER_MS = 2 * 3600 * 1000
 const REMOVE_AFTER_MS = 3 * DAY_MS
+
+const REPAIR_QUIET_MS = 60 * 1000
+
+function parses(text: string): boolean {
+  try {
+    JSON.parse(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Remove lines that are not JSON (a run of NUL bytes left by a crash, a torn
+ * write) from the month files. The removed bytes go to `<file>.corrupt-<ts>`
+ * first. A line with NULs in front of a valid event keeps the event. A file
+ * written to in the last minute, or changed while repairing, is left alone:
+ * the rewrite would drop a concurrent append. Returns the lines removed.
+ */
+function repairLedger(now: number): number {
+  const dir = join(dataDir(), 'events')
+  let files: string[] = []
+  try {
+    files = readdirSync(dir).filter((f) => f.endsWith('.jsonl'))
+  } catch {
+    return 0
+  }
+  let removed = 0
+  for (const f of files) {
+    const path = join(dir, f)
+    try {
+      const before = statSync(path)
+      if (now - before.mtimeMs < REPAIR_QUIET_MS) continue
+      const data = readFileSync(path)
+      const kept: Buffer[] = []
+      const dropped: Buffer[] = []
+      let start = 0
+      while (start < data.length) {
+        const nl = data.indexOf(0x0a, start)
+        const end = nl === -1 ? data.length : nl
+        const line = data.subarray(start, end)
+        const hasNewline = nl !== -1
+        start = end + 1
+        const text = line.toString('utf8')
+        if (text.trim() === '' || parses(text)) {
+          kept.push(line)
+          continue
+        }
+        const stripped = text.replaceAll('\0', '')
+        // an unterminated last line may still be an append in flight: keep it
+        if (!hasNewline) {
+          kept.push(line)
+          continue
+        }
+        dropped.push(Buffer.from(data.subarray(end - line.length, end + 1)))
+        if (stripped.trim() !== '' && parses(stripped)) kept.push(Buffer.from(stripped, 'utf8'))
+        removed += 1
+      }
+      if (dropped.length === 0) continue
+      const stamp = new Date(now)
+        .toISOString()
+        .replace(/[-:]/g, '')
+        .replace(/\.\d+Z$/, 'Z')
+      writeFileSync(`${path}.corrupt-${stamp}`, Buffer.concat(dropped), { mode: 0o600 })
+      const out = Buffer.concat(
+        kept.map((l, i) =>
+          i === kept.length - 1 && !data.subarray(-1).equals(Buffer.from('\n'))
+            ? l
+            : Buffer.concat([l, Buffer.from('\n')])
+        )
+      )
+      const tmp = `${path}.repair-${process.pid}`
+      writeFileSync(tmp, out, { mode: 0o600 })
+      const after = statSync(path)
+      if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
+        unlinkSync(tmp)
+        continue
+      }
+      renameSync(tmp, path)
+    } catch {
+      // one unreadable month file never stops housekeeping
+    }
+  }
+  return removed
+}
 
 /** End time and root of every job in the ledger window, by job id. */
 function jobEnds(): { at: Map<string, number>; roots: Map<string, string> } {
@@ -197,7 +282,8 @@ export async function runHousekeeping(): Promise<string> {
   const logs = cleanDir(join(dataDir(), 'logs'), 14 * DAY_MS, now, false)
   const patches = cleanDir(join(dataDir(), 'patches'), 30 * DAY_MS, now, false)
   const smoke = cleanDir(join(dataDir(), 'smoke'), 1 * DAY_MS, now, true)
-  return `reaped ${leases} leases, stripped ${stripped} worktrees, removed ${worktrees} worktrees, deleted ${logs} logs, ${patches} patches, ${smoke} smoke dirs`
+  const repaired = repairLedger(now)
+  return `reaped ${leases} leases, stripped ${stripped} worktrees, removed ${worktrees} worktrees, deleted ${logs} logs, ${patches} patches, ${smoke} smoke dirs, repaired ${repaired} ledger lines`
 }
 
 export function registerHousekeepingStep(): void {
