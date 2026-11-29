@@ -63,6 +63,8 @@ export interface Usage {
 export interface ModelInfo {
   model: string
   efforts?: string[]
+  /** Levels the CLI reports it accepts, low to high. */
+  effortsSupported?: string[]
   billing?: Billing
   priceIn?: number
   priceCached?: number

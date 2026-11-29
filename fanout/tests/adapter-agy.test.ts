@@ -115,15 +115,16 @@ test('a 130 KB brief skips agy', async () => {
   expect(r.stdout).toContain('not started (brief too large for agy argv) -> fake/f1-a')
 }, 30000)
 
-test('argons effort ceiling is high', async () => {
+test('an effort above argons ceiling clamps to high', async () => {
   const sb = sandbox().at('2026-11-15T01:00:00Z')
   sb.bin('agy', agyStub(sb, 'ok', 0))
   const r = await sb.fanout(
     runArgs(sb, ['--dry-run', '--harness', 'agy', '--model', 'gemini-4-argon', '--effort', 'xhigh']),
     { noCatalog: true }
   )
-  expect(r.code).toBe(2)
-  expect(r.stderr).toContain('effort xhigh is not one of high|medium|low for agy/gemini-4-argon')
+  expect(r.code).toBe(0)
+  expect(r.stdout).toMatch(/^DRYRUN agy\/gemini-4-argon effort=high /m)
+  expect(r.stderr).toContain('NOTE effort xhigh → high for agy/gemini-4-argon (supported: low|medium|high)')
 }, 30000)
 
 test('agy climbs effort before tier', async () => {

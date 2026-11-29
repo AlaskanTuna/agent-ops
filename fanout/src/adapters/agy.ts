@@ -3,6 +3,7 @@ import type { Adapter, BuildInput, BuiltCommand, Classified, ModelInfo, Prefligh
 import { SkipCandidate } from './types'
 import { classify as classifyOut } from '../classify'
 import type { Rule } from '../classify'
+import { orderEfforts } from '../effort'
 
 import agyJson from '../../patterns/agy.json'
 
@@ -51,7 +52,12 @@ export class AgyAdapter implements Adapter {
         if (!list.includes(effort)) list.push(effort)
       } else groups.set(base, [effort])
     }
-    return [...groups].map(([model, efforts]) => ({ model, efforts, billing: 'subscription' as const }))
+    return [...groups].map(([model, efforts]) => ({
+      model,
+      efforts,
+      effortsSupported: orderEfforts(efforts),
+      billing: 'subscription' as const
+    }))
   }
 
   async preflight(o?: { quick?: boolean }): Promise<Preflight> {

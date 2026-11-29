@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { parseCsv } from './csv'
+import { orderEfforts } from './effort'
 import { readBenchmarks, type BenchmarkMap } from './benchmarks'
 import type { Billing } from './adapters/types'
 import { autoCatalogPath, catalogOverridePath, privateCatalogPath } from './paths'
@@ -15,6 +16,8 @@ export interface CatalogRow {
   harness: string
   model: string
   efforts: string[]
+  /** Levels the worker CLI reports, low to high; empty when unknown. */
+  effortsSupported: string[]
   tier: 1 | 2 | 3
   billing: Billing
   priceIn?: number
@@ -80,6 +83,7 @@ function parseRow(raw: Record<string, string>): { row?: CatalogRow; error?: stri
     harness: raw.harness,
     model: raw.model,
     efforts: splitPipe(raw.efforts ?? ''),
+    effortsSupported: orderEfforts(splitPipe(raw.efforts_supported ?? '')),
     tier,
     billing,
     minBriefBytes: num(raw.min_brief_bytes ?? '') ?? 0,
@@ -101,6 +105,9 @@ function parseRow(raw: Record<string, string>): { row?: CatalogRow; error?: stri
 
 function mergeInto(base: CatalogRow, raw: Record<string, string>): void {
   if (raw.efforts !== '' && raw.efforts !== undefined) base.efforts = splitPipe(raw.efforts)
+  if (raw.efforts_supported !== '' && raw.efforts_supported !== undefined) {
+    base.effortsSupported = orderEfforts(splitPipe(raw.efforts_supported))
+  }
   if (raw.tier !== '' && raw.tier !== undefined) {
     const t = num(raw.tier)
     if (t === 1 || t === 2 || t === 3) base.tier = t
@@ -133,6 +140,7 @@ function blankRow(harness: string, model: string): CatalogRow {
     harness,
     model,
     efforts: [],
+    effortsSupported: [],
     tier: 2,
     billing: 'subscription',
     minBriefBytes: 0,
@@ -234,8 +242,17 @@ export function loadCatalog(): LoadedCatalog {
   const defaultRaw = override ? readCsvFile(override) : parseCsv(bundledCsv)
   const privateRows = readPrivateRows()
   if (privateRows.fatal) return { rows: [], warnings, fatal: privateRows.fatal }
+  // Discovery records what each CLI supports in the auto catalog, also for
+  // models the default or private catalog defines. Those layers replace the
+  // auto row, so keep the levels apart and fill them in at the end.
+  const autoRaw = readAutoRows()
+  const autoSupported = new Map<string, string[]>()
+  for (const r of autoRaw) {
+    const levels = splitPipe(r.efforts_supported ?? '')
+    if (r.harness && r.model && levels.length > 0) autoSupported.set(`${r.harness}/${r.model}`, orderEfforts(levels))
+  }
   const layers: { raw: Record<string, string>[]; replace: boolean; silent: boolean }[] = [
-    { raw: readAutoRows(), replace: true, silent: true },
+    { raw: autoRaw, replace: true, silent: true },
     { raw: defaultRaw, replace: true, silent: false },
     { raw: privateRows.rows, replace: false, silent: false }
   ]
@@ -308,7 +325,10 @@ export function loadCatalog(): LoadedCatalog {
       if (!(autoOnly && /needs price/.test(problem))) warnings.push(`WARN catalog row skipped: ${problem}`)
       continue
     }
-    void key
+    if (entry.row.effortsSupported.length === 0) {
+      const learned = autoSupported.get(key)
+      if (learned) entry.row.effortsSupported = learned
+    }
     out.push(entry.row)
   }
   return { rows: out, warnings }
@@ -319,6 +339,7 @@ function fullRow(r: Record<string, string>): Record<string, string> {
     harness: r.harness ?? '',
     model: r.model ?? '',
     efforts: r.efforts ?? '',
+    efforts_supported: r.efforts_supported ?? '',
     tier: r.tier ?? '',
     billing: r.billing ?? '',
     price_in: r.price_in ?? '',

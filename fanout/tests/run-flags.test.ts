@@ -19,11 +19,19 @@ function runArgs(sb: ReturnType<typeof sandbox>, extra: string[] = []) {
   ]
 }
 
-test('--effort outside the list exits 2', async () => {
+test('--effort outside the list moves to the nearest listed level', async () => {
   const sb = sandbox()
-  const r = await sb.fanout(runArgs(sb, ['--effort', 'high']))
+  const r = await sb.fanout(runArgs(sb, ['--dry-run', '--effort', 'high']))
+  expect(r.code).toBe(0)
+  expect(r.stdout).toMatch(/^DRYRUN fake\/f1-a effort=medium /m)
+  expect(r.stderr).toContain('NOTE effort high → medium for fake/f1-a (supported: low|medium)')
+}, 30000)
+
+test('--effort off the scale exits 2', async () => {
+  const sb = sandbox()
+  const r = await sb.fanout(runArgs(sb, ['--effort', 'bogus']))
   expect(r.code).toBe(2)
-  expect(r.stderr).toContain('effort high is not one of medium|low for fake/f1-a')
+  expect(r.stderr).toContain('effort bogus is not one of low|medium for fake/f1-a')
 }, 30000)
 
 test('--effort inside the list is used', async () => {

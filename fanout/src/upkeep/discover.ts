@@ -2,6 +2,7 @@ import ignoreText from '../../catalog/discovery-ignore.txt' with { type: 'text' 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { adapterFor } from '../adapters/index'
+import { orderEfforts } from '../effort'
 import type { Billing, ModelInfo } from '../adapters/types'
 import { loadCatalog } from '../catalog'
 import { nowIso, LEDGER_WINDOW_MS, nowMs } from '../clock'
@@ -167,6 +168,7 @@ export async function runDiscover(): Promise<string> {
   let gone = 0
   let back = 0
   let priced = 0
+  let leveled = 0
   const auto = readAutoRows()
   const autoByKey = new Map(auto.map((r) => [`${r.harness}/${r.model}`, r]))
   const newKeys = new Set<string>()
@@ -179,8 +181,30 @@ export async function runDiscover(): Promise<string> {
       const key = `${l.harness}/${info.model}`
       if (ignore.some((re) => re.test(key))) continue
       seen.add(key)
-      if (catalogKeys.has(key)) continue
-      const known = autoByKey.get(key)
+      const levels = orderEfforts(info.effortsSupported ?? []).join('|')
+      if (catalogKeys.has(key)) {
+        // The default or private catalog owns this row, so the auto catalog
+        // keeps only a stub that carries the levels the CLI supports.
+        if (levels === '') continue
+        let stub = autoByKey.get(key)
+        if (!stub) {
+          stub = { harness: l.harness, model: info.model }
+          auto.push(stub)
+          autoByKey.set(key, stub)
+        }
+        if (stub.efforts_supported !== levels) {
+          stub.efforts_supported = levels
+          leveled += 1
+        }
+        continue
+      }
+      let known = autoByKey.get(key)
+      if (known && (known.tier ?? '') === '') {
+        // A stub left from when the catalog defined this model: start over.
+        auto.splice(auto.indexOf(known), 1)
+        autoByKey.delete(key)
+        known = undefined
+      }
       if (known) {
         // Fill a price the row was discovered without; never overwrite one.
         const fills: [string, number | undefined][] = [
@@ -194,6 +218,10 @@ export async function runDiscover(): Promise<string> {
             priced += 1
           }
         }
+        if (levels !== '' && known.efforts_supported !== levels) {
+          known.efforts_supported = levels
+          leveled += 1
+        }
         continue
       }
       const billing = info.billing ?? defaultBilling(l.harness, info.model)
@@ -202,6 +230,7 @@ export async function runDiscover(): Promise<string> {
         harness: l.harness,
         model: info.model,
         efforts: (info.efforts ?? []).join('|'),
+        efforts_supported: levels,
         tier: String(tier),
         billing,
         price_in: info.priceIn !== undefined ? String(info.priceIn) : '',
@@ -264,7 +293,7 @@ export async function runDiscover(): Promise<string> {
     }
   }
 
-  if (added > 0 || priced > 0) writeAutoRows(auto)
+  if (added > 0 || priced > 0 || leveled > 0) writeAutoRows(auto)
   if (failed.length > 0) {
     throw new Error(
       `discover failed for ${failed.map((f) => `${f.harness}: ${f.failed}`).join('; ')} (${added} new, ${gone} gone)`

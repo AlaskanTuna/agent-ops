@@ -306,8 +306,11 @@ test('river dry-run: argv, environment and efforts', async () => {
       ],
       { env: proxyEnv(w) }
     )
-    expect(bad.code).toBe(2)
-    expect(bad.stderr).toContain('effort medium is not one of low|high|max|none for river/deepseek-v4.1-flash-river')
+    expect(bad.code).toBe(0)
+    expect(bad.stderr).toContain(
+      'NOTE effort medium → low for river/deepseek-v4.1-flash-river (supported: low|high|max|none)'
+    )
+    expect(bad.stdout).toContain('"--effort","low"')
   } finally {
     w.stop()
   }

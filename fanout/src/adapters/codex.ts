@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import type { Adapter, BuildInput, BuiltCommand, Classified, ModelInfo, Preflight, RunOutput, Usage } from './types'
 import { classify as sharedClassify, type Rule } from '../classify'
+import { orderEfforts } from '../effort'
 
 import codexJson from '../../patterns/codex.json'
 
@@ -68,11 +69,23 @@ export class CodexAdapter implements Adapter {
     const p = Bun.spawnSync(['codex', 'debug', 'models'], { stdout: 'pipe', stderr: 'ignore' })
     if (p.exitCode !== 0) return []
     try {
-      const parsed = JSON.parse(p.stdout.toString()) as { models?: { slug?: unknown }[] }
+      const parsed = JSON.parse(p.stdout.toString()) as {
+        models?: { slug?: unknown; supported_reasoning_levels?: unknown }[]
+      }
       if (!Array.isArray(parsed.models)) return []
       const out: ModelInfo[] = []
       for (const m of parsed.models) {
-        if (typeof m?.slug === 'string' && m.slug) out.push({ model: m.slug, billing: 'subscription' })
+        if (typeof m?.slug !== 'string' || !m.slug) continue
+        const levels = Array.isArray(m.supported_reasoning_levels)
+          ? m.supported_reasoning_levels
+              .map((l: { effort?: unknown } | null) => l?.effort)
+              .filter((e): e is string => typeof e === 'string' && e !== '')
+          : []
+        out.push({
+          model: m.slug,
+          billing: 'subscription',
+          ...(levels.length > 0 ? { effortsSupported: orderEfforts([...new Set(levels)]) } : {})
+        })
       }
       return out
     } catch {
