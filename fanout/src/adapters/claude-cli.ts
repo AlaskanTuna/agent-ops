@@ -150,7 +150,11 @@ export class ClaudeCliAdapter implements Adapter {
   usage(stdout: string): Usage | undefined {
     const line = lastJsonLine(stdout)
     const mu = line?.modelUsage
-    // total_cost_usd is never read: it is fictional for non-Anthropic models.
+    // total_cost_usd is never read. For a model Claude Code does not know
+    // (costBasis "unknown", stderr "unrecognized_model") it prices the tokens
+    // at Anthropic Opus list rates ($5 in, $0.50 cache read, $25 out per M):
+    // four Muse jobs reproduce its figure to 4 digits at exactly those rates
+    // and none of them at Meta's catalog rates. It is not Meta's bill.
     if (!mu || typeof mu !== 'object') return undefined
     let tokensIn = 0
     let tokensCached = 0
