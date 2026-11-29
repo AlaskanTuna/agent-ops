@@ -256,7 +256,11 @@ function renderLedgerBlock(root: string, extra?: RenderExtra): string | undefine
   const patch = join(dataDir(), 'patches', `${finalJob}.patch`)
   if (existsSync(patch)) lines.push(`PATCH=${patch}`)
   let failed = extra?.failedText
-  if (failed === undefined && outcome !== 'ok') {
+  const noChange = noChangeDetail(finalEnd)
+  if (noChange !== undefined && extra?.failedText === undefined && !(extra?.notes ?? []).some(isNoChangeNote)) {
+    lines.push(noChangeNote(noChange))
+  }
+  if (failed === undefined && outcome !== 'ok' && noChange === undefined) {
     const detail = String(finalEnd?.detail ?? '')
     if (detail !== 'orphaned lease' && !detail.startsWith('interrupted by')) {
       if (outcome === 'job_error') {
@@ -280,6 +284,27 @@ function renderLedgerBlock(root: string, extra?: RenderExtra): string | undefine
     )
   }
   return lines.join('\n')
+}
+
+const NO_CHANGE_PREFIX = 'no_change_needed: '
+
+/**
+ * A nudged retry that changed no file and said NO_CHANGE_NEEDED ends as
+ * `no_effect` in the ledger (nothing was changed) with this detail; the block
+ * shows a note, not a failure.
+ */
+export function noChangeDetail(end: FanoutEvent | undefined): string | undefined {
+  if (end?.outcome !== 'no_effect') return undefined
+  const detail = String(end.detail ?? '')
+  return detail.startsWith(NO_CHANGE_PREFIX) ? detail.slice(NO_CHANGE_PREFIX.length) : undefined
+}
+
+export function noChangeNote(reason: string): string {
+  return `NOTE worker says no change is needed: ${reason}. Check that this is true before you accept it.`
+}
+
+function isNoChangeNote(line: string): boolean {
+  return line.startsWith('NOTE worker says no change is needed:')
 }
 
 export function readWorkerLog(job: string): string | undefined {

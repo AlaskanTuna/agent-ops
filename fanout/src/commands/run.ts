@@ -28,6 +28,7 @@ export async function runRun(rawArgs: string[]): Promise<number> {
   let escalateFrom: string | undefined
   let effort: string | undefined
   let noPaid = false
+  let noNudge = false
   let maxTurns: number | undefined
   let bypass = false
   let dryRun = false
@@ -45,6 +46,7 @@ export async function runRun(rawArgs: string[]): Promise<number> {
     else if (a === '--escalate-from') escalateFrom = args.shift() ?? ''
     else if (a === '--effort') effort = args.shift() ?? ''
     else if (a === '--no-paid') noPaid = true
+    else if (a === '--no-nudge') noNudge = true
     else if (a === '--max-turns') {
       const n = Number(args.shift() ?? '')
       if (!Number.isFinite(n) || n <= 0) {
@@ -133,6 +135,7 @@ export async function runRun(rawArgs: string[]): Promise<number> {
     escalateFrom,
     effort,
     noPaid,
+    noNudge,
     maxTurns,
     allow,
     bypass,

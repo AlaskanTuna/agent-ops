@@ -82,6 +82,19 @@ async function main(): Promise<number> {
       process.stdout.write('done\n')
       usage()
       return 0
+    case 'no_write_save_brief':
+    case 'ok_save_brief': {
+      const out = process.env.FAKE_OUT
+      if (out) appendFileSync(out, `--- brief ---\n${readFileSync(briefPath, 'utf8')}\n`)
+      if (scenario === 'ok_save_brief') writeOutputs()
+      process.stdout.write('done\n')
+      usage()
+      return 0
+    }
+    case 'no_change_needed':
+      process.stdout.write('Checked a.txt.\nNO_CHANGE_NEEDED: a.txt already says bar\n')
+      usage()
+      return 0
     case 'smoke_ok':
       writeFileSync('smoke.txt', 'fanout-smoke-ok\n')
       process.stdout.write('done\n')

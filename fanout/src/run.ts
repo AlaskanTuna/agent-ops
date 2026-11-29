@@ -2,7 +2,7 @@ import type { BuiltCommand } from './adapters/types'
 import { SkipCandidate } from './adapters/types'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { adapterFor } from './adapters/index'
 import { detectCaller } from './caller'
@@ -16,7 +16,7 @@ import { acquireLease, leasePath } from './lease'
 import { reapStaleLeases } from './reaper'
 import { dataDir } from './paths'
 import { candidates, nextCandidate, nextRung, resolveModel, type PickInput } from './pick'
-import { formatLocalHM, renderBlock, type PreFallback, type RenderExtra } from './result'
+import { formatLocalHM, noChangeDetail, noChangeNote, renderBlock, type PreFallback, type RenderExtra } from './result'
 import {
   appendLearned,
   backoffUntil,
@@ -56,6 +56,24 @@ export interface RunOptions {
   allow?: string[]
   bypass?: boolean
   dryRun?: boolean
+  /** --no-nudge: a writing job that changed no file is not retried once with a nudge. */
+  noNudge?: boolean
+}
+
+/** Prefix for the one retry after a writing job changed no file. */
+export const NUDGE_TEXT =
+  'A previous attempt at this task ended without changing any file. Do not only plan or summarise: make the file edits the task asks for now. If the task truly needs no change, create no files and end with the single line NO_CHANGE_NEEDED: <reason>.\n\n'
+
+/** The reason a worker gave after NO_CHANGE_NEEDED:, from the last such line in its output. */
+export function noChangeReason(text: string): string | undefined {
+  let found: string | undefined
+  for (const m of text.matchAll(/NO_CHANGE_NEEDED:[ \t]*([^\n\\"]*)/g)) {
+    const reason = m[1].trim()
+    // The nudge itself spells the placeholder; an echo of it is not an answer.
+    if (reason === '' || reason.startsWith('<reason>')) continue
+    found = reason.slice(0, 300)
+  }
+  return found
 }
 
 function sleepMs(ms: number): Promise<void> {
@@ -76,11 +94,11 @@ export function findChain(job: string): { root: string; state: 'running' | 'fini
 
 export function chainExitCode(root: string): number {
   const events = readEvents(Date.now() - 30 * 24 * 3600 * 1000)
-  let outcome: unknown
+  let last: (typeof events)[number] | undefined
   for (const e of events) {
-    if (e.root === root && e.event === 'job_end') outcome = e.outcome
+    if (e.root === root && e.event === 'job_end') last = e
   }
-  return outcome === 'ok' ? 0 : 1
+  return last?.outcome === 'ok' || noChangeDetail(last) !== undefined ? 0 : 1
 }
 
 function writeBlock(root: string, block: string): void {
@@ -435,6 +453,11 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
   // for the same model. An explicit --max-turns and per-call rows are never raised.
   let turnsNow = maxTurns
   let turnRetried = false
+  // A writing job that exits 0 and changes no file gets one retry on the same
+  // model with a nudge in front of the brief (a fresh attempt, a fresh workspace).
+  let nudgeRetried = false
+  let briefFile = o.brief
+  let nudgeBriefPath: string | undefined
   if (o.dryRun) {
     process.env.FANOUT_DRYRUN = '1'
     const first = list[0]
@@ -508,6 +531,18 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       ...(finalPatch ? { patch: finalPatch } : {})
     })
     let stopNote: string | undefined
+    const writeNudgeBrief = (): boolean => {
+      try {
+        const path = join(dataDir(), 'logs', `${root}.nudge-brief`)
+        mkdirSync(join(dataDir(), 'logs'), { recursive: true, mode: 0o700 })
+        writeFileSync(path, NUDGE_TEXT + briefText, { mode: 0o600 })
+        nudgeBriefPath = path
+        briefFile = path
+        return true
+      } catch {
+        return false
+      }
+    }
     for (;;) {
       const next = nextCandidate(list, tried, skippedHarness, deferred)
       if (!next) {
@@ -655,7 +690,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           model: next.row.model,
           effort: next.effort,
           cwd: ws.cwd,
-          briefPath: o.brief,
+          briefPath: briefFile,
           job,
           outDir: join(dataDir(), 'logs'),
           timeoutS,
@@ -807,6 +842,11 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         const changed = ws.changedFiles()
         if (Array.isArray(changed) && changed.length === 0) outcome = 'no_effect'
       }
+      // Only the nudged retry was told it may answer NO_CHANGE_NEEDED.
+      const noChange =
+        outcome === 'no_effect' && nudgeRetried
+          ? noChangeReason(scrubTail(usageText, built.secrets, briefText))
+          : undefined
       finalOutcome = outcome
       const normalCost = billable
         ? await billableCostAsync(
@@ -830,6 +870,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         harness: next.row.harness,
         model: next.row.model,
         outcome,
+        ...(noChange !== undefined ? { detail: `no_change_needed: ${noChange}` } : {}),
         exit: out.exit,
         duration_s: Math.round(((endTs - startTs) / 1000) * 1000) / 1000,
         ...normalCost.fields,
@@ -863,6 +904,30 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         pendingReason = 'retry'
         finishAttempt({ tried: false, release: false })
         continue
+      }
+      if (
+        outcome === 'no_effect' &&
+        noChange === undefined &&
+        !o.noNudge &&
+        !nudgeRetried &&
+        next.row.billing !== 'per_call' &&
+        attempt < maxAttempts &&
+        writeNudgeBrief()
+      ) {
+        notes.push(`NOTE ${rowKey} changed no file; retrying once with a nudge`)
+        nudgeRetried = true
+        attempts.push({ harness: next.row.harness, model: next.row.model, outcome })
+        pendingReason = 'retry'
+        finishAttempt({ tried: false, release: false })
+        continue
+      }
+      if (noChange !== undefined) {
+        finishAttempt()
+        notes.push(noChangeNote(noChange))
+        const block = liveBlock(root, { ...(preFallback ? { preFallback } : {}), notes }, liveValues())
+        console.log(block)
+        writeBlock(root, block)
+        return { code: 0, block, root }
       }
       if (outcome === 'job_error' || outcome === 'no_effect') {
         finishAttempt()
@@ -1032,6 +1097,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       return { code: outcome === 'ok' ? 0 : 1, block, root }
     }
   } finally {
+    if (nudgeBriefPath) rmSync(nudgeBriefPath, { force: true })
     process.removeListener('SIGTERM', onTerm)
     process.removeListener('SIGINT', onInt)
     lease.release()

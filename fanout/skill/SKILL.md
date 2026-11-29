@@ -29,7 +29,7 @@ Run `fanout run --brief <f> --dir <d> --kind <k> --expect <harness>/<model>` wit
 
 ## 6. Result block rules (hard)
 
-For every `FALLBACK` line (including `not started`, a pre-start reroute) and every `COST` line, tell the user in the next message (fallback: from, to, why; cost: estimate and actual, calls and MC for per-call), then run `fanout ack <job>`. `ack` is refused while the chain still runs, so use `fanout wait`. Never present an estimate as an actual. `FAILED job_error` means the chunk is too large or malformed (split it). `FAILED no_effect` means the worker changed nothing (read `LOG=`, re-brief). `RETRY`, `NOTE`, and `DENIALS` are informational. A desktop notification repeats each `FALLBACK` and `COST` line, but the user still hears it from you.
+For every `FALLBACK` line (including `not started`, a pre-start reroute) and every `COST` line, tell the user in the next message (fallback: from, to, why; cost: estimate and actual, calls and MC for per-call), then run `fanout ack <job>`. `ack` is refused while the chain still runs, so use `fanout wait`. Never present an estimate as an actual. `FAILED job_error` means the chunk is too large or malformed (split it). `FAILED no_effect` means the worker changed nothing, even after the one nudged retry that fanout makes on the same model (read `LOG=`, re-brief; `--no-nudge` turns the retry off). `NOTE worker says no change is needed: <reason>` means the retry answered `NO_CHANGE_NEEDED:`; the ledger still says `no_effect`, so check the claim yourself. `RETRY`, `NOTE`, and `DENIALS` are informational. A desktop notification repeats each `FALLBACK` and `COST` line, but the user still hears it from you.
 
 ## 6b. Report what went wrong
 
