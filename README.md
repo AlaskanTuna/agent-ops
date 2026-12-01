@@ -117,6 +117,7 @@ The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [arc
 | openrouter-fanout | `claude -p` through CLIProxyAPI       | OpenRouter USD credit       |
 | modelscope        | `claude -p` through CLIProxyAPI       | Magicubes per call          |
 | opencode          | `opencode run`                        | Free Zen and opencode-go    |
+| claude2           | `claude -p` on a setup-token          | Second Claude subscription  |
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 

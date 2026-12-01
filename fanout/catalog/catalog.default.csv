@@ -22,3 +22,5 @@ omp,claude-haiku-5-5,medium|high,1,paid,0.10,0.01,0.50,,0,any,active,claude-haik
 omp,claude-sonnet-5-5,medium|high|xhigh,2,paid,2,0.10,10,,0,any,active,claude-sonnet-5-5,sonnet,,,,Anthropic API via OMP
 omp,claude-opus-5-5,medium|high|xhigh,3,paid,4,0.20,20,,0,any,active,claude-opus-5-5,opus,,,,Anthropic API via OMP
 omp,claude-fable-5-2,high|xhigh|max,3,paid,8,0.20,40,,0,any,active,claude-fable-5-2,fable,,,,Anthropic API via OMP
+claude2,claude-sonnet-5-5,high|medium|xhigh,3,subscription,,,,,0,any,active,claude-sonnet-5-5,,,claude-sonnet-5-5@xhigh|claude-opus-5-5@high,,second Claude account; escalation only
+claude2,claude-opus-5-5,high|xhigh|max,3,subscription,,,,,0,any,active,claude-opus-5-5,,,claude-opus-5-5@xhigh|claude-opus-5-5@max,,second Claude account; escalation only
