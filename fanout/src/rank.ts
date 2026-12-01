@@ -72,10 +72,25 @@ function benchmarkScore(key: string, tb: TierBench): number | undefined {
   return sum / tb.shared.size
 }
 
+// Reserve rows take a chunk only after every other row of their tier and
+// billing class, in this order. claude2 is the second Claude account, kept
+// for escalation, Sonnet before Opus (user decision 2026-12-01). Other claude2
+// models follow them.
+const RESERVE_HARNESSES = new Set(['claude2'])
+const RESERVE_ORDER = ['claude2/claude-sonnet-5-5', 'claude2/claude-opus-5-5']
+
+function reserveRank(row: Candidate['row']): number {
+  if (!RESERVE_HARNESSES.has(row.harness)) return 0
+  const i = RESERVE_ORDER.indexOf(`${row.harness}/${row.model}`)
+  return 1 + (i < 0 ? RESERVE_ORDER.length : i)
+}
+
 export function compareRows(a: Candidate, b: Candidate, kind: string): number {
   if (a.row.tier !== b.row.tier) return a.row.tier - b.row.tier
   const br = billingRank(a.row.billing) - billingRank(b.row.billing)
   if (br !== 0) return br
+  const reserve = reserveRank(a.row) - reserveRank(b.row)
+  if (reserve !== 0) return reserve
   if (a.row.billing === 'paid' && b.row.billing === 'paid') {
     const ea = estimate(a.row, kind)?.usd
     const eb = estimate(b.row, kind)?.usd

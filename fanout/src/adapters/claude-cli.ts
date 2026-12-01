@@ -25,6 +25,13 @@ export interface ClaudeCliConfig {
   defaultTools?: string[]
   defaults?: { timeoutS?: number; maxTurns?: number }
   billing?: Billing
+  /** Worker config dir under $HOME; default `.claude-fanout`. */
+  configDir?: string
+  /**
+   * Anthropic subscription worker: the token is a `claude setup-token` OAuth
+   * token, sent as CLAUDE_CODE_OAUTH_TOKEN, with no proxy and no model pins.
+   */
+  oauth?: boolean
 }
 
 function commandOnPath(cmd: string): boolean {
@@ -100,11 +107,28 @@ export class ClaudeCliAdapter implements Adapter {
     for (const a of i.allow) argv.push('--allowedTools', a)
     // An empty dir: no plugins or hooks ride along, about 5x fewer input tokens.
     const home = process.env.HOME ?? process.env.FANOUT_HOME ?? '/tmp'
-    const configDir = join(home, '.claude-fanout')
+    const configDir = join(home, this.config.configDir ?? '.claude-fanout')
     try {
       mkdirSync(configDir, { recursive: true })
     } catch {
       // a missing dir never blocks a run; the worker falls back to its default
+    }
+    if (this.config.oauth) {
+      return {
+        argv,
+        cwd: i.cwd,
+        env: {
+          CLAUDE_CONFIG_DIR: configDir,
+          CLAUDE_CODE_OAUTH_TOKEN: token,
+          ANTHROPIC_API_KEY: null,
+          ANTHROPIC_AUTH_TOKEN: null,
+          ANTHROPIC_BASE_URL: null,
+          CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '80',
+          ENABLE_TOOL_SEARCH: 'true'
+        },
+        stdinPath: i.briefPath,
+        secrets: [token]
+      }
     }
     return {
       argv,

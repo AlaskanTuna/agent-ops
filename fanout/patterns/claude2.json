@@ -1,0 +1,26 @@
+{
+  "rules": [
+    {
+      "id": "claude2-usage-limit",
+      "re": "usage limit reached|(?:hit|reached) your (?:usage |session |weekly |opus )?limit|out of extra usage",
+      "outcome": "quota_exhausted",
+      "scope": "account"
+    },
+    {
+      "id": "claude2-401",
+      "re": "HTTP 401|api_error_status[\"']?\\s*[:=]\\s*401|OAuth token has expired|invalid (?:api key|oauth token)",
+      "outcome": "auth_error",
+      "scope": "account"
+    },
+    {
+      "id": "claude2-429",
+      "re": "HTTP 429|api_error_status[\"']?\\s*[:=]\\s*429",
+      "outcome": "rate_limited"
+    },
+    {
+      "id": "claude2-max-turns",
+      "re": "error_max_turns(\\s+\\d[\\d:.,]*)?",
+      "outcome": "job_error"
+    }
+  ]
+}
