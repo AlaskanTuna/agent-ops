@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { rmSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { sandbox } from './helpers/sandbox'
 
@@ -86,8 +86,8 @@ test('status shows new and gone models', async () => {
   }
   await discover(sb, { FANOUT_FAKE_MODELS: JSON.stringify(models) })
   const s = await sb.fanout(['status', '--brief'])
-  expect(s.stdout).toContain('NEW fake/f9-new')
-  expect(s.stdout).toContain('GONE fake/f1-a')
+  expect(s.stdout).toContain('NEW (7d) fake/f9-new')
+  expect(s.stdout).toContain('GONE (7d) fake/f1-a')
 }, 30000)
 
 test('a failed listing changes nothing', async () => {
@@ -285,3 +285,37 @@ test('a known unpriced auto row gets a price once the listing has one, and a pri
   await discover(sb, { FANOUT_FAKE_MODELS: list({ priceIn: 99, priceOut: 99 }) })
   expect(autoFor(sb, 'fake/f9-paid')).toMatchObject({ price_in: '3', price_out: '15' })
 }, 60000)
+
+test('status shows the newest model first with its smoke result, and drops news after 7 days', async () => {
+  const sb = sandbox().at('2026-12-16T00:00:00Z')
+  const seen = (ts: string, model: string) => ({ ts, event: 'model_seen', harness: 'fake', model })
+  sb.seed([
+    seen('2026-11-20T00:00:00.000Z', 'ancient'),
+    ...['a', 'b', 'c', 'd', 'e'].map((m) => seen('2026-12-10T00:00:00.000Z', m)),
+    seen('2026-12-12T00:00:00.000Z', 'z-launch'),
+    { ts: '2026-12-12T00:01:00.000Z', event: 'smoke', harness: 'fake', model: 'z-launch', result: 'pass' }
+  ])
+  const s = await sb.fanout(['status', '--brief'])
+  expect(s.stdout).toContain('NEW (7d) fake/z-launch (test pass), fake/a,')
+  expect(s.stdout).toContain('(+1 more)')
+  expect(s.stdout).not.toContain('ancient')
+}, 30000)
+
+test('a row learned before its ignore rule is pruned', async () => {
+  const sb = sandbox().at(BASE)
+  const row = { tier: '2', billing: 'subscription', status: 'trial' }
+  mkdirSync(join(sb.home, 'learned'), { recursive: true })
+  writeFileSync(
+    join(sb.home, 'learned', 'catalog.auto.json'),
+    JSON.stringify({
+      rows: [
+        { harness: 'codex2', model: 'gpt-reserve', ...row },
+        { harness: 'codex2', model: 'gpt-6.3-astra', ...row }
+      ]
+    })
+  )
+  await discover(sb)
+  const models = autoRows(sb).map((r) => r.model)
+  expect(models).not.toContain('gpt-reserve')
+  expect(models).toContain('gpt-6.3-astra')
+}, 30000)

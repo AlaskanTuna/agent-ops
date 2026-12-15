@@ -8,7 +8,6 @@ import { DAY_MS, LEDGER_WINDOW_MS, nowMs } from './clock'
 import { readEvents } from './events'
 import { runDir } from './paths'
 import { chains, paidTrialKeys, readLearned, readState, smokeSummary, type Chain } from './state'
-import { readStatusJson } from './upkeep/index'
 
 function localHM(ms: number): string {
   const tz = process.env.TZ || 'UTC'
@@ -91,7 +90,7 @@ export function briefLines(now: number, full = false): string[] {
   }
   lines.push(...upkeepLines(now))
   lines.push(...benchLines(now))
-  lines.push(...discoveryLines())
+  lines.push(...discoveryLines(now))
   lines.push(...smokeStatusLines(now, full))
   if (lines.length === 0) return ['fanout: ok']
   return lines
@@ -158,21 +157,38 @@ export function smokeStatusLines(now: number, full = false): string[] {
     )
   return lines
 }
-/** NEW and GONE lines from the last upkeep's status.json. */
-export function discoveryLines(): string[] {
-  let doc: Record<string, unknown> | undefined
-  try {
-    doc = readStatusJson()
-  } catch {
-    return []
+const NEWS_MS = 7 * DAY_MS
+
+/**
+ * Models discovered or lost in the last 7 days, newest first, with the smoke
+ * result. Older ones drop out: a list that only grows hides the launch that
+ * matters (gpt-6.3-astra was one of "+106 more").
+ */
+export function discoveryLines(now: number): string[] {
+  const added = new Map<string, number>()
+  const lost = new Map<string, number>()
+  const smoke = new Map<string, string>()
+  for (const e of readEvents(now - NEWS_MS)) {
+    const key = `${String(e.harness)}/${String(e.model)}`
+    const ts = Date.parse(String(e.ts))
+    if (e.event === 'model_seen') added.set(key, ts)
+    else if (e.event === 'model_gone') lost.set(key, ts)
+    else if (e.event === 'smoke' && typeof e.result === 'string') smoke.set(key, e.result)
   }
-  if (!doc) return []
+  const gone = readLearned().gone
+  const newest = (m: Map<string, number>): string[] =>
+    [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k]) => k)
   const lines: string[] = []
-  const fresh = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
-  const added = joinedLine('NEW', fresh(doc.new_models))
-  if (added) lines.push(added)
-  const gone = joinedLine('GONE', fresh(doc.gone_models))
-  if (gone) lines.push(gone)
+  const fresh = newest(added)
+    .filter((k) => !gone.has(k))
+    .map((k) => (smoke.has(k) ? `${k} (test ${smoke.get(k)})` : k))
+  const a = joinedLine('NEW (7d)', fresh)
+  if (a) lines.push(a)
+  const g = joinedLine(
+    'GONE (7d)',
+    newest(lost).filter((k) => gone.has(k))
+  )
+  if (g) lines.push(g)
   return lines
 }
 
