@@ -58,6 +58,8 @@ test('the build argv is the documented array', () => {
     'gpt-6-luna',
     '-c',
     'model_reasoning_effort=medium',
+    '-c',
+    'allow_login_shell=false',
     '--ignore-user-config',
     '--ignore-rules',
     '--ephemeral',
@@ -88,7 +90,7 @@ test('an empty effort omits -c', () => {
     bypass: false,
     allow: []
   })
-  expect(built.argv).not.toContain('-c')
+  expect(built.argv.join(' ')).not.toContain('model_reasoning_effort')
 })
 
 test('--bypass swaps the sandbox flags', () => {

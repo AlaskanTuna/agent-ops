@@ -22,6 +22,8 @@ async function loadCommands(): Promise<void> {
   await import('./commands/benchmarks')
   await import('./commands/doctor')
   await import('./commands/incident')
+  await import('./commands/usage')
+  await import('./commands/insights')
 }
 
 function usage(): string {
@@ -75,6 +77,8 @@ main().then(
     // A crash inside fanout is itself an incident: record it for the post-mortem.
     try {
       const { recordIncident } = await import('./commands/incident')
+      await import('./commands/usage')
+      await import('./commands/insights')
       const msg = err instanceof Error ? err.message : String(err)
       recordIncident({
         title: `fanout crashed: ${msg.slice(0, 120)}`,

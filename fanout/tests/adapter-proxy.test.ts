@@ -788,3 +788,30 @@ test('the mined openrouter-fanout fixtures classify as recorded', async () => {
   }
   expect(Array.isArray(entries)).toBe(true)
 })
+
+test('preflight names a key OpenRouter refuses, and an unreachable OpenRouter does not block', async () => {
+  const sb = sandbox()
+  const w = startProxy(sb, (text) =>
+    text.replace('    baseUrl: https://openrouter.ai/api/v1\n', '$&    api-keys:\n      - or-test-key\n')
+  )
+  const refuse = Bun.serve({ port: 0, fetch: () => new Response('{}', { status: 401 }) })
+  const saved = { ...process.env }
+  try {
+    sb.bin('claude', '#!/bin/sh\nexit 0\n')
+    process.env.PATH = `${join(sb.home, 'bin')}:${process.env.PATH}`
+    process.env.FANOUT_PROXY_DIR = w.dir
+    process.env.FANOUT_OPENROUTER_KEY_URL = `http://127.0.0.1:${refuse.port}/key`
+    const { OpenRouterFanoutAdapter } = await import('../src/adapters/openrouter-fanout')
+    const bad = await new OpenRouterFanoutAdapter().preflight()
+    expect(bad).toMatchObject({ ok: false, outcome: 'auth_error' })
+    process.env.FANOUT_OPENROUTER_KEY_URL = 'http://127.0.0.1:9/key'
+    expect(await new OpenRouterFanoutAdapter().preflight()).toEqual({ ok: true })
+  } finally {
+    for (const k of ['PATH', 'FANOUT_PROXY_DIR', 'FANOUT_OPENROUTER_KEY_URL']) {
+      if (saved[k] === undefined) delete process.env[k]
+      else process.env[k] = saved[k]
+    }
+    refuse.stop(true)
+    w.stop()
+  }
+}, 30000)

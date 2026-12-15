@@ -106,6 +106,19 @@ export function readProxyConfig(): ProxyConfig {
   return { port, token: keys[0] as string, providers }
 }
 
+// The first upstream API key of one provider, for a direct check with that
+// provider. Callers must never print or log it.
+export function providerKey(provider: string): string | undefined {
+  try {
+    const o = Bun.YAML.parse(readFileSync(configPath(), 'utf8')) as Record<string, unknown>
+    const p = normalizeProviders(o)?.find((x) => x?.name === provider)
+    const keys = p?.['api-keys']
+    return Array.isArray(keys) && typeof keys[0] === 'string' && keys[0] !== '' ? keys[0] : undefined
+  } catch {
+    return undefined
+  }
+}
+
 // The upstream model name for the provider entry whose alias (else name)
 // matches, or undefined when the provider or alias is not configured.
 export function upstreamOf(provider: string, aliasOrName: string): string | undefined {

@@ -35,3 +35,11 @@ export function newId(): string {
   }
   return head + lastRand.map((n) => CROCKFORD[n]).join('')
 }
+
+/** The time in an id made by newId, or undefined when the text is not one. */
+export function ulidMs(id: string): number | undefined {
+  if (!/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id)) return undefined
+  let ms = 0
+  for (const c of id.slice(0, 10)) ms = ms * 32 + CROCKFORD.indexOf(c)
+  return ms
+}

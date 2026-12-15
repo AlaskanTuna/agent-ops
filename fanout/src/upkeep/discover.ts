@@ -174,7 +174,10 @@ export async function runDiscover(): Promise<string> {
   let back = 0
   let priced = 0
   let leveled = 0
-  const auto = readAutoRows()
+  // Rows learned before an ignore rule existed go too, or they stay routable.
+  const all = readAutoRows()
+  const auto = all.filter((r) => !ignore.some((re) => re.test(`${r.harness}/${r.model}`)))
+  const pruned = all.length - auto.length
   const autoByKey = new Map(auto.map((r) => [`${r.harness}/${r.model}`, r]))
   const newKeys = new Set<string>()
 
@@ -298,7 +301,7 @@ export async function runDiscover(): Promise<string> {
     }
   }
 
-  if (added > 0 || priced > 0 || leveled > 0) writeAutoRows(auto)
+  if (added > 0 || priced > 0 || leveled > 0 || pruned > 0) writeAutoRows(auto)
   if (failed.length > 0) {
     throw new Error(
       `discover failed for ${failed.map((f) => `${f.harness}: ${f.failed}`).join('; ')} (${added} new, ${gone} gone)`

@@ -1,7 +1,15 @@
 import type { BuildInput, BuiltCommand, Classified, ModelInfo, Preflight, RunOutput } from './types'
 import { SkipCandidate } from './types'
 import { ClaudeCliAdapter, type ClaudeCliConfig } from './claude-cli'
-import { modelIds, proxyModels, readProxyConfig, upstreamOf, UNVERIFIED_UPSTREAM, ensureProxy } from './proxy'
+import {
+  modelIds,
+  providerKey,
+  proxyModels,
+  readProxyConfig,
+  upstreamOf,
+  UNVERIFIED_UPSTREAM,
+  ensureProxy
+} from './proxy'
 import { isKnownAnyUpstream, upstreamClass } from '../dataclass'
 import type { Rule } from '../classify'
 
@@ -78,6 +86,19 @@ async function openRouterPrices(): Promise<Map<string, OpenRouterPrice>> {
     // a missing key or a down API keeps old values; discovery reports it
   }
   return out
+}
+
+/** True only on a clear 401 from OpenRouter; any other failure leaves the adapter usable. */
+async function keyRefused(): Promise<boolean> {
+  const key = providerKey('openrouter')
+  if (key === undefined) return false
+  const url = process.env.FANOUT_OPENROUTER_KEY_URL ?? 'https://openrouter.ai/api/v1/key'
+  try {
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10000) })
+    return res.status === 401
+  } catch {
+    return false
+  }
 }
 
 export class OpenRouterFanoutAdapter extends ClaudeCliAdapter {
@@ -159,7 +180,12 @@ export class OpenRouterFanoutAdapter extends ClaudeCliAdapter {
     if (!ensureProxy())
       return { ok: false, outcome: 'model_unavailable', detail: 'openrouter-fanout: proxy not reachable' }
     const live = new Set(modelIds(await proxyModels()))
-    if (aliases.some((a) => live.has(a))) return { ok: true }
+    if (aliases.some((a) => live.has(a))) {
+      // The proxy lists its configured aliases even when OpenRouter refuses the key.
+      if (await keyRefused())
+        return { ok: false, outcome: 'auth_error', detail: 'openrouter-fanout: OpenRouter refuses the API key (401)' }
+      return { ok: true }
+    }
     return {
       ok: false,
       outcome: 'model_unavailable',

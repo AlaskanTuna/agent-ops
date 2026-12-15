@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeDurable } from './durable'
 import { readStartTicks } from './exec'
 import { nowIso } from './clock'
 import { runDir } from './paths'
@@ -29,7 +30,7 @@ export function leasePath(root: string): string {
 
 function writeLeaseFile(path: string, data: LeaseData): void {
   mkdirSync(runDir(), { recursive: true, mode: 0o700 })
-  writeFileSync(path, JSON.stringify(data), { mode: 0o600 })
+  writeDurable(path, JSON.stringify(data))
 }
 
 export function acquireLease(root: string): Lease {

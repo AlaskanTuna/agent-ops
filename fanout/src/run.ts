@@ -31,7 +31,8 @@ import {
 } from './state'
 import { scrubTail } from './scrub'
 import { newId } from './ulid'
-import { nowIso, nowMs, sleepClock } from './clock'
+import { LEDGER_WINDOW_MS, nowIso, nowMs, sleepClock } from './clock'
+import { writeDurable } from './durable'
 import { openWorkspace } from './workspace'
 import { type Attachment, attachedLine, resolveAttachments, unattachedPaths } from './attach'
 
@@ -83,7 +84,7 @@ function sleepMs(ms: number): Promise<void> {
 
 export function findChain(job: string): { root: string; state: 'running' | 'finished' } | undefined {
   if (existsSync(leasePath(job))) return { root: job, state: 'running' }
-  const events = readEvents(Date.now() - 30 * 24 * 3600 * 1000)
+  const events = readEvents(nowMs() - LEDGER_WINDOW_MS)
   let root: string | undefined
   for (const e of events) {
     if (e.event === 'job_start' && e.job === job) root = String(e.root ?? e.job)
@@ -94,7 +95,7 @@ export function findChain(job: string): { root: string; state: 'running' | 'fini
 }
 
 export function chainExitCode(root: string): number {
-  const events = readEvents(Date.now() - 30 * 24 * 3600 * 1000)
+  const events = readEvents(nowMs() - LEDGER_WINDOW_MS)
   let last: (typeof events)[number] | undefined
   for (const e of events) {
     if (e.root === root && e.event === 'job_end') last = e
@@ -506,7 +507,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
     if (attachments.length > 0) {
       workerBrief = join(dataDir(), 'logs', `${root}.brief`)
       mkdirSync(join(dataDir(), 'logs'), { recursive: true, mode: 0o700 })
-      writeFileSync(workerBrief, `${briefText.replace(/\s+$/, '')}\n\n${attachedLine(attachments)}\n`, { mode: 0o600 })
+      writeDurable(workerBrief, `${briefText.replace(/\s+$/, '')}\n\n${attachedLine(attachments)}\n`)
     }
     briefFile = workerBrief
     const { caller, session } = detectCaller()
