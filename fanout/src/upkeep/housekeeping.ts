@@ -1,10 +1,24 @@
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { join } from 'node:path'
 import { LEDGER_WINDOW_MS, nowIso, nowMs } from '../clock'
 import { readEvents } from '../events'
 import { dataDir } from '../paths'
 import { reapStaleLeases } from '../reaper'
 import { leasePath } from '../lease'
+import { gitCommonDir, knownRepos } from '../repos'
+import { ulidMs } from '../ulid'
 import { registerStep } from './index'
 
 const DAY_MS = 24 * 3600 * 1000
@@ -12,6 +26,9 @@ const STRIP_AFTER_MS = 2 * 3600 * 1000
 const REMOVE_AFTER_MS = 3 * DAY_MS
 
 const REPAIR_QUIET_MS = 60 * 1000
+// One runaway worker log can reach hundreds of MB; a day later only its end matters.
+const LOG_TRIM_BYTES = 20 * 1024 * 1024
+const LOG_KEEP_BYTES = 1024 * 1024
 
 function parses(text: string): boolean {
   try {
@@ -203,6 +220,105 @@ function cleanDir(dir: string, ageMs: number, now: number, recursive: boolean): 
   return removed
 }
 
+/** Cut every log over 20 MB that is at least a day old down to its last 1 MB. */
+function trimLogs(now: number): number {
+  const dir = join(dataDir(), 'logs')
+  let trimmed = 0
+  let entries: string[] = []
+  try {
+    entries = readdirSync(dir)
+  } catch {
+    return 0
+  }
+  for (const e of entries) {
+    const path = join(dir, e)
+    try {
+      const st = statSync(path)
+      if (!st.isFile() || st.size <= LOG_TRIM_BYTES || now - st.mtimeMs < DAY_MS) continue
+      const tail = Buffer.alloc(LOG_KEEP_BYTES)
+      const fd = openSync(path, 'r')
+      try {
+        readSync(fd, tail, 0, LOG_KEEP_BYTES, st.size - LOG_KEEP_BYTES)
+      } finally {
+        closeSync(fd)
+      }
+      // start at a line boundary so every kept line still parses
+      const nl = tail.indexOf(0x0a)
+      const tmp = `${path}.trim-${process.pid}`
+      writeFileSync(tmp, nl === -1 ? tail : tail.subarray(nl + 1), { mode: 0o600 })
+      renameSync(tmp, path)
+      trimmed += 1
+    } catch {
+      // one bad log never stops the sweep
+    }
+  }
+  return trimmed
+}
+
+/** Remove `<worktree>.fanout-repo` markers whose worktree is gone. */
+function sweepMarkers(wtDir: string): number {
+  let removed = 0
+  let entries: string[] = []
+  try {
+    entries = readdirSync(wtDir)
+  } catch {
+    return 0
+  }
+  for (const e of entries) {
+    if (!e.endsWith('.fanout-repo')) continue
+    if (existsSync(join(wtDir, e.slice(0, -'.fanout-repo'.length)))) continue
+    try {
+      unlinkSync(join(wtDir, e))
+      removed += 1
+    } catch {
+      // retried at the next upkeep
+    }
+  }
+  return removed
+}
+
+/**
+ * Delete refs/fanout/<root> in every known repo once the chain has no lease, no
+ * worktree and is past the worktree age. The per-worktree cleanup misses a ref
+ * when the folder it was dispatched from is gone, and a ref that points at a
+ * missing object makes `git fetch` fail in the user's repo.
+ */
+function sweepRefs(gitDirs: string[], kept: Set<string>, now: number): number {
+  let removed = 0
+  for (const gitDir of gitDirs) {
+    const names = new Set<string>()
+    const list = Bun.spawnSync(['git', '--git-dir', gitDir, 'for-each-ref', '--format=%(refname)', 'refs/fanout'], {
+      stdout: 'pipe',
+      stderr: 'ignore'
+    })
+    for (const l of list.stdout.toString().split('\n')) if (l.startsWith('refs/fanout/')) names.add(l.slice(12))
+    const loose = join(gitDir, 'refs', 'fanout')
+    try {
+      for (const f of readdirSync(loose)) names.add(f)
+    } catch {
+      // no loose refs
+    }
+    for (const root of names) {
+      const born = ulidMs(root)
+      if (born === undefined || now - born <= REMOVE_AFTER_MS) continue
+      if (kept.has(root) || existsSync(leasePath(root))) continue
+      const p = Bun.spawnSync(['git', '--git-dir', gitDir, 'update-ref', '-d', `refs/fanout/${root}`], {
+        stdout: 'ignore',
+        stderr: 'ignore'
+      })
+      try {
+        // git refuses to delete a ref it cannot read, so remove that file directly
+        if (p.exitCode !== 0) unlinkSync(join(loose, root))
+        removed += 1
+      } catch {
+        // retried at the next upkeep
+      }
+    }
+    Bun.spawnSync(['git', '--git-dir', gitDir, 'worktree', 'prune'], { stdout: 'ignore', stderr: 'ignore' })
+  }
+  return removed
+}
+
 export async function runHousekeeping(): Promise<string> {
   const now = nowMs()
   const runDir = join(dataDir(), 'run')
@@ -228,6 +344,12 @@ export async function runHousekeeping(): Promise<string> {
     entries = readdirSync(wtDir)
   } catch {
     entries = []
+  }
+  const markerTops = new Set<string>()
+  for (const e of entries) {
+    if (!e.endsWith('.fanout-repo')) continue
+    const top = topOf(join(wtDir, e.slice(0, -'.fanout-repo'.length)))
+    if (top !== undefined) markerTops.add(top)
   }
   const touchedRoots = new Map<string, string | undefined>()
   const ends = jobEnds()
@@ -268,6 +390,8 @@ export async function runHousekeeping(): Promise<string> {
       if (e.endsWith('.fanout-repo')) continue
       const dash = e.lastIndexOf('-a')
       const job = dash >= 0 ? e.slice(0, dash) : e
+      // the job itself too: its ledger lines may be lost or older than the window
+      remaining.add(job)
       const root = jobRoot(job)
       if (root !== undefined) remaining.add(root)
     }
@@ -279,11 +403,21 @@ export async function runHousekeeping(): Promise<string> {
     deleteRef(top, root)
   }
 
+  // Markers name the repos of older versions that kept no registry: read them before they go.
+  const gitDirs = new Set(knownRepos())
+  for (const top of markerTops) {
+    const g = gitCommonDir(top)
+    if (g !== undefined) gitDirs.add(g)
+  }
+  const refs = sweepRefs([...gitDirs], remaining, now)
+  const markers = sweepMarkers(wtDir)
+
+  const trimmed = trimLogs(now)
   const logs = cleanDir(join(dataDir(), 'logs'), 14 * DAY_MS, now, false)
   const patches = cleanDir(join(dataDir(), 'patches'), 30 * DAY_MS, now, false)
   const smoke = cleanDir(join(dataDir(), 'smoke'), 1 * DAY_MS, now, true)
   const repaired = repairLedger(now)
-  return `reaped ${leases} leases, stripped ${stripped} worktrees, removed ${worktrees} worktrees, deleted ${logs} logs, ${patches} patches, ${smoke} smoke dirs, repaired ${repaired} ledger lines`
+  return `reaped ${leases} leases, stripped ${stripped} worktrees, removed ${worktrees} worktrees, deleted ${logs} logs, ${patches} patches, ${smoke} smoke dirs, repaired ${repaired} ledger lines, swept ${refs} refs and ${markers} markers, trimmed ${trimmed} logs`
 }
 
 export function registerHousekeepingStep(): void {

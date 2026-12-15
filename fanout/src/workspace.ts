@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } 
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { dataDir, runDir } from './paths'
+import { rememberRepo } from './repos'
 import { type Attachment, copyAttachments, removeAttachments } from './attach'
 
 export interface Workspace {
@@ -211,6 +212,7 @@ export function openWorkspace(
   } catch {
     // marker failures never break a run
   }
+  rememberRepo(top)
   const ws = gitWorkspace({ top, rel, sha, worktree, attached: attach.length > 0 })
   if (attach.length > 0) copyAttachments(ws.cwd, attach)
   return ws

@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { adapterFor } from './adapters'
 import { billableCostAsync, type Estimate } from './cost'
@@ -25,6 +25,25 @@ function pidAlive(pid: number): boolean {
   } catch (err) {
     // EPERM means the process exists but belongs to another user: treat as alive.
     return (err as NodeJS.ErrnoException)?.code === 'EPERM'
+  }
+}
+
+// A live chain rewrites its lease every 15 seconds, so an unreadable lease
+// this old belongs to a chain that died in a crash (the file is often all NULs).
+const UNREADABLE_STALE_MS = 2 * 60 * 1000
+
+/** The lease, or undefined when it is unreadable. `dead` marks one no live chain can own. */
+function readLease(path: string): { data?: LeaseData; dead: boolean } {
+  try {
+    const data = JSON.parse(readFileSync(path, 'utf8')) as LeaseData
+    if (data !== null && typeof data === 'object') return { data, dead: isStale(data) }
+  } catch {
+    // unreadable: judged by age below
+  }
+  try {
+    return { dead: Date.now() - statSync(path).mtimeMs > UNREADABLE_STALE_MS }
+  } catch {
+    return { dead: false }
   }
 }
 
@@ -137,14 +156,9 @@ export async function reapStaleLeases(): Promise<ReapedChain[]> {
   for (const f of files.sort()) {
     if (!f.endsWith('.lease')) continue
     const root = f.slice(0, -'.lease'.length)
-    let data: LeaseData
-    try {
-      data = JSON.parse(readFileSync(join(runDir(), f), 'utf8')) as LeaseData
-    } catch {
-      continue
-    }
-    if (!isStale(data)) continue
-    if (data.pgid > 0 && data.workerTicks > 0) {
+    const { data, dead } = readLease(join(runDir(), f))
+    if (!dead) continue
+    if (data && data.pgid > 0 && data.workerTicks > 0) {
       try {
         if (readStartTicks(data.pgid) === data.workerTicks) {
           killGroup(data.pgid, 'SIGTERM')

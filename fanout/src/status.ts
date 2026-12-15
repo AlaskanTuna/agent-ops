@@ -70,7 +70,7 @@ export function unreportedSummary(chain: Chain): string {
   return parts.join('; ')
 }
 
-export function briefLines(now: number): string[] {
+export function briefLines(now: number, full = false): string[] {
   const lines: string[] = []
   const state = readState(now)
   for (const key of [...state.cooldowns.keys()].sort()) {
@@ -92,7 +92,7 @@ export function briefLines(now: number): string[] {
   lines.push(...upkeepLines(now))
   lines.push(...benchLines(now))
   lines.push(...discoveryLines())
-  lines.push(...smokeStatusLines(now))
+  lines.push(...smokeStatusLines(now, full))
   if (lines.length === 0) return ['fanout: ok']
   return lines
 }
@@ -122,7 +122,7 @@ export function upkeepLines(now: number): string[] {
 }
 
 export function fullLines(now: number): string[] {
-  const lines = briefLines(now)
+  const lines = briefLines(now, true)
   const { rows } = loadCatalog()
   const gone = readLearned().gone
   for (const row of rows) {
@@ -140,7 +140,7 @@ function joinedLine(label: string, keys: string[]): string | undefined {
 }
 
 /** SMOKE counts and paid trials awaiting first use. Shown once upkeep has smoked. */
-export function smokeStatusLines(now: number): string[] {
+export function smokeStatusLines(now: number, full = false): string[] {
   const { rows } = loadCatalog()
   const learned = readLearned()
   const summary = smokeSummary(rows, learned, now)
@@ -149,7 +149,13 @@ export function smokeStatusLines(now: number): string[] {
     lines.push(`SMOKE pass=${summary.pass} fail=${summary.fail} pending=${summary.pending}`)
   }
   const paid = paidTrialKeys(rows, learned)
-  if (paid.length > 0) lines.push(`NEW (paid, promoted on first use): ${paid.join(', ')}`)
+  // The brief form loads into every new agent session, so it carries a count, not ~50 names.
+  if (paid.length > 0)
+    lines.push(
+      full
+        ? `NEW (paid, promoted on first use): ${paid.join(', ')}`
+        : `NEW paid models waiting for first use: ${paid.length} (fanout status)`
+    )
   return lines
 }
 /** NEW and GONE lines from the last upkeep's status.json. */

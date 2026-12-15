@@ -106,7 +106,11 @@ test('paid rows are never smoke-tested', async () => {
   const step = sb.ledger().find((e) => e.event === 'upkeep' && e.step === 'smoke')
   expect(String(step?.detail)).toContain('1 paid rows promote on first use')
   const s = await sb.fanout(['status', '--brief'])
-  expect(s.stdout).toContain('NEW (paid, promoted on first use): fake2/f1-paid')
+  // the brief form loads into every agent session: a count there, the names in the full form
+  expect(s.stdout).toContain('NEW paid models waiting for first use: 1 (fanout status)')
+  expect(s.stdout).not.toContain('fake2/f1-paid')
+  const full = await sb.fanout(['status'])
+  expect(full.stdout).toContain('NEW (paid, promoted on first use): fake2/f1-paid')
 }, 60000)
 
 test('per-call rows are capped at 3 per upkeep with 2 turns each', async () => {
