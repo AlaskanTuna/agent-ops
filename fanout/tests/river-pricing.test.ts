@@ -3,6 +3,15 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { RiverAdapter } from '../src/adapters/river'
+import { parseCsv } from '../src/csv'
+
+test('ships the DeepSeek V4.1 Flash 1214 River catalog row', () => {
+  const csv = readFileSync(join(import.meta.dir, '../catalog/catalog.default.csv'), 'utf8')
+  const rows = parseCsv(csv).filter((row) => row.harness === 'river' && row.model === 'deepseek-v4.1-flash-1214-river')
+
+  expect(rows).toHaveLength(1)
+  expect(rows[0].upstream).toBe('deepseek-ai/DeepSeek-V4.1-Flash-1214')
+})
 
 // River publishes prices (USD per 1M tokens) at console.river.ai/api/public/pricing.
 test('discovery prices River routes from the public pricing JSON by River id', async () => {
