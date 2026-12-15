@@ -187,6 +187,8 @@ fanout run  --brief brief.md --dir . --kind edit          # run one chunk
 fanout run  --brief brief.md --dir . --kind edit --detach # long jobs; then: fanout wait <job>
 fanout status                                             # cooldowns, new models, anything unreported
 fanout report --since 30d                                 # success rate and cost per model
+fanout usage                                              # quota and credit left on every account
+fanout insights                                           # context use, this week against last week
 ```
 
 Task kinds: `transcribe`, `reformat`, `rename`, `summarize`, `extract`, `inventory` start at tier 1; `edit`, `refactor`, `test`, `issue`, `review` start at tier 2 (`review` is read-only: it writes no files). `run` and `pick` refuse any other kind, and an empty brief, with exit 2. See [fanout/README.md](/fanout/README.md) for the data layout, catalog layers and how to add an adapter.

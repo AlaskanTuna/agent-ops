@@ -20,6 +20,8 @@ The installer links the built copy onto `PATH`, adds the skill links, and wires 
 - `fanout wait <job>` — block up to 9 minutes for a detached chain.
 - `fanout status [--brief]`, `fanout ack <job>`, `fanout verdict <job> accepted|rejected`.
 - `fanout report [--since 30d]` — DuckDB analytics over the ledger.
+- `fanout usage [--watch [minutes]] [--json]`: what is left on every AI account. Subscriptions are read through their own CLI (no tokens spent), OpenRouter and AgentRun through their API; Meta, River and the Anthropic API have no balance API, so the board shows the ledger's spend and subtracts it from a balance you type in once with `--credit meta=20`. Each run appends to `usage/YYYY-MM.jsonl` in the data folder. Optional config: `~/.config/agent-ops/usage.json`.
+- `fanout insights [--since 7d]`: how much context Claude Code sessions read, this period against the one before, plus success, cache hits and cost per worker harness.
 - `fanout doctor`, `fanout upkeep`, `fanout benchmarks import <file>`.
 
 ## Data layout
