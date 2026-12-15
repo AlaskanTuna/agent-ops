@@ -98,7 +98,7 @@ test('codex2 builds the codex argv with CODEX_HOME forced to ~/.codex-2', () => 
     const built = a.build(input)
     expect(a.name).toBe('codex2')
     expect(built.argv).toEqual(adapterFor('codex').build(input).argv)
-    expect(built.env).toEqual({ CODEX_HOME: '/tmp/some-home/.codex-2' })
+    expect(built.env).toEqual({ SHLVL: '1', CODEX_HOME: '/tmp/some-home/.codex-2' })
     expect(a.rules).toEqual(new CodexAdapter().rules)
     expect(a.rules.length).toBeGreaterThan(0)
     expect(a.envAllow).toEqual(['CODEX_HOME'])
