@@ -116,7 +116,7 @@ export function renderBoard(accounts: Account[], now: number, colour = false): s
   }
 
   if (subs.some((a) => a.meters.some((m) => m.emptyAt !== undefined)))
-    out.push('', `  ${dim('Runs Out is an estimate: your average use over the last 7 days, or this 5h window.')}`)
+    out.push('', `  ${dim('Runs Out is an estimate from your recent use. The newest days count most.')}`)
 
   const apis = accounts.filter((a) => a.kind === 'api')
   const noBalance: Account[] = []

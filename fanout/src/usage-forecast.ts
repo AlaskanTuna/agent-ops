@@ -3,14 +3,17 @@ import { join } from 'node:path'
 import { dataDir } from './paths'
 import type { Account, Meter } from './usage'
 
-// When does a quota run out? Time left = % left / average % used per hour.
+// When does a quota run out? Time left = % left / % used per hour.
 //
-// Weekly windows: the average covers the last 7 days. What was used since the window opened is known exactly
-// (100 - left); the days before that come from the saved snapshots. 5h windows: only the pace since it opened,
-// because an average over nights and breaks says nothing about the next hour.
+// Weekly windows: the pace is an average over up to 7 days in which each day counts half as much as the day after it,
+// so a busy or a quiet spell shows within a day without one odd day deciding everything. The saved snapshots say when
+// the use happened; what was used since the window opened is known even without them (100 - left).
+// 5h windows: only the pace since it opened, because other days say nothing about the next hour.
 
 const HOUR = 3600000
 const WEEK = 7 * 24 * HOUR
+const HALF_LIFE = 24 * HOUR
+const RESET_RISE = 5 // a smaller rise is the provider's rounding
 const MIN_WEEK = 12 * HOUR // less evidence than this gives no forecast
 const MIN_5H = HOUR / 3
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
@@ -41,14 +44,34 @@ export function resetTime(text: string | undefined, now: number): number {
   return t.getTime()
 }
 
-/** Percent used between the first and last reading. A rise is a reset: what is missing from 100 was used after it. */
-function usedBetween(readings: Reading[]): number {
-  let used = 0
-  for (let i = 1; i < readings.length; i++) {
-    const drop = readings[i - 1].leftPct - readings[i].leftPct
-    used += drop >= 0 ? drop : 100 - readings[i].leftPct
+/** The weight of the time between two moments: 1 per ms now, half of that a day ago. */
+function weight(from: number, to: number, now: number): number {
+  const at = (t: number): number => 2 ** ((t - now) / HALF_LIFE)
+  return (HALF_LIFE / Math.LN2) * (at(to) - at(from))
+}
+
+/** Weighted % used per ms over runs of readings, and the time they cover. Nothing is known about the time between runs. */
+function pace(runs: Reading[][], now: number): { perMs: number; span: number } {
+  let span = 0
+  let total = 0
+  let sum = 0
+  for (const run of runs) {
+    let prev = run[0]
+    for (const r of run.slice(1)) {
+      const ms = r.at - prev.at
+      if (ms < 60000 && r !== run[run.length - 1]) continue // too close together to tell a pace
+      if (ms <= 0) continue
+      const drop = prev.leftPct - r.leftPct
+      // A rise is a reset: what is missing from 100 was used after it.
+      const used = drop >= 0 ? drop : drop > -RESET_RISE ? 0 : 100 - r.leftPct
+      const w = weight(prev.at, r.at, now)
+      span += ms
+      total += w
+      sum += (used / ms) * w
+      prev = r
+    }
   }
-  return used
+  return { perMs: total > 0 ? sum / total : 0, span }
 }
 
 /** Time until the quota is empty in ms (Infinity when nothing is being used), or undefined without enough evidence. */
@@ -58,17 +81,21 @@ export function timeToEmpty(m: Meter, readings: Reading[], now: number): number 
   const weekly = m.label.startsWith('week')
   if (!Number.isFinite(reset) || (!weekly && !m.label.startsWith('5h'))) return undefined
   const opened = reset - (weekly ? WEEK : 5 * HOUR)
-  let span = Math.max(0, now - opened)
-  let used = 100 - m.leftPct
-  if (weekly) {
-    const before = readings.filter((r) => r.at >= now - WEEK && r.at < opened)
-    if (before.length > 1) {
-      span += before[before.length - 1].at - before[0].at
-      used += usedBetween(before)
-    }
+  const last = { at: now, leftPct: m.leftPct }
+  const open = { at: opened, leftPct: 100 }
+  if (!weekly) {
+    const { perMs, span } = pace([[open, last]], now)
+    return span < MIN_5H ? undefined : perMs > 0 ? m.leftPct / perMs : Infinity
   }
-  if (span < (weekly ? MIN_WEEK : MIN_5H)) return undefined
-  return used <= 0 ? Infinity : (m.leftPct / used) * span
+  const recent = readings.filter((r) => r.at >= now - WEEK && r.at < now)
+  const before = recent.filter((r) => r.at < opened)
+  const since = recent.filter((r) => r.at > opened)
+  const { perMs, span } = pace(
+    [before, [open, ...since, last]].filter((r) => r.length > 1),
+    now
+  )
+  if (span < MIN_WEEK) return undefined
+  return perMs > 0 ? m.leftPct / perMs : Infinity
 }
 
 /** Sets `emptyAt` on each window that will run out before it resets, or null on one that will last. */

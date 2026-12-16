@@ -12,11 +12,25 @@ test('a week window uses its own average since it opened', () => {
   expect(timeToEmpty({ label: 'week', leftPct: 20, resets: inH(72) }, [], NOW)).toBeCloseTo(24 * H, -2)
 })
 
-test('the days before the window opened come from the snapshots, across an older reset', () => {
-  // opened 24 h ago with 10% used; the 48 h before it used 30% + a reset + 8% = 38%... so 48% in 72 h
-  const readings = [at(200, 100), at(72, 50), at(48, 20), at(40, 100), at(24.0001, 92), at(10, 95)]
-  const ms = timeToEmpty({ label: 'week', leftPct: 90, resets: inH(144) }, readings, NOW)
-  expect((ms as number) / H).toBeCloseTo((90 / 48) * 72, 0)
+test('a steady pace gives the same answer however it was recorded', () => {
+  // 1% per hour for 72 h, over an older reset 24 h ago
+  const readings = [at(72, 50), at(60, 38), at(48, 26), at(24.0001, 2), at(12, 88)]
+  const ms = timeToEmpty({ label: 'week', leftPct: 76, resets: inH(144) }, readings, NOW)
+  expect((ms as number) / H).toBeCloseTo(76, 0)
+})
+
+test('recent days count more: each day half as much as the day after it', () => {
+  // opened 48 h ago: 10% on the first day, 30% on the last. Weights 1/4 and 1/2 give 23.3% a day.
+  const m = { label: 'week', leftPct: 60, resets: inH(120) }
+  expect((timeToEmpty(m, [at(24, 90)], NOW) as number) / H).toBeCloseTo((60 / (70 / 3)) * 24, 0)
+  // the same use with the busy day first lasts longer; without readings it is the plain average
+  expect((timeToEmpty(m, [at(24, 70)], NOW) as number) / H).toBeCloseTo((60 / (50 / 3)) * 24, 0)
+  expect((timeToEmpty(m, [], NOW) as number) / H).toBeCloseTo(72, 0)
+})
+
+test('a reading that goes up by a point or two is rounding, not a reset', () => {
+  const m = { label: 'week', leftPct: 52, resets: inH(120) }
+  expect((timeToEmpty(m, [at(24, 76), at(12, 63), at(11.9, 64)], NOW) as number) / H).toBeCloseTo(52, -1)
 })
 
 test('a 5h window uses only its own pace', () => {
