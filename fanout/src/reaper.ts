@@ -116,6 +116,7 @@ async function closeOrphan(root: string): Promise<string | undefined> {
     ...fields,
     caller: typeof last.caller === 'string' ? last.caller : 'unknown',
     ...(typeof last.session === 'string' ? { session: last.session } : {}),
+    ...(typeof last.terminal === 'string' ? { terminal: last.terminal } : {}),
     repo: typeof last.repo === 'string' ? last.repo : harness
   }
   if (usage) {

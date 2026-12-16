@@ -136,6 +136,7 @@ export interface Chain {
   reported: boolean
   caller: string
   session?: string
+  terminal?: string
 }
 
 function localHM(ms: number): string {
@@ -244,7 +245,8 @@ export function chains(now: number): Chain[] {
         : {}),
       reported: reportedRoots.has(root),
       caller: typeof first.caller === 'string' ? first.caller : 'unknown',
-      ...(typeof first.session === 'string' ? { session: first.session } : {})
+      ...(typeof first.session === 'string' ? { session: first.session } : {}),
+      ...(typeof first.terminal === 'string' ? { terminal: first.terminal } : {})
     })
   }
   out.sort((a, b) => a.firstTs.localeCompare(b.firstTs) || a.root.localeCompare(b.root))

@@ -118,7 +118,7 @@ function writeBlock(root: string, block: string): void {
  * `incident add --job` find it instead of reporting an unknown job.
  */
 function recordNoAttempt(root: string, dir: string, detail: string): void {
-  const { caller, session } = detectCaller()
+  const { caller, session, terminal } = detectCaller()
   appendEvent({
     v: 1,
     ts: nowIso(),
@@ -130,6 +130,7 @@ function recordNoAttempt(root: string, dir: string, detail: string): void {
     detail,
     caller,
     ...(session !== undefined ? { session } : {}),
+    ...(terminal !== undefined ? { terminal } : {}),
     repo: repoName(dir)
   })
 }
@@ -239,6 +240,7 @@ function recordFirstUse(
   outcome: string,
   caller: string,
   session: string | undefined,
+  terminal: string | undefined,
   repo: string
 ): void {
   if (row.status !== 'trial' || row.billing !== 'paid') return
@@ -252,6 +254,7 @@ function recordFirstUse(
     result: outcome === 'ok' ? 'pass' : 'fail',
     caller,
     ...(session !== undefined ? { session } : {}),
+    ...(terminal !== undefined ? { terminal } : {}),
     repo
   })
 }
@@ -510,7 +513,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       writeDurable(workerBrief, `${briefText.replace(/\s+$/, '')}\n\n${attachedLine(attachments)}\n`)
     }
     briefFile = workerBrief
-    const { caller, session } = detectCaller()
+    const { caller, session, terminal } = detectCaller()
     const repo = repoName(dir)
     const tried = new Set<string>()
     const deferred = new Set<string>()
@@ -616,6 +619,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           until: new Date(nowMs() + 15 * 60 * 1000).toISOString(),
           caller,
           ...(session !== undefined ? { session } : {}),
+          ...(terminal !== undefined ? { terminal } : {}),
           repo
         })
         continue
@@ -686,6 +690,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           model: next.row.model,
           caller,
           ...(session !== undefined ? { session } : {}),
+          ...(terminal !== undefined ? { terminal } : {}),
           repo
         })
       }
@@ -767,6 +772,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         brief_sha: briefSha,
         caller,
         ...(session !== undefined ? { session } : {}),
+        ...(terminal !== undefined ? { terminal } : {}),
         repo
       })
       pendingReason = undefined
@@ -830,6 +836,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           ...interruptCost.fields,
           caller,
           ...(session !== undefined ? { session } : {}),
+          ...(terminal !== undefined ? { terminal } : {}),
           repo
         })
         finishAttempt()
@@ -887,6 +894,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         ...normalCost.fields,
         caller,
         ...(session !== undefined ? { session } : {}),
+        ...(terminal !== undefined ? { terminal } : {}),
         repo
       }
       if (classified.pattern) endEvent.pattern = classified.pattern
@@ -900,7 +908,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       }
       appendEvent(endEvent)
       const rowKey = `${next.row.harness}/${next.row.model}`
-      recordFirstUse(next.row, outcome, caller, session, repo)
+      recordFirstUse(next.row, outcome, caller, session, terminal, repo)
       const hitTurnCap =
         outcome === 'job_error' &&
         (/max.?turns/i.test(classified.pattern ?? '') || /error_max_turns/.test(out.stdout.slice(-4096)))
@@ -1047,6 +1055,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           until: new Date(at).toISOString(),
           caller,
           ...(session !== undefined ? { session } : {}),
+          ...(terminal !== undefined ? { terminal } : {}),
           repo
         })
       }

@@ -43,7 +43,7 @@ export async function runAck(rawArgs: string[]): Promise<number> {
     console.log(`ALREADY ${root}`)
     return 0
   }
-  const { caller, session } = detectCaller()
+  const { caller, session, terminal } = detectCaller()
   if (!ledgerWritable()) {
     warnUnwritable()
     return 0
@@ -56,7 +56,8 @@ export async function runAck(rawArgs: string[]): Promise<number> {
     job,
     root,
     caller,
-    ...(session !== undefined ? { session } : {})
+    ...(session !== undefined ? { session } : {}),
+    ...(terminal !== undefined ? { terminal } : {})
   })
   if (!ok) return 0
   console.log(`ACKED ${root}`)

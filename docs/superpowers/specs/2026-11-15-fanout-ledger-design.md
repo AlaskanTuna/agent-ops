@@ -125,7 +125,7 @@ Seed: the table in `~/.local/share/cc-duckdb/fanout_models.csv`.
 ### Event schema (v1)
 
 Every line: `v`, `ts`, `event`, `id` (ULID), `job` (when job-related), `caller` (harness that ran `fanout`), `session`
-(caller's session id when known), `repo`. Readers ignore unknown fields, so new fields never break old data; a breaking
+(caller's session id when known), `terminal` (the herdr desktop terminal id of the caller, `HC_TERMINAL_ID`, when it has one), `repo`. Readers ignore unknown fields, so new fields never break old data; a breaking
 change bumps `v`.
 
 | Event                       | Key fields                                                                                                                                          |

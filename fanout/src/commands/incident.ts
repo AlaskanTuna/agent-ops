@@ -55,7 +55,7 @@ export function recordIncident(o: {
   }
   const events = allEvents()
   const id = newId()
-  const { caller, session } = detectCaller()
+  const { caller, session, terminal } = detectCaller()
   const event: FanoutEvent = {
     v: 1,
     ts: nowIso(),
@@ -69,7 +69,8 @@ export function recordIncident(o: {
     fanout_version: VERSION,
     cwd: process.cwd(),
     caller,
-    ...(session !== undefined ? { session } : {})
+    ...(session !== undefined ? { session } : {}),
+    ...(terminal !== undefined ? { terminal } : {})
   }
   if (o.expected) event.expected = scrubText(o.expected, TEXT_MAX)
   if (o.tried) event.tried = scrubText(o.tried, TEXT_MAX)
@@ -239,7 +240,7 @@ function resolve(args: string[]): number {
     warnUnwritable()
     return 1
   }
-  const { caller, session } = detectCaller()
+  const { caller, session, terminal } = detectCaller()
   appendEvent({
     v: 1,
     ts: nowIso(),
@@ -248,7 +249,8 @@ function resolve(args: string[]): number {
     incident: id,
     note: scrubText(parsed.flags.note, TEXT_MAX),
     caller,
-    ...(session !== undefined ? { session } : {})
+    ...(session !== undefined ? { session } : {}),
+    ...(terminal !== undefined ? { terminal } : {})
   })
   console.log(`RESOLVED ${id}`)
   return 0

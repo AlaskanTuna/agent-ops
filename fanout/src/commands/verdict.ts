@@ -55,7 +55,7 @@ export async function runVerdict(rawArgs: string[]): Promise<number> {
     return 2
   }
   const accepted = word === 'accepted'
-  const { caller, session } = detectCaller()
+  const { caller, session, terminal } = detectCaller()
   const event: Record<string, unknown> = {
     v: 1,
     ts: nowIso(),
@@ -65,7 +65,8 @@ export async function runVerdict(rawArgs: string[]): Promise<number> {
     root,
     accepted,
     caller,
-    ...(session !== undefined ? { session } : {})
+    ...(session !== undefined ? { session } : {}),
+    ...(terminal !== undefined ? { terminal } : {})
   }
   if (note !== undefined) event.note = scrubNote(note)
   if (!ledgerWritable()) {

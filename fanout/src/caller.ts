@@ -1,9 +1,24 @@
 export interface Caller {
   caller: string
   session?: string
+  /** The herdr desktop terminal the caller runs in (HC_TERMINAL_ID, for example `t1`). */
+  terminal?: string
+}
+
+// herdr-core hands each app terminal a short id such as t1. Anything else is not one,
+// and it ends up in a ledger line, so it is dropped rather than recorded.
+const TERMINAL_ID = /^[A-Za-z0-9_-]{1,64}$/
+
+function terminalOf(env: NodeJS.ProcessEnv): { terminal?: string } {
+  const id = env.HC_TERMINAL_ID
+  return id !== undefined && TERMINAL_ID.test(id) ? { terminal: id } : {}
 }
 
 export function detectCaller(env: NodeJS.ProcessEnv = process.env): Caller {
+  return { ...detectHarness(env), ...terminalOf(env) }
+}
+
+function detectHarness(env: NodeJS.ProcessEnv): Caller {
   if (env.FANOUT_CALLER) {
     const out: Caller = { caller: env.FANOUT_CALLER }
     if (env.FANOUT_SESSION) out.session = env.FANOUT_SESSION

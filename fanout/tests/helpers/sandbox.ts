@@ -97,8 +97,11 @@ export class Sandbox {
     const fixture = resolve(import.meta.dir, '../fixtures/catalog.fake.csv')
     if (existsSync(fixture)) writeFileSync(this.catalogFile, readFileSync(fixture, 'utf8'))
     else writeFileSync(this.catalogFile, 'harness,model\n')
+    const inherited = { ...(process.env as Record<string, string>) }
+    // A test run inside a herdr terminal must not stamp that terminal on every event.
+    for (const k of ['HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET', 'HC_SCOPE']) delete inherited[k]
     this.env = {
-      ...(process.env as Record<string, string>),
+      ...inherited,
       HOME: this.home,
       FANOUT_HOME: this.home,
       FANOUT_FAKE: '1',

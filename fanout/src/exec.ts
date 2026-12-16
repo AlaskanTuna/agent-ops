@@ -33,6 +33,8 @@ const ALLOW = [
   // Not a secret: lets session-aware tools (the Claude Code HUD's worker count)
   // attribute a worker to the session that dispatched it.
   'CLAUDE_CODE_SESSION_ID',
+  // HC_TERMINAL_ID, HC_TERMINAL_SOCKET and HC_SCOPE (herdr) are left out on purpose: a worker
+  // must not be credited to the user's pane, nor report a status for it over herdr's socket.
   'PATH',
   'HOME',
   'USER',
