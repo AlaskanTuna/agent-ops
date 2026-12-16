@@ -35,7 +35,6 @@ WITH raw AS (
       brief_sha: 'VARCHAR',
       caller: 'VARCHAR',
       session: 'VARCHAR',
-      terminal: 'VARCHAR',
       repo: 'VARCHAR',
       outcome: 'VARCHAR',
       exit: 'BIGINT',

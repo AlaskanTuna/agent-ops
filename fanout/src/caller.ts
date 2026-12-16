@@ -7,6 +7,11 @@ export interface Caller {
 
 // herdr-core hands each app terminal a short id such as t1. Anything else is not one,
 // and it ends up in a ledger line, so it is dropped rather than recorded.
+//
+// Rule: events made in an upkeep context (smoke tests, probes, the `upkeep` step events)
+// never carry `terminal`, even for a manual `fanout upkeep` typed inside a pane. No pane
+// started that work. runUpkeepContext and the lazy spawn drop HC_TERMINAL_ID, and the step
+// events in upkeep/index.ts and upkeep/doctor.ts copy `session` but deliberately not `terminal`.
 const TERMINAL_ID = /^[A-Za-z0-9_-]{1,64}$/
 
 function terminalOf(env: NodeJS.ProcessEnv): { terminal?: string } {

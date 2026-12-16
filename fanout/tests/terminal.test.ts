@@ -194,6 +194,9 @@ test('a worker never sees the herdr terminal variables', async () => {
       HC_TERMINAL_ID: 't1',
       HC_TERMINAL_SOCKET: '/tmp/herdr-core.sock',
       HC_SCOPE: 'scope-a',
+      HERDR_ENV: '1',
+      HERDR_PANE_ID: 'p1',
+      HERDR_SOCKET_PATH: '/tmp/herdr-test.sock',
       CLAUDE_CODE_SESSION_ID: 'sess-1'
     }
   })
@@ -201,4 +204,74 @@ test('a worker never sees the herdr terminal variables', async () => {
   const text = readFileSync(outFile, 'utf8')
   expect(text).toMatch(/^CLAUDE_CODE_SESSION_ID=sess-1$/m)
   expect(text).not.toMatch(/^HC_/m)
+  expect(text).not.toMatch(/^HERDR_/m)
+}, 60000)
+
+// A pane that only looks at a job (status, wait) or reports it (ack) must not take it over.
+test('status, wait and ack from another pane leave the job on the pane that started it', async () => {
+  if (!existsSync('/proc/1/stat')) return
+  const sb = sandbox().at('2026-11-15T01:00:00Z')
+  sb.catalogPrivate(PAID_ONLY)
+  sb.script({ 'fake2/f1-paid': ['usage_then_sleep'] })
+  sb.env.FAKE_SLEEP_S = '30'
+  const p = sb.start(runArgs(sb), { env: { HC_TERMINAL_ID: 't5' } })
+  await waitFor(() => {
+    try {
+      const logs = join(sb.home, 'logs')
+      return readdirSync(logs).some((f) => f.endsWith('.log') && readFileSync(join(logs, f), 'utf8').includes('USAGE'))
+    } catch {
+      return false
+    }
+  }, 10000)
+  process.kill(p.pid, 'SIGKILL')
+  await p.done()
+  const other = { HC_TERMINAL_ID: 't9' }
+  const job = String(sb.ledger().find((e) => e.event === 'job_start')?.job)
+  await sb.fanout(['wait', job], { env: other })
+  expect((await sb.fanout(['status', '--brief'], { env: other })).code).toBe(0)
+  expect((await sb.fanout(['ack', job], { env: other })).code).toBe(0)
+  const chain = sb.ledger().filter((e) => e.event !== 'reported')
+  const orphan = chain.find((e) => e.event === 'job_end' && e.detail === 'orphaned lease')
+  expect(orphan).toMatchObject({ terminal: 't5' })
+  expect(chain.filter((e) => e.terminal !== undefined).every((e) => e.terminal === 't5')).toBe(true)
+  expect(chain.filter((e) => e.event === 'job_start' || e.event === 'job_end').length).toBe(2)
+  // the pane that reports is the pane that reported
+  expect(sb.ledger().find((e) => e.event === 'reported')).toMatchObject({ terminal: 't9' })
+}, 60000)
+
+// Smoke tests and probes are fanout's own jobs: no pane started them, even when
+// a person types `fanout upkeep` in one, or a pane's command starts the lazy run.
+test('a manual upkeep inside a pane stamps no terminal on its jobs', async () => {
+  const sb = sandbox().at('2026-11-15T01:00:00Z')
+  const r = await sb.fanout(['upkeep'], {
+    env: {
+      HC_TERMINAL_ID: 't9',
+      FANOUT_TEST_STEPS: 'probe',
+      FANOUT_TEST_BRIEF: sb.brief('Extract the names from a.txt, nothing else.'),
+      FANOUT_TEST_DIR: sb.repo
+    }
+  })
+  expect(r.code).toBe(0)
+  const events = sb.ledger()
+  const jobs = events.filter((e) => e.event === 'job_start' || e.event === 'job_end')
+  expect(jobs.length).toBeGreaterThan(1)
+  expect(jobs.every((e) => e.caller === 'upkeep')).toBe(true)
+  expect(events.some((e) => e.terminal !== undefined)).toBe(false)
+}, 60000)
+
+test('the lazy upkeep a pane starts stamps no terminal either', async () => {
+  const sb = sandbox().at('2026-11-15T01:00:00Z')
+  const r = await sb.fanout(['status', '--brief'], {
+    env: {
+      HC_TERMINAL_ID: 't9',
+      FANOUT_NO_LAZY: undefined,
+      FANOUT_TEST_STEPS: 'probe',
+      FANOUT_TEST_BRIEF: sb.brief('Extract the names from a.txt, nothing else.'),
+      FANOUT_TEST_DIR: sb.repo
+    }
+  })
+  expect(r.code).toBe(0)
+  // the detached child runs the probe job in the background
+  await waitFor(() => sb.ledger().some((e) => e.event === 'job_end' && e.caller === 'upkeep'), 20000)
+  expect(sb.ledger().some((e) => e.terminal !== undefined)).toBe(false)
 }, 60000)

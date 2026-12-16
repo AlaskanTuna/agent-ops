@@ -136,6 +136,7 @@ export interface Chain {
   reported: boolean
   caller: string
   session?: string
+  /** From the chain's first job_start only; a later pane that acks or waits never changes it. */
   terminal?: string
 }
 

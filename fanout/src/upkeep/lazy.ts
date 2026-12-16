@@ -42,9 +42,11 @@ export async function maybeLazyUpkeep(): Promise<void> {
     }
     const script = process.argv[1]
     if (!script) return
-    // Upkeep is a new top-level chain: a nested caller must not mark it nested.
-    const { FANOUT_DEPTH: _depth, ...env } = process.env
+    // Upkeep is a new top-level chain: a nested caller must not mark it nested,
+    // and the pane that happened to trigger it is not the pane of its jobs.
+    const { FANOUT_DEPTH: _depth, HC_TERMINAL_ID: _terminal, ...env } = process.env
     void _depth
+    void _terminal
     const child = spawn(process.execPath, [script, ...args], {
       env: { ...env },
       detached: true,

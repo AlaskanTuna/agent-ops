@@ -240,7 +240,6 @@ function recordFirstUse(
   outcome: string,
   caller: string,
   session: string | undefined,
-  terminal: string | undefined,
   repo: string
 ): void {
   if (row.status !== 'trial' || row.billing !== 'paid') return
@@ -254,7 +253,6 @@ function recordFirstUse(
     result: outcome === 'ok' ? 'pass' : 'fail',
     caller,
     ...(session !== undefined ? { session } : {}),
-    ...(terminal !== undefined ? { terminal } : {}),
     repo
   })
 }
@@ -908,7 +906,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       }
       appendEvent(endEvent)
       const rowKey = `${next.row.harness}/${next.row.model}`
-      recordFirstUse(next.row, outcome, caller, session, terminal, repo)
+      recordFirstUse(next.row, outcome, caller, session, repo)
       const hitTurnCap =
         outcome === 'job_error' &&
         (/max.?turns/i.test(classified.pattern ?? '') || /error_max_turns/.test(out.stdout.slice(-4096)))

@@ -40,13 +40,17 @@ export async function runUpkeepContext(args: string[]): Promise<UpkeepRun> {
   }
   if (!o.brief || !o.dir || !o.kind) throw new Error('upkeep run needs --brief, --dir and --kind')
   const savedCaller = process.env.FANOUT_CALLER
+  const savedTerminal = process.env.HC_TERMINAL_ID
   process.env.FANOUT_CALLER = 'upkeep'
+  // No pane started a smoke test or a probe, so none may be named on its events.
+  delete process.env.HC_TERMINAL_ID
   try {
     const { code, block, root } = await runChain({ ...o, noPaid: true })
     return { code, block, root }
   } finally {
     if (savedCaller === undefined) delete process.env.FANOUT_CALLER
     else process.env.FANOUT_CALLER = savedCaller
+    if (savedTerminal !== undefined) process.env.HC_TERMINAL_ID = savedTerminal
   }
 }
 
