@@ -17,6 +17,8 @@ export interface Meter {
   leftPct: number
   /** ISO time, or the provider's own text when it gives no machine-readable time. */
   resets?: string
+  /** Forecast: when it runs out at the recent pace; null when it lasts until it resets; absent when unknown. */
+  emptyAt?: string | null
 }
 
 export interface Account {
@@ -362,57 +364,11 @@ export async function readAccounts(): Promise<Account[]> {
   return done.flatMap((r) => (r.status === 'fulfilled' && r.value !== undefined ? [r.value] : []))
 }
 
-function bar(pct: number): string {
-  const full = Math.round(pct / 10)
-  return '█'.repeat(full) + '░'.repeat(10 - full)
-}
-
-export function formatReset(resets: string | undefined, now: number): string {
-  if (resets === undefined) return ''
-  const t = /^\d{4}-\d{2}-\d{2}T/.test(resets) ? Date.parse(resets) : NaN
-  if (!Number.isFinite(t)) return `resets ${resets}`
-  const mins = Math.max(0, Math.round((t - now) / 60000))
-  if (mins < 60) return `resets in ${mins}m`
-  if (mins < 48 * 60) return `resets in ${Math.round(mins / 60)}h`
-  return `resets in ${Math.round(mins / 1440)}d`
-}
-
 /** The tightest window decides how much of a subscription is usable now. */
 export function headroom(a: Account): number | undefined {
   // Per-family windows (one model, or agy's Claude/GPT group) do not limit the whole account.
   const main = a.meters.filter((m) => m.label === '5h' || m.label === 'week')
   return main.length === 0 ? undefined : Math.min(...main.map((m) => m.leftPct))
-}
-
-export function renderBoard(accounts: Account[], now: number): string {
-  const out: string[] = ['SUBSCRIPTIONS (left)']
-  for (const a of accounts.filter((x) => x.kind === 'subscription')) {
-    if (a.problem) out.push(`  ${a.id.padEnd(9)} ${a.problem}`)
-    a.meters.forEach((m, i) =>
-      out.push(
-        `  ${(i === 0 ? a.id : '').padEnd(9)} ${m.label.padEnd(15)} ${bar(m.leftPct)} ${`${Math.round(m.leftPct)}%`.padStart(4)}  ${formatReset(m.resets, now)}`.trimEnd()
-      )
-    )
-    if (a.note) out.push(`  ${''.padEnd(9)} ! ${a.note}`)
-  }
-  out.push('', 'PAY-AS-YOU-GO        spent this month       left')
-  for (const a of accounts.filter((x) => x.kind === 'api')) {
-    const usd = (n: number | undefined): string => (n === undefined ? '?' : `$${n.toFixed(2)}`)
-    if (a.problem) out.push(`  ${a.id.padEnd(14)} ${a.problem}`)
-    else {
-      const approx = a.source === 'ledger+credit' ? '~' : ''
-      out.push(`  ${a.id.padEnd(14)} ${usd(a.spentUsd).padStart(13)} ${(approx + usd(a.leftUsd)).padStart(16)}`)
-      if (a.note) out.push(`  ${''.padEnd(14)} ! ${a.note}`)
-    }
-  }
-  const ranked = accounts
-    .filter((a) => a.kind === 'subscription' && !a.problem && headroom(a) !== undefined)
-    .map((a) => ({ id: a.id, left: headroom(a) as number }))
-    .sort((x, y) => y.left - x.left)
-  if (ranked.length > 0) {
-    out.push('', `USE FIRST  ${ranked.map((r) => `${r.id} ${Math.round(r.left)}%`).join(' > ')}`)
-  }
-  return out.join('\n')
 }
 
 /** Append one snapshot per account, so `left` can be charted over time with DuckDB. Never breaks the caller. */

@@ -1,6 +1,8 @@
 import { registerCommand } from '../cli'
 import { nowMs } from '../clock'
-import { readAccounts, recordUsage, renderBoard, setCredit } from '../usage'
+import { readAccounts, recordUsage, setCredit } from '../usage'
+import { renderBoard } from '../usage-board'
+import { addForecasts, readHistory } from '../usage-forecast'
 
 const CREDIT_IDS = ['meta', 'river', 'anthropic-api', 'agentrun']
 
@@ -39,13 +41,14 @@ export async function runUsage(rawArgs: string[]): Promise<number> {
   for (;;) {
     const accounts = await readAccounts()
     recordUsage(accounts)
+    addForecasts(accounts, readHistory(nowMs()), nowMs())
     if (json) console.log(JSON.stringify(accounts, null, 2))
     else {
-      const board = renderBoard(accounts, nowMs())
+      const board = renderBoard(accounts, nowMs(), process.stdout.isTTY === true && !process.env.NO_COLOR)
       if (watchMin === undefined) console.log(board)
       else {
         const at = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
-        console.log(`\x1b[2J\x1b[H${board}\n\nupdated ${at}, every ${watchMin} min (ctrl+c stops)`)
+        console.log(`\x1b[2J\x1b[H${board}\n  Updated ${at}, every ${watchMin} min (ctrl+c stops)`)
       }
     }
     if (watchMin === undefined) return 0

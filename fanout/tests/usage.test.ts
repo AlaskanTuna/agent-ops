@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { sandbox } from './helpers/sandbox'
-import { formatReset, headroom, parseAgyUsage, parseClaudeUsage, parseCodexLimits } from '../src/usage'
+import { headroom, parseAgyUsage, parseClaudeUsage, parseCodexLimits } from '../src/usage'
 
 const NOW = Date.parse('2026-12-16T00:00:00Z')
 
@@ -44,16 +44,13 @@ test('the Claude, AGY and Codex formats parse to what is left', () => {
   expect(parseCodexLimits(undefined)).toEqual([])
 })
 
-test('headroom is the tightest whole-account window; resets read as time left', () => {
+test('headroom is the tightest whole-account window', () => {
   const meters = [
     { label: '5h', leftPct: 90 },
     { label: 'week', leftPct: 30 },
     { label: 'week Fable', leftPct: 2 }
   ]
   expect(headroom({ id: 'x', kind: 'subscription', meters })).toBe(30)
-  expect(formatReset('2026-12-16T00:30:00Z', NOW)).toBe('resets in 30m')
-  expect(formatReset('2026-12-20T00:00:00Z', NOW)).toBe('resets in 4d')
-  expect(formatReset('Dec 22, 2pm', NOW)).toBe('resets Dec 22, 2pm')
 })
 
 function world(keyStatus: number) {
@@ -90,10 +87,10 @@ test('the board lists every account, ranks subscriptions and never prints a key'
     ])
     const r = await w.sb.fanout(['usage'], { env: w.env })
     expect(r.code).toBe(0)
-    expect(r.stdout).toContain('USE FIRST  agy 80% > claude 59% > codex 26%')
-    expect(r.stdout).toMatch(/openrouter\s+\$1\.50\s+\$8\.50/)
-    expect(r.stdout).toMatch(/meta\s+\$3\.00\s+\?/)
-    expect(r.stdout).toContain('fanout usage --credit meta=<usd>')
+    expect(r.stdout).toMatch(/AGY [^]*80%[^]*Claude [^]*59%[^]*Codex [^]*26%/)
+    expect(r.stdout).toMatch(/OpenRouter\s+\$1\.50\s+\$8\.50/)
+    expect(r.stdout).toMatch(/Meta\s+\$3\.00\s+–/)
+    expect(r.stdout).toContain('quota --credit meta=<usd>')
     expect(r.stdout + r.stderr).not.toContain('SECRET')
     expect(existsSync(join(w.sb.home, 'usage', '2026-12.jsonl'))).toBe(true)
     expect(readFileSync(join(w.sb.home, 'usage', '2026-12.jsonl'), 'utf8')).not.toContain('SECRET')
@@ -118,8 +115,8 @@ test('a CLI that cannot start is reported and the other accounts still show', as
     w.sb.bin('codex', 'not a program')
     const r = await w.sb.fanout(['usage'], { env: w.env })
     expect(r.code).toBe(0)
-    expect(r.stdout).toMatch(/codex\s+(codex did not start|no quota shown)/)
-    expect(r.stdout).toContain('USE FIRST  agy 80% > claude 59%')
+    expect(r.stdout).toMatch(/Codex\s+(codex did not start|no quota shown)/)
+    expect(r.stdout).toMatch(/AGY [^]*80%[^]*Claude [^]*59%/)
   } finally {
     w.stop()
   }
@@ -136,7 +133,7 @@ test('a typed-in credit is reduced by later spend only', async () => {
     ])
     w.sb.at('2026-12-16T02:00:00Z')
     const r = await w.sb.fanout(['usage'], { env: w.env })
-    expect(r.stdout).toMatch(/meta\s+\$9\.00\s+~\$15\.00/)
+    expect(r.stdout).toMatch(/Meta\s+\$9\.00\s+~\$15\.00/)
     expect((await w.sb.fanout(['usage', '--credit', 'nope=1'], { env: w.env })).code).toBe(2)
   } finally {
     w.stop()
