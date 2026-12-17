@@ -46,10 +46,20 @@ test('a plan without a 5h window says so, and a signed out account says what to 
   expect(row(text, 'Claude 2')).toContain('signed out; run: claude2 auth login')
 })
 
-test('a model window is listed only when it is tighter than the plan', () => {
+test("a Claude model's own window is always listed; AGY's model group only when it is tighter than the plan", () => {
   const text = renderBoard(ACCOUNTS, NOW)
   expect(row(text, 'Fable')).toMatch(/60%/)
   expect(text).not.toContain('Claude/GPT')
+  const roomy = renderBoard(
+    [
+      sub('claude', [
+        { label: 'week', leftPct: 75 },
+        { label: 'week Fable', leftPct: 100 }
+      ])
+    ],
+    NOW
+  )
+  expect(row(roomy, 'Fable')).toMatch(/100%/)
 })
 
 test('money: spent, left, typed-in credit, expiry, and one hint for all missing balances', () => {

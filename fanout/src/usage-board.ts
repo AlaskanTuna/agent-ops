@@ -101,12 +101,12 @@ export function renderBoard(accounts: Account[], now: number, colour = false): s
         meter(week, TEAL, false),
         runsOut([h5, week])
       )
-      // One model's own window matters only when it runs out before the plan does.
+      // A Claude model's own window (Fable) is always shown; another group (AGY's Claude/GPT) only when it runs out first.
       for (const m of a.meters) {
         const part = /^(week|5h) (.+)$/.exec(m.label)
         if (!part && m !== h5 && m !== week) push(dim(`  ${m.label}`.padEnd(NAME_W)), meter(m, TEAL))
         const plan = part?.[1] === '5h' ? h5 : week
-        if (!part || m.leftPct >= (plan?.leftPct ?? 101)) continue
+        if (!part || (!a.id.startsWith('claude') && m.leftPct >= (plan?.leftPct ?? 101))) continue
         const cells =
           part[1] === '5h' ? [meter(m, PINK, false), ''.padEnd(COL_W)] : [''.padEnd(COL_W), meter(m, TEAL, false)]
         push(dim(`  ${part[2]}`.padEnd(NAME_W)), ...cells, runsOut([m]))
