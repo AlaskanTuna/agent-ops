@@ -210,7 +210,7 @@ async function codexAccount(id: string, home?: string): Promise<Account> {
       stdout: 'pipe',
       stderr: 'ignore',
       cwd: tmpdir(),
-      env: cliEnv(home === undefined ? {} : { CODEX_HOME: home }),
+      env: cliEnv({ CODEX_HOME: home ?? join(homeDir(), '.codex') }),
       timeout: CLI_TIMEOUT_MS
     })
   let p: ReturnType<typeof start>
@@ -259,9 +259,10 @@ async function codexAccount(id: string, home?: string): Promise<Account> {
 }
 
 /** What fanout itself spent on one harness since a time, from the ledger. */
-export function ledgerSpend(harness: string, sinceMs: number): number {
+export function ledgerSpend(harness: string, sinceMs: number, account?: string): number {
   let usd = 0
   for (const e of readEvents(sinceMs)) {
+    if (harness === 'omp' && account && (account === 'openai-api') !== String(e.model).startsWith('gpt-')) continue
     if (e.event === 'job_end' && e.harness === harness && typeof e.cost_usd === 'number') usd += e.cost_usd
   }
   return usd
@@ -278,12 +279,12 @@ function ledgerAccount(id: string, harness: string, credit: Credit | undefined):
     id,
     kind: 'api',
     meters: [],
-    spentUsd: ledgerSpend(harness, monthStart(nowMs())),
+    spentUsd: ledgerSpend(harness, monthStart(nowMs()), id),
     source: 'ledger'
   }
   const at = credit ? Date.parse(credit.at) : NaN
   if (credit && Number.isFinite(at)) {
-    a.leftUsd = credit.usd - ledgerSpend(harness, at)
+    a.leftUsd = credit.usd - ledgerSpend(harness, at, id)
     a.source = 'ledger+credit'
   } else a.note = `no balance API; set it once: fanout usage --credit ${id}=<usd>`
   return a
@@ -355,7 +356,8 @@ export async function readAccounts(): Promise<Account[]> {
   for (const [id, harness] of [
     ['meta', 'meta'],
     ['river', 'river'],
-    ['anthropic-api', 'omp']
+    ['anthropic-api', 'omp'],
+    ['openai-api', 'omp']
   ]) {
     jobs.push(Promise.resolve(ledgerAccount(id, harness, cfg.credits?.[id])))
   }

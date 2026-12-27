@@ -4,7 +4,7 @@ import { readAccounts, recordUsage, setCredit } from '../usage'
 import { renderBoard } from '../usage-board'
 import { addForecasts, readHistory } from '../usage-forecast'
 
-const CREDIT_IDS = ['meta', 'river', 'anthropic-api', 'agentrun']
+const CREDIT_IDS = ['meta', 'river', 'anthropic-api', 'openai-api', 'agentrun']
 
 function usage(): string {
   return `usage: fanout usage [--json] [--watch [minutes]] [--credit <${CREDIT_IDS.join('|')}>=<usd>]`

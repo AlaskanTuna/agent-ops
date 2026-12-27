@@ -13,7 +13,8 @@ const NAMES: Record<string, string> = {
   agentrun: 'AgentRun',
   meta: 'Meta',
   river: 'River',
-  'anthropic-api': 'Anthropic API'
+  'anthropic-api': 'Anthropic API',
+  'openai-api': 'OpenAI API'
 }
 const NAME_W = 15
 const COL_W = 23 // one window: bar 10, percent 5, gap 2, reset 6

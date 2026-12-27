@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { Adapter, BuildInput, BuiltCommand, Classified, ModelInfo, Preflight, RunOutput, Usage } from './types'
 import { classify as sharedClassify, type Rule } from '../classify'
 import { orderEfforts } from '../effort'
+import { homeDir } from '../paths'
 import { siblingHome } from './siblings'
 
 import codexJson from '../../patterns/codex.json'
@@ -48,9 +49,9 @@ export class CodexAdapter implements Adapter {
     }
   }
 
-  /** Env that selects the account; the main account uses the caller's CODEX_HOME. */
+  /** Env that selects the account; a nested caller may belong to another account. */
   protected accountEnv(): Record<string, string> {
-    return {}
+    return { CODEX_HOME: join(homeDir(), '.codex') }
   }
 
   /** Why the account cannot run, or undefined when it can. */

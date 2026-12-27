@@ -4,19 +4,20 @@ import type { Adapter, BuildInput, BuiltCommand, Classified, ModelInfo, Prefligh
 import { SkipCandidate } from './types'
 import { classify as classifyOut } from '../classify'
 import type { Rule } from '../classify'
-import { dataDir } from '../paths'
+import { dataDir, homeDir } from '../paths'
 import { proxyDir } from './proxy'
 import { loadCatalog } from '../catalog'
 
 import ompJson from '../../patterns/omp.json'
 
-// The worker gets its own OMP agent directory: only the built-in Anthropic
-// provider, and none of the user's Claude Code plugins, MCP servers, global
+// The worker gets its own OMP agent directory: the built-in API
+// providers, and none of the user's Claude Code plugins, MCP servers, global
 // CLAUDE.md, skills or extensions. A project's own AGENTS.md and CLAUDE.md
 // still load. The bundled catalog prices Fable 5.2 at Fable 5.1 rates, so the
 // Anthropic pricing page values are set here.
 const AGENT_CONFIG = `enabledProviders:
   - anthropic
+  - openai
 disabledProviders: [claude, claude-plugins, omp-plugins, agent-plugins, mcp-json, vscode, cursor, windsurf, cline, codex, gemini, opencode, github, ssh-json]
 `
 const AGENT_MODELS = `providers:
@@ -59,8 +60,31 @@ export function ompAgentDir(): string {
   return dir
 }
 
-function ompEnv(key: string): Record<string, string> {
-  return { PI_CODING_AGENT_DIR: ompAgentDir(), ANTHROPIC_API_KEY: key, PI_NO_TITLE: '1' }
+function openaiKey(): string | undefined {
+  try {
+    const key = readFileSync(join(homeDir(), '.config', 'tolong', 'omp-openai.key'), 'utf8').trim()
+    if (key) return key
+  } catch {
+    // An environment-only setup has no key file.
+  }
+  return process.env.OPENAI_API_KEY?.trim() || undefined
+}
+
+function ompEnv(): Record<string, string> {
+  return { PI_CODING_AGENT_DIR: ompAgentDir(), PI_NO_TITLE: '1' }
+}
+
+function catalogEnv(): Record<string, string> | undefined {
+  const anthropic = anthropicKey()
+  const openai = openaiKey()
+  if (!anthropic && !openai) return undefined
+  return {
+    ...ompEnv(),
+    PATH: process.env.PATH ?? '',
+    HOME: homeDir(),
+    ...(anthropic ? { ANTHROPIC_API_KEY: anthropic } : {}),
+    ...(openai ? { OPENAI_API_KEY: openai } : {})
+  }
 }
 
 export class OmpAdapter implements Adapter {
@@ -69,9 +93,15 @@ export class OmpAdapter implements Adapter {
   readonly rules: Rule[] = (ompJson as { rules: Rule[] }).rules
 
   build(i: BuildInput): BuiltCommand {
-    const key = anthropicKey()
-    if (!key) throw new SkipCandidate('omp: no Anthropic key in the proxy config claude-api-key block')
-    const argv = ['omp', '-p', '--mode', 'json', '--model', `anthropic/${i.model}`]
+    const provider = i.model.startsWith('gpt-') ? 'openai' : 'anthropic'
+    if (provider === 'anthropic' && !FAMILY.test(i.model)) throw new SkipCandidate('omp: unknown model family')
+    if (!loadCatalog().rows.some((row) => row.harness === 'omp' && row.model === i.model && row.status === 'active'))
+      throw new SkipCandidate('omp: model is not active in the local catalog')
+    const key = provider === 'openai' ? openaiKey() : anthropicKey()
+    if (!key) throw new SkipCandidate(`omp: missing ${provider} API key`)
+    const env = ompEnv()
+    env[provider === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY'] = key
+    const argv = ['omp', '-p', '--mode', 'json', '--model', `${provider}/${i.model}`]
     if (i.effort) argv.push('--thinking', i.effort)
     argv.push(
       '--no-session',
@@ -88,7 +118,7 @@ export class OmpAdapter implements Adapter {
     // Stop a little before fanout's own timeout so OMP ends the turn cleanly.
     if (i.timeoutS > 60) argv.push('--max-time', String(i.timeoutS - 30))
     // A non-TTY stdin is read to EOF as the prompt.
-    return { argv, cwd: i.cwd, env: ompEnv(key), stdinPath: i.briefPath, secrets: [key] }
+    return { argv, cwd: i.cwd, env, stdinPath: i.briefPath, secrets: [key] }
   }
 
   classify(r: RunOutput, nowMs: number): Classified {
@@ -123,12 +153,12 @@ export class OmpAdapter implements Adapter {
   }
 
   async listModels(): Promise<ModelInfo[]> {
-    const key = anthropicKey()
-    if (!key) return []
+    const env = catalogEnv()
+    if (!env) return []
     const p = Bun.spawnSync(['omp', 'models', '--json'], {
       stdout: 'pipe',
       stderr: 'ignore',
-      env: { ...process.env, ...ompEnv(key) }
+      env
     })
     if (p.exitCode !== 0) return []
     try {
@@ -151,7 +181,10 @@ export class OmpAdapter implements Adapter {
       const keep = new Set([...newest.values(), ...known])
       const out: ModelInfo[] = []
       for (const m of parsed.models ?? []) {
-        if (m.provider !== 'anthropic' || typeof m.id !== 'string' || !keep.has(m.id)) continue
+        if (typeof m.id !== 'string') continue
+        if (m.provider === 'openai') {
+          if (!env.OPENAI_API_KEY || !m.id.startsWith('gpt-') || !known.has(m.id)) continue
+        } else if (m.provider !== 'anthropic' || !env.ANTHROPIC_API_KEY || !keep.has(m.id)) continue
         const cost = (m.cost ?? {}) as Record<string, unknown>
         const price = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined)
         out.push({
@@ -170,14 +203,13 @@ export class OmpAdapter implements Adapter {
 
   async preflight(o?: { quick?: boolean }): Promise<Preflight> {
     if (!Bun.which('omp')) return { ok: false, outcome: 'model_unavailable', detail: 'omp not found on PATH' }
-    const key = anthropicKey()
-    if (!key)
-      return { ok: false, outcome: 'auth_error', detail: 'no Anthropic key in the proxy config claude-api-key block' }
+    const env = catalogEnv()
+    if (!env) return { ok: false, outcome: 'auth_error', detail: 'no Anthropic or OpenAI API key' }
     if (o?.quick) return { ok: true }
     const p = Bun.spawnSync(['omp', 'models', '--json'], {
       stdout: 'ignore',
       stderr: 'ignore',
-      env: { ...process.env, ...ompEnv(key) }
+      env
     })
     if (p.exitCode === 0) return { ok: true }
     return { ok: false, outcome: 'model_unavailable', detail: 'omp models did not exit 0' }

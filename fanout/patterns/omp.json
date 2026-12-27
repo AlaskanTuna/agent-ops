@@ -2,13 +2,13 @@
   "rules": [
     {
       "id": "omp-credits",
-      "re": "credit balance is too low|billing_error|\\b402\\b",
+      "re": "insufficient_quota|credit balance is too low|billing_error|\\b402\\b",
       "outcome": "credits_exhausted",
       "scope": "account"
     },
     {
       "id": "omp-auth",
-      "re": "authentication_error|invalid x-api-key|\\b401\\b|permission_error",
+      "re": "invalid_api_key|authentication_error|invalid x-api-key|\\b401\\b|permission_error",
       "outcome": "auth_error",
       "scope": "account"
     },

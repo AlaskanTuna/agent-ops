@@ -22,6 +22,8 @@ export interface State {
 const WINDOW_MS = LEDGER_WINDOW_MS
 
 export function cooldownKey(harness: string, model: string, scope: 'model' | 'account'): string {
+  if (scope === 'account' && harness === 'omp' && model !== '*')
+    return model.startsWith('gpt-') ? 'omp/openai/*' : 'omp/anthropic/*'
   return scope === 'account' ? `${harness}/*` : `${harness}/${model}`
 }
 
@@ -43,7 +45,9 @@ export function readState(now: number): State {
         const key = `${harness}/${model}`
         if (ts > (okModel.get(key) ?? -Infinity)) okModel.set(key, ts)
       }
-      if (ts > (okHarness.get(harness) ?? -Infinity)) okHarness.set(harness, ts)
+      for (const key of [cooldownKey(harness, model, 'account'), `${harness}/*`]) {
+        if (ts > (okHarness.get(key) ?? -Infinity)) okHarness.set(key, ts)
+      }
       continue
     }
     if (e.event !== 'limit_hit') continue
@@ -61,10 +65,7 @@ export function readState(now: number): State {
     }
   }
   const cleared = (key: string, hitTs: number): boolean => {
-    const slash = key.indexOf('/')
-    const harness = key.slice(0, slash)
-    const rest = key.slice(slash + 1)
-    if (rest === '*') return (okHarness.get(harness) ?? -Infinity) > hitTs
+    if (key.endsWith('/*')) return (okHarness.get(key) ?? -Infinity) > hitTs
     return (okModel.get(key) ?? -Infinity) > hitTs
   }
   const cooldowns = new Map<string, Cooldown>()
@@ -83,6 +84,8 @@ export function readState(now: number): State {
 export function coolingOf(state: State, row: { harness: string; model: string }): Cooldown | undefined {
   const direct = state.cooldowns.get(`${row.harness}/${row.model}`)
   if (direct && direct.until > state.now) return direct
+  const provider = state.cooldowns.get(cooldownKey(row.harness, row.model, 'account'))
+  if (provider && provider.until > state.now) return provider
   const acct = state.cooldowns.get(`${row.harness}/*`)
   if (acct && acct.until > state.now) return acct
   return undefined
@@ -98,6 +101,8 @@ export function isCooling(
 
 export function halfOpenTrialKey(state: State, row: { harness: string; model: string }): string | undefined {
   if (state.halfOpen.has(`${row.harness}/${row.model}`)) return `${row.harness}/${row.model}`
+  const provider = cooldownKey(row.harness, row.model, 'account')
+  if (state.halfOpen.has(provider)) return provider
   if (state.halfOpen.has(`${row.harness}/*`)) return `${row.harness}/*`
   return undefined
 }
@@ -338,6 +343,12 @@ export function backoffUntil(harness: string, model: string, scope: 'model' | 'a
   const hits: number[] = []
   for (const e of events) {
     if (e.harness !== harness) continue
+    if (
+      scope === 'account' &&
+      model !== '*' &&
+      cooldownKey(harness, String(e.model), scope) !== cooldownKey(harness, model, scope)
+    )
+      continue
     const ts = Date.parse(String(e.ts))
     if (Number.isNaN(ts) || ts > now) continue
     if (e.event === 'job_end' && e.outcome === 'ok') {

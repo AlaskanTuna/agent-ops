@@ -50,14 +50,14 @@ function ompStub(sb: SB, lines: string[], exit: number, stderr = ''): void {
   )
 }
 
-function run(sb: SB, dir: string) {
+function run(sb: SB, dir: string, model = 'claude-haiku-5-5') {
   return sb.fanout(
     [
       'run',
       '--harness',
       'omp',
       '--model',
-      'omp/claude-haiku-5-5',
+      'omp/' + model,
       '--brief',
       sb.brief(BRIEF),
       '--dir',
@@ -151,4 +151,29 @@ test('the cost is read from the whole log, not the stdout tail', async () => {
   const [end] = sb.ledger().filter((e) => e.event === 'job_end' && e.harness === 'omp')
   expect(end).toMatchObject({ outcome: 'ok', cost_source: 'reported' })
   expect(end.cost_usd as number).toBeCloseTo(0.75, 6)
+})
+
+test('one omp harness routes GPT with only the saved OpenAI credential', async () => {
+  const sb = sandbox().at('2026-11-18T01:00:00Z')
+  const dir = join(sb.home, '.config', 'tolong')
+  mkdirSync(dir, { recursive: true })
+  const secret = 'dummy-openai-test'
+  writeFileSync(join(dir, 'omp-openai.key'), secret)
+  sb.catalog(`${HEADER}\n${OMP_ROW.replaceAll('claude-haiku-5-5', 'gpt-6-luna')}\n${FAKE_ROW}\n`)
+  ompStub(sb, [assistantEnd(0.001)], 0)
+  const result = await run(sb, proxyDir(sb, KEY), 'gpt-6-luna')
+  expect(result.stdout).toContain('model=gpt-6-luna outcome=ok')
+  expect(readFileSync(join(sb.home, 'omp-argv'), 'utf8')).toContain('openai/gpt-6-luna')
+  const env = readFileSync(join(sb.home, 'omp-env'), 'utf8')
+  expect(env).toContain('OPENAI_API_KEY=' + secret)
+  expect(env).not.toContain('ANTHROPIC_API_KEY=')
+  expect(result.stdout + result.stderr).not.toContain(secret)
+})
+
+test('an unknown provider never receives an Anthropic key', async () => {
+  const sb = sandbox()
+  sb.catalog(`${HEADER}\n${OMP_ROW.replaceAll('claude-haiku-5-5', 'unknown-model')}\n${FAKE_ROW}\n`)
+  ompStub(sb, [assistantEnd(1)], 0)
+  await run(sb, proxyDir(sb, KEY), 'unknown-model')
+  expect(await Bun.file(join(sb.home, 'omp-argv')).exists()).toBe(false)
 })
