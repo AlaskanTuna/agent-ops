@@ -1,6 +1,7 @@
 # Project conventions
 
-- agent-ops is a local operations platform for every agent harness on one machine: fanout routing and its ledger first, then DuckDB audits over each harness's own data. The design lives in [docs/superpowers/specs](/docs/superpowers/specs/).
+- agent-ops runs locally on each machine. [Fanout](/fanout/README.md) owns worker routing, quota checks and the local ledger. [Harness maintenance](/maintenance/README.md) verifies signed preferences on each device and inventories installed tools. Keep credentials, usage records and host-specific configuration outside shared policy.
+- Update the relevant operator guide when changing a command, catalog requirement or release procedure. For changes to the installation or account model, update the [repository overview](/README.md) too.
 - Refer to [markdown-style.md](/docs/references/markdown-style.md) before creating markdowns, root README.md bypass this rule.
 - Keep the README free of checkboxes, roadmaps and TODO lists; planned work lives only on the GitHub issues page.
 - File every follow-up as a GitHub issue per [issue-tracker.md](/docs/agents/issue-tracker.md) and link it in your reply, instead of printing it to the terminal or leaving a checklist.

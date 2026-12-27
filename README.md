@@ -15,11 +15,13 @@
   <h3>agent-ops</h3>
 
   <p>
-    One dispatcher, every model: route bulk work from any coding agent to the cheapest worker that can do it, fall back on its own, and keep the receipts.
+    Route coding tasks across model providers, track usage and manage harness settings across machines.
     <br />
     <a href="#getting-started"><strong>Get Started &rarr;</strong></a>
     &middot;
-    <a href="/docs/superpowers/specs/2026-11-15-fanout-ledger-design.md">Design</a>
+    <a href="/fanout/README.md">Fanout guide</a>
+    &middot;
+    <a href="/maintenance/README.md">Maintenance guide</a>
     &middot;
     <a href="https://github.com/AlaskanTuna/agent-ops/issues/new?labels=needs-triage">Report a Bug</a>
     <br />
@@ -58,6 +60,7 @@
         <li><a href="#usage">Usage</a></li>
       </ul>
     </li>
+    <li><a href="#signed-harness-maintenance">Signed Harness Maintenance</a></li>
     <li><a href="#license">License</a></li>
     <li><a href="#acknowledgments">Acknowledgments</a></li>
   </ol>
@@ -67,15 +70,16 @@
 
 ## About The Project
 
-A lead coding agent is expensive and its quota runs out. Most of what it grinds through is mechanical: reformat these twelve files, rename this across the repo, summarise each module. Cheaper models do that work well, but every worker CLI has its own flags, its own quota wall and its own error text, and an agent that hits a wall just stops.
+agent-ops includes two tools you can install separately.
 
-agent-ops is a local operations platform for every agent harness on one machine: Claude Code, Codex, Gemini CLI, Antigravity and Copilot. Its first module, **fanout**, is one CLI that any of them can call. It picks the cheapest capable worker for a chunk, runs it in an isolated worktree, falls back to the next model when a quota, rate limit or credit runs out, and records every job in an append-only ledger. The lead agent keeps the judgement; the workers do the bulk.
-
-The rule it never breaks: **every fallback is reported to the user, and every job on paid credit gets a cost estimate before it runs and the actual cost after.**
+- **[fanout](/fanout/README.md)** runs a task such as a refactor, test or review through a worker CLI. It ranks eligible models, retries on another route when a limit intervenes and records attempts in a local ledger. Preview the route and estimated cost before dispatch. Check the result for fallback and billing details.
+- **[agent-ops](/maintenance/README.md)** checks installed harnesses and skills. In the optional two-machine setup, each Linux or WSL2 host fetches a signed policy from private Git storage, applies selected Codex and OMP preferences and keeps local backups.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
 ### How It Works
+
+The diagram follows one `fanout` job from a lead agent to the worker and the ledger.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="/docs/readme/architecture-dark.svg">
@@ -86,8 +90,8 @@ The rule it never breaks: **every fallback is reported to the user, and every jo
 The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [architecture.json](/docs/readme/architecture.json).
 
 1. **Pick.** Candidates are ranked by tier, then billing (subscription and free before paid), then estimated cost, then benchmark score. After 20 judged jobs for a model and task kind, your own success rate outranks the benchmarks.
-1. **Run.** Each attempt gets a fresh git worktree. A private repository never goes to a model that trains on its input.
-1. **Fall back.** A limit puts the model or account in cooldown, with a backoff that doubles from 15 minutes to 4 hours, and the chunk moves on. A rejected result climbs one rung: effort first, then tier.
+1. **Run.** In a Git repository each attempt gets a fresh worktree. Private tasks exclude workers marked public-only.
+1. **Fall back.** A limit puts the model or account in cooldown, with a backoff that doubles from 15 minutes to 4 hours, and the chunk moves on. Escalation increases effort before moving up a tier.
 1. **Report.** The result block, a Claude Code Stop hook and a desktop toast all make sure the user hears about every fallback and every paid job.
 1. **Maintain itself.** A daily systemd timer discovers new and retired models, refreshes Artificial Analysis benchmarks, smoke-tests new models and learns new error patterns from real failures.
 
@@ -95,37 +99,41 @@ The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [arc
 
 ### Features
 
-- **One command from any harness.** `fanout run` works the same from Claude Code, Codex, Gemini CLI, Antigravity or Copilot; a shared skill teaches each of them.
+- **One command from any harness.** `fanout run` works the same from Claude Code, Codex, Gemini CLI, Antigravity or Copilot. A shared skill teaches the workflow.
 - **Automatic fallback across harnesses**, with every hop reported and acknowledged.
-- **Cost before and after** for USD credit (Meta, River, OpenRouter) and per-call billing (ModelScope Magicubes).
+- **Cost before and after** for USD credit (Meta, River, OpenRouter, Anthropic, OpenAI) and per-call billing (ModelScope Magicubes).
 - **Fail open.** A broken ledger, DuckDB or upkeep never blocks a worker.
 - **Private by default.** A repository with a private remote, or no remote, is private, checked anonymously so your own login cannot make it look public.
 - **Append-only, schema-versioned JSONL ledger**, with `fanout report` analytics through DuckDB.
-- **Self-maintaining catalog.** Three layers: public defaults in the repo, auto-discovered rows, and your private overrides in `~/.config/agent-ops/catalog.csv`.
+- **Self-maintaining catalog.** Private overrides take precedence over public defaults and discovered models. Keep overrides in `~/.config/agent-ops/catalog.csv`.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
 ### Supported Workers
 
-| Harness           | Worker CLI                            | Billing                     |
-| ----------------- | ------------------------------------- | --------------------------- |
-| codex             | `codex exec`                          | ChatGPT subscription        |
-| codex2            | `codex exec`, `CODEX_HOME=~/.codex-2` | Second ChatGPT subscription |
-| agy               | Antigravity `agy -p`                  | Google subscription         |
-| meta              | `claude -p` on Meta Model API         | USD credit                  |
-| river             | `claude -p` through CLIProxyAPI       | USD credit                  |
-| openrouter-fanout | `claude -p` through CLIProxyAPI       | OpenRouter USD credit       |
-| modelscope        | `claude -p` through CLIProxyAPI       | Magicubes per call          |
-| opencode          | `opencode run`                        | Free Zen and opencode-go    |
-| claude2           | `claude -p` on a setup-token          | Second Claude subscription  |
+| Harness           | Worker CLI                            | Billing                        |
+| ----------------- | ------------------------------------- | ------------------------------ |
+| codex             | `codex exec`, `CODEX_HOME=~/.codex`   | ChatGPT subscription           |
+| codex2            | `codex exec`, `CODEX_HOME=~/.codex-2` | Second ChatGPT subscription    |
+| agy               | Antigravity `agy -p`                  | Google subscription            |
+| meta              | `claude -p` on Meta Model API         | USD credit                     |
+| river             | `claude -p` through CLIProxyAPI       | USD credit                     |
+| openrouter-fanout | `claude -p` through CLIProxyAPI       | OpenRouter USD credit          |
+| modelscope        | `claude -p` through CLIProxyAPI       | Magicubes per call             |
+| opencode          | `opencode run`                        | Free Zen and opencode-go       |
+| omp               | `omp -p` for Claude and GPT           | Anthropic or OpenAI API credit |
+| claude2           | `claude -p` on a setup-token          | Second Claude subscription     |
+
+OMP selects the API provider from the requested model. Configure credentials locally for each provider you use. The worker requires an active catalog entry and the corresponding key. Fanout tracks OMP costs and account cooldowns separately for Anthropic and OpenAI. The Codex subscription routes use their own login profiles.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
 ### Tech Stack
 
-- [Bun](https://bun.sh/) and TypeScript, zero runtime dependencies, installed as a single-file build
+- [Bun](https://bun.sh/) and TypeScript for the fanout bundle
+- Python 3.11+, Git and OpenSSH for optional signed maintenance
 - [DuckDB](https://duckdb.org/) for analytics over the JSONL ledger
-- systemd user units for daily upkeep
+- Separate systemd user timers for fanout upkeep and signed maintenance
 - Claude Code hooks for the report check
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
@@ -134,12 +142,14 @@ The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [arc
 
 ## Getting Started
 
+The steps below install fanout. For the optional settings service, see [Signed Harness Maintenance](#signed-harness-maintenance).
+
 ### Prerequisites
 
 - Linux or WSL2 with a systemd user session
 - [Bun](https://bun.sh/) 1.4 or later
 - [DuckDB](https://duckdb.org/) CLI 2.0 or later, for `fanout report`
-- At least one worker CLI logged in: `codex`, `agy`, `claude`, `opencode`, or a [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) setup for the proxied harnesses
+- At least one configured worker CLI, such as `codex`, `agy`, `claude`, `omp` or `opencode`. Proxied routes also require [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
@@ -153,11 +163,11 @@ The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [arc
    bun install
    ```
 
-1. Build a copy and install it. The installer links `fanout` onto `PATH`, adds the skill to each harness, and enables the daily upkeep timer. It backs up every file it edits.
+1. Build a copy and run the installer from the directory printed by the build. The installer links `fanout` onto `PATH`, adds the skill links and enables the daily upkeep timer.
 
    ```sh
    bash fanout/install/build.sh
-   bash ~/.local/lib/agent-ops/fanout/<build-id>/install.sh
+   bash ~/.local/lib/agent-ops/fanout/BUILD_ID/install.sh  # replace BUILD_ID with the printed ID
    ```
 
 1. Check the install.
@@ -167,11 +177,7 @@ The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [arc
    bash ~/.local/lib/agent-ops/fanout/current/verify.sh --live
    ```
 
-1. Optional: add a free [Artificial Analysis](https://artificialanalysis.ai/data-api) key so upkeep refreshes benchmarks daily.
-
-   ```sh
-   read -rsp "AA key: " k && echo "export AA_API_KEY=$k" >> ~/.config/tolong/secrets.env && unset k
-   ```
+1. To refresh benchmarks daily, provide an optional [Artificial Analysis](https://artificialanalysis.ai/data-api) key as `AA_API_KEY` in the upkeep service environment. Keep API keys outside the repository.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
@@ -179,7 +185,7 @@ The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [arc
 
 In any harness, ask the agent to fan the work out, for example "fanout this: convert each file in `docs/old/` to the template in `docs/TEMPLATE.md`". The agent picks the model, asks you once, runs the workers and reports back.
 
-From a shell:
+To preview a job from a shell, put the instructions in `brief.md` and run the first command. Choose one of the two run modes after reviewing the estimate.
 
 ```sh
 fanout pick --brief brief.md --dir . --kind edit          # the ranked chain and any cost estimate
@@ -191,7 +197,22 @@ fanout usage                                              # quota and credit lef
 fanout insights                                           # context use, this week against last week
 ```
 
-Task kinds: `transcribe`, `reformat`, `rename`, `summarize`, `extract`, `inventory` start at tier 1; `edit`, `refactor`, `test`, `issue`, `review` start at tier 2 (`review` is read-only: it writes no files). `run` and `pick` refuse any other kind, and an empty brief, with exit 2. See [fanout/README.md](/fanout/README.md) for the data layout, catalog layers and how to add an adapter.
+Tier 1 covers `transcribe`, `reformat`, `rename`, `summarize`, `extract` and `inventory`. Tier 2 covers `edit`, `refactor`, `test`, `issue` and `review`. Use `review` for a read-only second opinion. See the [fanout guide](/fanout/README.md) for the data layout, catalog layers and adapter setup.
+
+<p align="right"><a href="#readme-top">&uarr;</a></p>
+
+## Signed Harness Maintenance
+
+The [maintenance guide](/maintenance/README.md) covers a workstation and one Linux peer. Set up the signing key, read-only access for each host and the local launcher before using these commands.
+
+```sh
+agent-ops doctor --offline --json  # inspect the local inventory without a network call
+agent-ops devices                  # check both hosts from the workstation
+agent-ops sync --dry-run --all     # verify the policy and preview affected files
+agent-ops review --all             # inspect cached skill update candidates
+```
+
+Each host checks for work on its own systemd timer. An optional Windows task starts WSL2 at sign-in and daily. Routine maintenance needs no GitHub Actions runner or model calls. Keep credentials, session history and backup files on their host. The service reports third-party skill updates for review and applies only supported settings from the signed policy.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
