@@ -76,4 +76,4 @@ Add `fanout/src/adapters/<name>.ts` implementing the adapter contract (`fanout/s
 
 [Harness maintenance](/maintenance/README.md) has a separate installer and timer. It checks signed preferences and local skill inventories. It leaves fanout dispatch, quota accounting and API credentials under their existing owners.
 
-Benchmark data comes from [Artificial Analysis](https://artificialanalysis.ai/).
+Benchmark data: [Artificial Analysis](https://artificialanalysis.ai/).
