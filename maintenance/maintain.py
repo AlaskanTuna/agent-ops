@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import shlex
@@ -32,6 +33,27 @@ digest = lambda data: hashlib.sha256(data).hexdigest()
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
+
+
+def workstations():
+    """Only the local operator can add an SSH target, never a policy download."""
+    path = CFG/'workstations'
+    if not path.exists():
+        return ()
+    require(not path.is_symlink() and path.is_file() and path.stat().st_uid == os.getuid()
+            and not path.stat().st_mode & 0o022, 'unsafe workstation list')
+    aliases = tuple(path.read_text().splitlines())
+    require(len(set(aliases)) == len(aliases) and all(
+        re.fullmatch(r'[a-z][a-z0-9-]{0,62}', alias) and alias not in HOSTS
+        for alias in aliases), 'invalid workstation name')
+    return aliases
+
+
+def profile(host):
+    if host in HOSTS:
+        return host
+    require(host in workstations(), 'unregistered workstation')
+    return 'wsl2'
 
 
 def atomic(path, data, mode=0o600):
@@ -91,7 +113,7 @@ def fetch(host):
         '-n', 'agent-ops', '-s', str(STATE/'signature'), data=data)
     policy = json.loads(data)
     require(policy['schema'] == 1 and type(policy['revision']) is int and
-            host in policy['devices'] and set(policy['devices']) <= set(HOSTS), 'schema')
+            profile(host) in policy['devices'] and set(policy['devices']) <= set(HOSTS), 'schema')
     return policy, digest(data)
 
 
@@ -291,7 +313,8 @@ def main():
     os.environ['PATH'] = os.pathsep.join(paths+['/usr/local/bin','/usr/bin','/bin'])
     parser = argparse.ArgumentParser()
     parser.add_argument('command', choices=['pause','resume','skills','optimize','review','devices','doctor','sync','upkeep','rollback'])
-    parser.add_argument('--device', choices=HOSTS)
+    hosts = HOSTS + workstations()
+    parser.add_argument('--device', choices=hosts)
     for option in ('all','due','dry-run','deep','local','offline','json','check','report'):
         parser.add_argument('--'+option, action='store_true')
     args = parser.parse_args()
@@ -300,35 +323,40 @@ def main():
     if args.dry_run and args.command not in ('sync','rollback'):
         parser.error('preview supports sync or rollback')
     host = (CFG/'device').read_text().strip()
-    require(host in HOSTS and socket.gethostname() == (CFG/'machine').read_text().strip(), 'host')
+    require(host in hosts and socket.gethostname() == (CFG/'machine').read_text().strip(), 'host')
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     require(not (args.all and args.device) and not (args.command=='rollback' and args.all), 'one device')
     targets = [args.device or host]
     if host == 'wsl2' and (args.all or (args.command=='devices' and not args.local and not args.device)):
-        targets = HOSTS
+        targets = hosts
     failed = False
     for target in targets:
         try:
             if target == host:
                 result = local(host, args)
             else:
-                require(host=='wsl2' and target=='dev1', 'target')
+                require(host=='wsl2' and target in hosts[1:], 'target')
                 cmd = ['ssh','-oBatchMode=yes','-oForwardAgent=no','-oConnectTimeout=8',
-                       '-oStrictHostKeyChecking=yes','dev1','~/.local/bin/agent-ops',args.command,'--local']
+                       '-oStrictHostKeyChecking=yes',target,'~/.local/bin/agent-ops',args.command,'--local']
                 cmd.extend('--'+opt.replace('_','-') for opt in ('dry_run','deep','due','check') if getattr(args,opt))
                 response = subprocess.run(cmd, capture_output=True, timeout=120)
-                result = json.loads(response.stdout)['dev1']
+                if response.returncode == 255:
+                    result = dict(state='unreachable', error='SSH')
+                else:
+                    result = json.loads(response.stdout)[target]
                 failed |= bool(response.returncode)
         except Exception as exc:
             result = dict(state='busy' if isinstance(exc, BlockingIOError) else 'failed',
                           error=type(exc).__name__)
         if args.command == 'devices' and not (args.json or args.local):
-            counts = result.get('updates', {}).get('counts', {})
+            updates = result.get('updates', {})
+            counts = updates.get('counts', {})
+            missing = 0 if updates.get('status') == 'checked' else '?'
             flags = [name for name in ('paused','stale','recovery') if result.get(name)]
             if result.get('error'):
                 flags.append(result['error'])
             print(target, 'revision', result.get('revision','?'), result.get('state','unknown'),
-                  *flags, '|', counts.get('outdated','?'), 'outdated,', counts.get('skipped','?'), 'skipped')
+                  *flags, '|', counts.get('outdated',missing), 'outdated,', counts.get('skipped',missing), 'skipped')
             for warning in result.get('warnings',[]):
                 print('  ',warning)
         else:

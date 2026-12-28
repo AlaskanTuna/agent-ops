@@ -12,7 +12,9 @@ Contents
 
 ## Scope and trust
 
-[The receiver](maintain.py) accepts two device labels, `wsl2` and `dev1`. Each fetches independently, so the server can update while the workstation is offline. Only the workstation can issue remote commands, using the SSH alias `dev1`. It needs a verified host key and noninteractive login for that connection.
+[The receiver](maintain.py) uses two signed policy profiles, `wsl2` and `dev1`. Each machine fetches independently, including when the publisher is offline. Only the primary `wsl2` host issues remote commands. Each remote needs a verified SSH host key and noninteractive login.
+
+To add a workstation that follows the same `wsl2` policy, list its local SSH alias in `~/.config/agent-ops/maintenance/workstations` on both the publisher and the new machine. Use one lowercase alias per line, mode `0600`. Put that alias in the new machine's `device` file and its own hostname in `machine`. Give it its own read-only key. The alias selects the workstation profile and keeps a distinct receipt. The signed repository cannot add SSH targets. Remove the alias from the publisher to stop remote dispatch. Revoke that machine's deploy key to stop its independent fetches.
 
 The receiver fetches the tip of `main` into a local bare cache. It reads `policy.json` and `policy.json.sig`, verifies the detached OpenSSH signature against a locally trusted public key and checks the device list. It rejects older revisions and changed content under the same revision. The receiver runs locally installed code. Upgrading that code requires a separate installation.
 

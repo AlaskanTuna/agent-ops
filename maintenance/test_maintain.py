@@ -139,6 +139,9 @@ class Release(unittest.TestCase):
             return orig(args, **kwargs)
         with patch.object(m,'CFG',cfg),patch.object(subprocess,'run',intercept):
             self.assertEqual(m.fetch('dev1')[0]['revision'],1)
+            (cfg/'workstations').write_text('extra-workstation\n')
+            with self.assertRaises(ValueError):
+                m.fetch('extra-workstation')
             with self.assertRaises(ValueError):
                 m.fetch('wsl2')
         policy.write_text('{"schema":1,"devices":["dev1"],"revision":2}')
@@ -174,3 +177,18 @@ class Release(unittest.TestCase):
         m.recover()
         self.assertEqual(self.file.read_bytes(),b'local edit')
         self.assertFalse(m.read('pending'))
+
+    def test_workstation_opt_in(self):
+        with patch.object(m,'CFG',m.HOME):
+            self.assertEqual(m.workstations(), ())
+            with self.assertRaises(ValueError):
+                m.profile('other')
+            names=m.HOME/'workstations'
+            names.write_text('laptop-1\n')
+            names.chmod(0o600)
+            self.assertEqual(m.profile('laptop-1'), 'wsl2')
+            self.assertEqual(m.profile('dev1'), 'dev1')
+            for invalid in ['dev1','wsl2','-oBad','bad name','a/b','a\na','user@host']:
+                names.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    m.workstations()

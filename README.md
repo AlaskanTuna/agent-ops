@@ -73,7 +73,7 @@
 agent-ops includes two tools you can install separately.
 
 - **[fanout](/fanout/README.md)** runs a task such as a refactor, test or review through a worker CLI. It ranks eligible models, retries on another route when a limit intervenes and records attempts in a local ledger. Preview the route and estimated cost before dispatch. Check the result for fallback and billing details.
-- **[agent-ops](/maintenance/README.md)** checks installed harnesses and skills. In the optional two-machine setup, each Linux or WSL2 host fetches a signed policy from private Git storage, applies selected Codex and OMP preferences and keeps local backups.
+- **[agent-ops](/maintenance/README.md)** checks installed harnesses and skills. In the optional multi-machine setup, each Linux or WSL2 host fetches a signed policy from private Git storage, applies selected Codex and OMP preferences and keeps local backups.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
@@ -203,11 +203,11 @@ Tier 1 covers `transcribe`, `reformat`, `rename`, `summarize`, `extract` and `in
 
 ## Signed Harness Maintenance
 
-The [maintenance guide](/maintenance/README.md) covers a workstation and one Linux peer. Set up the signing key, read-only access for each host and the local launcher before using these commands.
+The [maintenance guide](/maintenance/README.md) covers the publisher, a Linux peer and additional workstations. Set up the signing key, read-only access for each host and the local launcher before using these commands.
 
 ```sh
 agent-ops doctor --offline --json  # inspect the local inventory without a network call
-agent-ops devices                  # check both hosts from the workstation
+agent-ops devices                  # check enrolled machines from the publisher
 agent-ops sync --dry-run --all     # verify the policy and preview affected files
 agent-ops review --all             # inspect cached skill update candidates
 ```
