@@ -62,7 +62,7 @@ The adapter skips candidates with an unsupported model family, an inactive or mi
 
 `fanout usage` records snapshots in `usage/YYYY-MM.jsonl`. The board reads subscription windows through each CLI. It shows Claude model windows such as Fable whenever reported. The **Runs Out** estimate weights recent days more heavily for weekly quotas and uses the current window for five-hour quotas.
 
-Fanout pins `CODEX_HOME` for worker launches and quota checks, including calls from a nested session. The `codex` account uses `~/.codex` and `codex2` uses `~/.codex-2`. They have separate quota and cooldown records. OpenAI API spend belongs to OMP's `openai-api` row.
+Fanout pins `CODEX_HOME` for worker launches and quota checks, including calls from a nested session. The `codex` account uses `~/.codex` and `codex2` uses `~/.codex-2`. They have separate quota and cooldown records. So do `claude` (short name `cc`) and `claude2` (`cc2`), which need [one token each](/README.md#supported-workers). OpenAI API spend belongs to OMP's `openai-api` row.
 
 OpenRouter supplies provider readings through its API. AgentRun uses its configured CLI. For Meta, River and the two OMP providers, monthly spend comes from this machine's ledger. OMP reports costs in assistant message usage. Set a balance in USD with `fanout usage --credit openai-api=20` if the provider currently shows $20 left. Use `anthropic-api`, `meta` or `river` for the other rows. Fanout saves the amount and timestamp in `~/.config/agent-ops/usage.json` and subtracts subsequent local spend. Refresh the baseline after top-ups or activity outside this ledger, including another machine sharing the key.
 

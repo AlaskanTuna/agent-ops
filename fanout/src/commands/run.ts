@@ -6,6 +6,7 @@ import { resolveAttachments } from '../attach'
 import { unknownKindMessage } from '../catalog'
 import { notifyOnce } from '../notify'
 import { findChainRoot } from './ack'
+import { fullHarness, fullModelSpec } from '../harness-alias'
 import { registerCommand } from '../cli'
 
 function usage(): string {
@@ -41,10 +42,10 @@ export async function runRun(rawArgs: string[]): Promise<number> {
     if (a === '--brief') brief = args.shift() ?? ''
     else if (a === '--dir') dir = args.shift() ?? ''
     else if (a === '--kind') kind = args.shift() ?? ''
-    else if (a === '--model') model = args.shift() ?? ''
-    else if (a === '--harness') harness = args.shift() ?? ''
+    else if (a === '--model') model = fullModelSpec(args.shift() ?? '')
+    else if (a === '--harness') harness = fullHarness(args.shift() ?? '')
     else if (a === '--pin') pin = true
-    else if (a === '--expect') expect = args.shift() ?? ''
+    else if (a === '--expect') expect = fullModelSpec(args.shift() ?? '')
     else if (a === '--escalate-from') escalateFrom = args.shift() ?? ''
     else if (a === '--effort') effort = args.shift() ?? ''
     else if (a === '--no-paid') noPaid = true

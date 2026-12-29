@@ -6,6 +6,7 @@ import { chunkClass, rowClass, upstreamClass } from '../dataclass'
 import { estimate, formatUsd } from '../cost'
 import { applyEffort, candidates, resolveModel } from '../pick'
 import { reapStaleLeases } from '../reaper'
+import { fullHarness, fullModelSpec } from '../harness-alias'
 import { registerCommand } from '../cli'
 
 /** ` supported=low|medium|...` when the CLI told discovery which levels it takes. */
@@ -34,8 +35,8 @@ export async function runPick(rawArgs: string[]): Promise<number> {
     if (a === '--brief') brief = args.shift() ?? ''
     else if (a === '--dir') dir = args.shift() ?? dir
     else if (a === '--kind') kind = args.shift() ?? ''
-    else if (a === '--harness') harness = args.shift() ?? ''
-    else if (a === '--model') model = args.shift() ?? ''
+    else if (a === '--harness') harness = fullHarness(args.shift() ?? '')
+    else if (a === '--model') model = fullModelSpec(args.shift() ?? '')
     else if (a === '--pin') pin = true
     else if (a === '--effort') effort = args.shift() ?? ''
     // --expect and --attach take a value that does not change the selection.

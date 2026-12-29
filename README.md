@@ -122,7 +122,10 @@ The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [arc
 | modelscope        | `claude -p` through CLIProxyAPI       | Magicubes per call             |
 | opencode          | `opencode run`                        | Free Zen and opencode-go       |
 | omp               | `omp -p` for Claude and GPT           | Anthropic or OpenAI API credit |
-| claude2           | `claude -p` on a setup-token          | Second Claude subscription     |
+| claude (`cc`)     | `claude -p` on a setup-token          | Main Claude subscription       |
+| claude2 (`cc2`)   | `claude -p` on a setup-token          | Second Claude subscription     |
+
+The two Claude accounts each need a long-lived token in `~/.config/tolong/secrets.env` (mode `600`). Run `claude setup-token` while signed in to that account, then save the result as `CLAUDE_OAUTH_TOKEN` for `claude` or `CLAUDE2_OAUTH_TOKEN` for `claude2`. `--model`, `--harness` and `--expect` also accept the short names `cc` and `cc2`; the private catalog takes full names only. Automatic routing holds both in reserve: `claude2` after the other subscription workers of its tier, then `claude`, then paid workers.
 
 OMP selects the API provider from the requested model. Configure credentials locally for each provider you use. The worker requires an active catalog entry and the corresponding key. Fanout tracks OMP costs and account cooldowns separately for Anthropic and OpenAI. The Codex subscription routes use their own login profiles.
 
