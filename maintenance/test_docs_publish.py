@@ -9,6 +9,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+import docs_sync
+from signed import Repo
 from docs_publish import collect, tick
 
 
@@ -47,7 +49,7 @@ class PublishTests(unittest.TestCase):
         docs = self.home/'.agents/docs'
         docs.mkdir(parents=True)
         self.doc = docs/'a.md'
-        self.now = int(time.time())
+        self.now = int(time.time()) + 60
         for name in 'abcde':
             path = docs/(name + '.md')
             path.write_text('initial')
@@ -129,7 +131,13 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.publish()['state'], 'published')
         self.doc.unlink()
         self.doc.with_name('b.md').write_text('initial')
-        self.assertEqual(self.publish(0)['state'], 'published')
+        self.assertEqual(self.publish(0)['state'], 'waiting')
+        self.doc.write_text('initial')
+        self.assertEqual(self.publish(1)['state'], 'current')
+        self.doc.unlink()
+        self.assertEqual(self.publish(2)['state'], 'waiting')
+        self.assertEqual(self.publish(1801)['state'], 'waiting')
+        self.assertEqual(self.publish(1802)['state'], 'published')
         self.assertNotIn('agents/docs/a.md', json.loads(self.read('docs.json'))['files'])
         self.assertEqual(self.run_cmd('git', '--git-dir', self.remote, 'ls-tree',
                                       'main', 'files/agents/docs/a.md'), b'')
@@ -141,7 +149,9 @@ class PublishTests(unittest.TestCase):
         hook = self.remote/'hooks/pre-receive'
         hook.write_text('#!/bin/sh\nexit 1\n')
         hook.chmod(0o755)
-        self.assertEqual(self.publish()['state'], 'held')
+        result = self.publish()
+        self.assertEqual(result['state'], 'retry')
+        self.assertIn('push', result['reason'])
         self.assertEqual(json.loads(self.read('docs.json'))['revision'], 1)
         hook.unlink()
         self.assertEqual(self.publish()['state'], 'published')
@@ -167,3 +177,156 @@ class PublishTests(unittest.TestCase):
         (self.cfg/'signers').write_text('')
         self.assertEqual(self.publish()['state'], 'held')
         self.assertEqual(self.run_cmd('git', '--git-dir', self.remote, 'branch'), b'')
+
+    def held(self, *parts):
+        result = self.publish()
+        self.assertEqual(result['state'], 'held', result)
+        for part in parts:
+            self.assertIn(part, result['reason'])
+
+    def test_receiver_adopts_then_current(self):
+        (self.cfg/'doc-skills').write_text('mine')
+        skill = self.home/'.agents/skills/mine'
+        for name in ('SKILL.md', 'references/x.md', '.hidden', '.cache/x.md'):
+            path = skill/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+        self.assertEqual(self.publish()['state'], 'published')
+        device = self.home/'receiver'
+        device.mkdir()
+        (self.cfg/'device').write_text('receiver')
+        repo = Repo(self.state, self.cfg)
+        self.run_cmd('git', 'init', '--bare', repo.cache)
+        self.run_cmd('git', '--git-dir', repo.cache, 'fetch', self.remote, 'main')
+        args = repo, device, self.state, self.cfg
+        self.assertEqual(docs_sync.sync(*args, adopt=True)['state'], 'adopted')
+        self.assertEqual(docs_sync.sync(*args)['state'], 'current')
+        self.assertEqual((device/'.agents/skills/mine/references/x.md').read_text(),
+                         'references/x.md')
+
+    def test_receiver_rejects_key(self):
+        self.doc.with_name('a..b.md').write_text('bad')
+        self.held('a..b.md')
+
+    def test_receiver_rejects_skill_name(self):
+        (self.home/'.agents/.skill-lock.json').write_text('{"skills":{"../bad":{}}}')
+        self.held('../bad')
+
+    def test_missing_and_locked_skills(self):
+        (self.cfg/'doc-skills').write_text('mine')
+        self.held('mine')
+        skill = self.home/'.agents/skills/mine'
+        skill.mkdir(parents=True)
+        (skill/'SKILL.md').write_text('mine')
+        (self.home/'.agents/.skill-lock.json').write_text('{"skills":{"mine":{}}}')
+        self.held('mine', 'lock')
+
+    def test_symlink_source(self):
+        self.doc.unlink()
+        self.doc.symlink_to('b.md')
+        self.held('symlink', 'a.md')
+
+    def test_unreadable_source(self):
+        self.doc.chmod(0)
+        self.held('unreadable', 'a.md')
+
+    def test_backdated_edit(self):
+        self.assertEqual(self.publish()['state'], 'published')
+        self.edit()
+        os.utime(self.doc, (1, 1))
+        self.assertEqual(self.publish(0)['state'], 'waiting')
+
+    def test_offline(self):
+        self.remote.rename(self.home/'offline')
+        result = self.publish()
+        self.assertEqual(result['state'], 'retry')
+        self.assertTrue(result['reason'])
+
+    def test_crlf_ignores_global_config(self):
+        config = self.home/'config'
+        config.write_text('[core]\n autocrlf = true\n[commit]\n gpgsign = true\n')
+        self.edit('line\r\n')
+        with patch.dict(os.environ, GIT_CONFIG_GLOBAL=str(config)):
+            self.assertEqual(self.publish()['state'], 'published')
+        self.assertEqual(self.read('files/agents/docs/a.md'), b'line\r\n')
+
+    def change_remote(self, name, data):
+        work = self.home/'work'
+        self.run_cmd('git', 'clone', self.remote, work)
+        path = work/name
+        if data is None:
+            path.unlink()
+        else:
+            path.write_text(data)
+        self.run_cmd('git', '-C', work, 'add', name)
+        self.run_cmd('git', '-C', work, '-c', 'user.name=Test', '-c', 'user.email=test',
+                     'commit', '-m', 'fixture')
+        self.run_cmd('git', '-C', work, 'push', 'origin', 'main')
+
+    def test_attributes_rewrite(self):
+        self.change_remote('.gitattributes', '*.md text eol=lf\n')
+        self.edit('line\r\n')
+        self.held('a.md', 'hash')
+        self.assertEqual(self.run_cmd('git', '--git-dir', self.remote, 'ls-tree',
+                                      'main', 'docs.json'), b'')
+
+    def test_bad_remote_signature(self):
+        self.assertEqual(self.publish()['state'], 'published')
+        self.change_remote('docs.json.sig', 'bad')
+        self.held('signature', 'docs.json')
+
+    def test_lost_manifest(self):
+        self.assertEqual(self.publish()['state'], 'published')
+        self.change_remote('docs.json', None)
+        self.held('docs.json', 'missing')
+
+    def test_rollback(self):
+        self.assertEqual(self.publish()['state'], 'published')
+        self.edit()
+        self.assertEqual(self.publish()['state'], 'published')
+        self.run_cmd('git', '--git-dir', self.remote, 'update-ref', 'refs/heads/main', 'main^')
+        self.held('revision')
+
+    def test_code_and_reference_links(self):
+        self.edit('~~~md\n[x](missing)\n~~~\n`[x](missing)`\n```\n[x]: missing\n```')
+        self.assertEqual(self.publish()['state'], 'published')
+        self.edit('[x]: missing.md')
+        self.held('broken link', 'a.md')
+
+    def test_unpublished_links_and_exceptions(self):
+        agents = self.home/'.agents'
+        (agents/'.skill-lock.json').write_text('{"skills":{"external":{}}}')
+        for name in ('bin/run.sh', 'skills/external/SKILL.md', 'private.md'):
+            path = agents/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('local')
+        self.edit('[run](../bin/run.sh) [skill](~/.agents/skills/external/SKILL.md)')
+        self.assertEqual(self.publish()['state'], 'published')
+        self.edit('[local](../private.md)')
+        self.held('a.md', 'private.md')
+
+    def test_gitleaks_allow_still_reported(self):
+        secret = 'gh' + 'p_' + string.ascii_letters[::2] + string.digits
+        self.edit('token = ' + secret + ' # gitleaks:allow')
+        self.held('secret in agents/docs/a.md')
+
+    def test_fixed_shallow_clone_cleared(self):
+        self.assertEqual(self.publish()['state'], 'published')
+        clones = list(self.state.glob('*/.git'))
+        self.assertEqual(len(clones), 1)
+        clone = clones[0].parent
+        (clone/'stale').touch()
+        self.assertEqual(self.publish()['state'], 'current')
+        self.assertFalse((clone/'stale').exists())
+        self.assertTrue((clone/'.git/shallow').exists())
+
+    def test_pull_credentials(self):
+        script = Path(__file__).parent/'install/publish.sh'
+        self.assertIn("git -c credential.helper= -c 'credential.helper=!gh auth git-credential' "
+                      "pull --ff-only", script.read_text().splitlines())
+
+    def test_unchanged_blob_must_match(self):
+        self.assertEqual(self.publish()['state'], 'published')
+        self.change_remote('files/agents/docs/b.md', 'different')
+        self.edit()
+        self.held('b.md', 'hash')
