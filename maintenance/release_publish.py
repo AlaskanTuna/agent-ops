@@ -102,7 +102,9 @@ def _events(home):
 
 def _run(cwd, *args, timeout=600):
     with tempfile.TemporaryDirectory() as home:
-        result = subprocess.run(args, cwd=cwd, env=dict(HOME=home, PATH=os.environ['PATH']),
+        # systemd-analyze needs a runtime directory. Never the real one.
+        env = dict(HOME=home, XDG_RUNTIME_DIR=home, PATH=os.environ['PATH'])
+        result = subprocess.run(args, cwd=cwd, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
     if result.returncode < 0 or result.returncode in (124, 137, 143):
         raise InterruptedError

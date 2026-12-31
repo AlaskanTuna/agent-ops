@@ -149,6 +149,7 @@ esac""")
 class Fixture(unittest.TestCase):
     def test_environment(self):
         self.assertNotIn("GH_TOKEN", os.environ)
+        self.assertEqual(os.environ["XDG_RUNTIME_DIR"], os.environ["HOME"])
         self.assertNotIn("FANOUT_HOME", os.environ)
 """)
         script(self.repo/'fanout/install/verify.sh', 'exit 0')

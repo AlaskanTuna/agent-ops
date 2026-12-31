@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { sandbox, waitFor } from './helpers/sandbox'
 
 const BRIEF_TEXT = 'Rename foo in a.txt to bar, nothing else.'
@@ -29,7 +29,7 @@ function stubOut(sb: ReturnType<typeof sandbox>): string {
 // A PATH with the essentials but neither notify-send (not installed here)
 // nor powershell.exe (only on slow /mnt/c mounts that pathWithout would walk).
 function minimalPath(sb: ReturnType<typeof sandbox>): string {
-  return [join(sb.home, 'bin'), `${process.env.HOME}/.bun/bin`, '/usr/local/bin', '/usr/bin', '/bin'].join(':')
+  return [join(sb.home, 'bin'), dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin'].join(':')
 }
 
 function appender(sb: ReturnType<typeof sandbox>): string {
