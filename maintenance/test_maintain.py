@@ -110,6 +110,8 @@ class Release(unittest.TestCase):
             self.assertIn('stale', m.local('dev1', args)['note'])
             verify.side_effect = subprocess.CalledProcessError(1, ['git'])
             self.assertIn('note', m.local('dev1', args))
+            verify.side_effect = subprocess.CalledProcessError(1, ['ssh-keygen', '-Y', 'verify'])
+            self.assertIn('note', m.local('dev1', args))
             verify.side_effect = RuntimeError()
             with self.assertRaises(RuntimeError):
                 m.local('dev1', args)

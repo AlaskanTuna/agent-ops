@@ -357,6 +357,34 @@ fi
         self.assertIn(staged.parent, synced)
         self.assertTrue(staged.parent.parent.name.startswith('.agent-ops-install-'))
 
+    def test_candidate_timeouts_count_before_activation(self):
+        original = release._run
+        for step in ('selftest', 'doctor'):
+            self.device(step)
+            repo = self.repo()
+            def run(home, command, *args, **kwargs):
+                if command.parent.name == 'new' and args[0] == step:
+                    raise subprocess.TimeoutExpired(step, 1)
+                return original(home, command, *args, **kwargs)
+            with self.subTest(step=step), patch.object(release, '_run', run):
+                for attempt in range(1, 4):
+                    result = release.sync(repo, self.home, self.state)
+                    self.assertEqual(result['attempts'], attempt)
+                    self.assertEqual(result['state'], 'retry' if attempt < 3 else 'rolled back')
+                    self.assert_old()
+
+    def test_baseline_timeout_retries_without_counting_candidate(self):
+        original = release._run
+        def run(home, command, *args, **kwargs):
+            if command == self.current/'fanout' and self.current.resolve().name == 'old':
+                raise subprocess.TimeoutExpired('doctor', 1)
+            return original(home, command, *args, **kwargs)
+        with patch.object(release, '_run', run):
+            result = release.sync(self.repo(), self.home, self.state)
+        self.assertEqual(result['state'], 'retry')
+        self.assertEqual(result['attempts'], 0)
+        self.assert_old()
+
     def test_commands_share_deadline(self):
         original = subprocess.Popen.communicate
         timeouts = []
@@ -364,8 +392,6 @@ fi
             timeout = kwargs.get('timeout')
             if timeout:
                 timeouts.append(timeout)
-                if len(timeouts) == 2:
-                    raise subprocess.TimeoutExpired(proc.args, timeout)
             return original(proc, *args, **kwargs)
         with patch.object(subprocess.Popen, 'communicate', record):
             self.assertEqual(self.install(), 'installed')
@@ -477,9 +503,9 @@ truncate -s 20971521 "$2" """)
         self.bundle()
         result = release.install(self.archive, 'new', self.home, self.state)
         self.assert_old()
-        self.assertEqual(result['state'], 'rolled back')
+        self.assertEqual(result['state'], 'retry')
         self.assertIn('restore', result['reason'])
-        self.assertIsNone(release.recover(self.home, self.state))
+        self.assertEqual(json.loads((self.state/'builds.json').read_bytes())['restoring'], 1)
 
     def test_stale_executable_mode_is_repaired(self):
         shutil.copytree(self.src/'maintenance', self.lib/'maintenance/new')
@@ -500,8 +526,11 @@ truncate -s 20971521 "$2" """)
         self.assert_old()
         self.assertEqual(release.sync(repo, self.home, self.state)['state'], 'installed')
 
-    def pending(self):
-        self.assertEqual(self.install(), 'installed')
+    def pending(self, repo=None):
+        if repo:
+            self.assertEqual(release.sync(repo, self.home, self.state)['state'], 'installed')
+        else:
+            self.assertEqual(self.install(), 'installed')
         path = self.state/'builds.json'
         builds = json.loads(path.read_bytes())
         path.write_text(json.dumps(dict(live=builds['previous'], pending=builds['live'])))
@@ -556,6 +585,20 @@ truncate -s 20971521 "$2" """)
             self.assertNotIn('restoring', json.loads(path.read_bytes()))
             self.assert_old()
 
+    def test_failed_activation_keeps_live_maintenance_edits(self):
+        with (self.src/'fanout/install.sh').open('a') as installer:
+            installer.write('touch "$HOME/.local/lib/agent-ops/maintenance/initial/extra"\nexit 1\n')
+        self.bundle()
+        self.assertEqual(self.install(), 'rolled back')
+        self.assert_old()
+        self.assertTrue((self.old.parent/'extra').is_file())
+
+    def test_restore_unpack_error_still_moves_links(self):
+        self.pending()
+        with patch.object(tarfile.TarFile, 'extractall', side_effect=OSError('full')), self.assertRaises(OSError):
+            release.recover(self.home, self.state)
+        self.assert_old()
+
     def test_restore_replaces_changed_directories(self):
         self.assertEqual(self.install(), 'installed')
         script(self.old, 'exit 9')
@@ -563,6 +606,10 @@ truncate -s 20971521 "$2" """)
         release.rollback(self.home, self.state, 'new')
         self.assertFalse((self.home/'unexpected').exists())
         self.assertTrue(self.old.read_text().endswith('exit 0\n'))
+        saved, = self.old.parent.parent.glob('.initial-edited-*')
+        self.assertTrue((saved/'maintain.py').read_text().endswith('exit 9\n'))
+        saved, = self.current.parent.glob('.old-edited-*')
+        self.assertIn('unexpected', (saved/'install.sh').read_text())
 
     def test_same_build_name_rollback_does_not_toggle(self):
         self.assertEqual(self.install(), 'installed')
@@ -575,6 +622,27 @@ truncate -s 20971521 "$2" """)
         for _ in range(2):
             self.assertEqual(release.rollback(self.home, self.state, 'new'), 'new')
             self.assertEqual(self.agent.resolve(), self.old)
+
+    def test_rollback_writes_unresolved_home(self):
+        alias = self.root/'alias'
+        alias.symlink_to(self.home)
+        self.assertEqual(release.install(self.archive, 'new', alias, self.state)['state'], 'installed')
+        release.rollback(alias, self.state, 'new')
+        self.assert_old()
+        self.assertEqual(self.agent.readlink(), alias/self.old.relative_to(self.home))
+        self.assertEqual(self.current.readlink(), alias/'.local/lib/agent-ops/fanout/old')
+
+    def test_hand_install_keeps_previous_for_other_build(self):
+        self.assertEqual(self.install(), 'installed')
+        path = self.state/'builds.json'
+        previous = json.loads(path.read_bytes())['previous']
+        self.manual()
+        self.assertEqual(release.recover(self.home, self.state), 'manual')
+        self.assertEqual(json.loads(path.read_bytes())['previous'], previous)
+        self.assertTrue((self.state/previous['archive']).exists())
+        shutil.rmtree(self.old.parent)
+        release.rollback(self.home, self.state, 'manual')
+        self.assertEqual(self.agent.resolve(strict=True), self.old)
 
     def test_symlink_home_protects_live_directory(self):
         self.assertEqual(self.install(), 'installed')
@@ -615,10 +683,66 @@ truncate -s 20971521 "$2" """)
         with self.assertRaises(subprocess.CalledProcessError):
             release.sync(repo, self.home, self.state)
 
+    def test_hanging_installers_stop_after_three_restores(self):
+        script(self.current/'install.sh', 'exit 0')
+        repo = self.repo()
+        path = self.state/'builds.json'
+        original = release._run
+        counts = []
+        def run(home, command, *args, **kwargs):
+            result = original(home, command, *args, **kwargs)
+            if command.name == 'install.sh':
+                if kwargs.get('restoring'):
+                    counts.append(json.loads(path.read_bytes())['restoring'])
+                raise subprocess.TimeoutExpired(command, 1)
+            return result
+        with patch.object(release, '_run', run):
+            for attempt in range(1, 4):
+                result = release.sync(repo, self.home, self.state)
+                self.assertEqual(result['state'], 'retry' if attempt < 3 else 'rolled back')
+                self.assert_old()
+        self.assertEqual(counts, [1, 2, 3])
+        self.assertIn('restore', result['reason'])
+        self.assertEqual(json.loads((self.state/'release.json').read_bytes()), result)
+        self.assertFalse({'pending', 'restoring'} & json.loads(path.read_bytes()).keys())
+        self.download.assert_called_once()
+        result = release.sync(self.repo(revision=8, build='next'), self.home, self.state)
+        self.assertEqual(result['state'], 'installed')
+        self.assertEqual(self.current.resolve().name, 'next')
+
+    def test_restore_limit_requires_old_links(self):
+        repo = self.repo()
+        path = self.pending(repo)
+        builds = json.loads(path.read_bytes())
+        path.write_text(json.dumps(dict(builds, restoring=3)))
+        with patch.object(release, '_link', side_effect=OSError('full')):
+            self.assertEqual(release.sync(repo, self.home, self.state)['state'], 'retry')
+        self.assertIn('pending', json.loads(path.read_bytes()))
+        self.assertEqual(self.current.resolve().name, 'new')
+        with patch.object(release, '_extract', side_effect=OSError('full')):
+            release.sync(repo, self.home, self.state)
+        self.assert_old()
+        self.assertNotIn('pending', json.loads(path.read_bytes()))
+
+    def test_exhausted_restore_recovers_pruned_directory_before_new_release(self):
+        path = self.pending(self.repo())
+        builds = json.loads(path.read_bytes())
+        path.write_text(json.dumps(dict(builds, restoring=3)))
+        shutil.rmtree(self.lib/'fanout/old')
+        repo = self.repo(revision=8, build='next')
+        result = release.sync(repo, self.home, self.state)
+        self.assertEqual(result['state'], 'installed')
+        self.assertEqual(self.current.resolve().name, 'next')
+        self.assertEqual(release.rollback(self.home, self.state, 'next'), 'old')
+        self.assert_old()
+
     def test_completed_restore_failure_is_final(self):
         script(self.current/'install.sh', 'exit 2')
-        self.pending()
-        result = release.sync(self.repo(), self.home, self.state)
+        repo = self.repo()
+        self.pending(repo)
+        for _ in range(2):
+            self.assertEqual(release.sync(repo, self.home, self.state)['state'], 'retry')
+        result = release.sync(repo, self.home, self.state)
         self.assertIn('restore', result['reason'])
         self.assertEqual(result['state'], 'rolled back')
         self.assertIsNone(release.recover(self.home, self.state))

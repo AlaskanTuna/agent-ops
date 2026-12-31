@@ -119,7 +119,7 @@ def _same_tree(source, dest):
                for item in dest.rglob('*'))
 
 
-def _extract(archive, lib, entry):
+def _extract(archive, lib, entry, restoring=False):
     # Stage on the destination filesystem. Only complete trees become visible.
     with tempfile.TemporaryDirectory(dir=lib, prefix='.agent-ops-install-') as tmp:
         root = Path(tmp)
@@ -135,19 +135,22 @@ def _extract(archive, lib, entry):
                 dest = lib/part/entry[part]
                 if dest.is_symlink():
                     raise ValueError('invalid destination')
-                if dest.exists() and not _same_tree(root/part, dest):
-                    if dest.resolve() in ((lib/'fanout/current').resolve(),
-                                (lib.parent.parent/'bin/agent-ops').resolve().parent):
+                if dest.exists():
+                    live = dest.resolve() in ((lib/'fanout/current').resolve(),
+                                               (lib.parent.parent/'bin/agent-ops').resolve().parent)
+                    if (restoring and live) or _same_tree(root/part, dest):
+                        continue
+                    if live:
                         raise ValueError('live destination')
-                    shutil.rmtree(dest)
-                if not dest.exists():
-                    for directory, _, files in os.walk(root/part, topdown=False):
-                        for file in files:
-                            with (Path(directory)/file).open('rb') as stream:
-                                os.fsync(stream.fileno())
-                        flush(directory)
-                    os.replace(root/part, dest)
-                    flush(dest.parent)
+                for directory, _, files in os.walk(root/part, topdown=False):
+                    for file in files:
+                        with (Path(directory)/file).open('rb') as stream:
+                            os.fsync(stream.fileno())
+                    flush(directory)
+                if dest.exists():
+                    dest.rename(dest.with_name(f'.{dest.name}-edited-{uuid.uuid4().hex}'))
+                os.replace(root/part, dest)
+                flush(dest.parent)
 
 
 def _read(path):
@@ -189,6 +192,11 @@ def _targets(home, entry):
     lib = home/'.local/lib/agent-ops'
     agent = lib/'maintenance'/entry['maintenance']/'maintain.py'
     current = lib/'fanout'/entry['fanout'] if entry['fanout'] else None
+    return agent, current
+
+
+def _resolved_targets(home, entry):
+    agent, current = _targets(home, entry)
     return agent.resolve(), current.resolve() if current else None
 
 
@@ -197,21 +205,39 @@ def _restore(home, state, builds):
     path = state/'builds.json'
     lib = home/'.local/lib/agent-ops'
     agent, fanout = _targets(home, entry)
-    _save(path, dict(builds, restoring=True))
-    _extract(state/entry['archive'], lib, entry)
-    result = None
+    attempts = builds.get('restoring', 0)
+    exhausted = attempts >= 3
+    if not exhausted:
+        attempts += 1
+        builds['restoring'] = attempts
+        _save(path, builds)
+    failure = InterruptedError('restore interrupted') if exhausted else None
     try:
-        if fanout and (fanout/'install.sh').exists():
-            result = _run(home, fanout/'install.sh', restoring=True)
+        if not exhausted or not agent.parent.is_dir() or (fanout and not fanout.is_dir()):
+            _extract(state/entry['archive'], lib, entry, restoring=True)
+        if not exhausted and fanout and (fanout/'install.sh').exists():
+            _run(home, fanout/'install.sh', restoring=True).check_returncode()
+    except Exception as error:
+        failure = error
     finally:
-        if fanout:
+        if fanout and fanout.is_dir():
             _link(lib/'fanout/current', fanout)
-        _link(home/'.local/bin/agent-ops', agent)
+        if agent.parent.is_dir():
+            _link(home/'.local/bin/agent-ops', agent)
+    if (not agent.parent.is_dir() or (fanout and not fanout.is_dir())
+            or _links(home) != _resolved_targets(home, entry)):
+        raise OSError('restore links incomplete')
+    if failure:
+        if attempts < 3:
+            raise failure
+        release = _read(state/'release.json')
+        if release and release.get('build') == builds.get('pending', {}).get('build'):
+            release.update(state='rolled back', reason='restore ' + type(failure).__name__,
+                           attempts=attempts)
+            _save(state/'release.json', release)
     builds.pop('restoring', None)
     builds.pop('pending', None)
     _save(path, builds)
-    if result:
-        result.check_returncode()
 
 
 def _rollback(home, state, leaving=None):
@@ -221,14 +247,17 @@ def _rollback(home, state, leaving=None):
         return None, False
     live = builds['live']
     agent, current = _links(home)
-    allowed = [_targets(home, live)]
+    allowed = [_resolved_targets(home, live)]
     if pending:
-        allowed.append(_targets(home, pending))
+        allowed.append(_resolved_targets(home, pending))
     if agent not in [a for a, _ in allowed] or current not in [c for _, c in allowed]:
         actual = _snapshot(agent.parent, current, state)
-        _save(state/'builds.json', dict(live=actual))
-        for key in ('previous', 'live', 'pending'):
-            if key in builds:
+        kept = dict(live=actual)
+        if 'previous' in builds or pending:
+            kept['previous'] = builds.get('previous', live)
+        _save(state/'builds.json', kept)
+        for key in ('live', 'pending'):
+            if key in builds and builds[key]['archive'] != kept.get('previous', {}).get('archive'):
                 (state/builds[key]['archive']).unlink(missing_ok=True)
         return actual['build'], True
 
@@ -259,8 +288,8 @@ def _resume(home, state):
     _cleanup(home, state)
     try:
         build, kept = _rollback(home, state)
-    except subprocess.CalledProcessError as error:
-        return dict(state='rolled back', reason=f'restore install.sh failed ({error.returncode})')
+    except Exception as error:
+        return dict(state='retry', reason='restore ' + type(error).__name__)
     if kept:
         return dict(state='installed', build=build, reason='hand install kept')
 
@@ -343,7 +372,7 @@ def _install(archive, build, home, state):
 def _baseline(home):
     try:
         return doctor_failures(home)
-    except (OSError, subprocess.SubprocessError, UnicodeError):
+    except (OSError, subprocess.CalledProcessError, UnicodeError):
         return set()
 
 
@@ -358,6 +387,7 @@ def _activate(home, state, archive, builds, candidate):
     try:
         _run(home, maintain, 'selftest', '--local').check_returncode()
         if candidate['fanout']:
+            step = 'baseline'
             baseline = _baseline(home)
             step = 'doctor'
             if _doctor(home, dest/'fanout') - baseline:
@@ -392,18 +422,14 @@ def _activation_failure(home, state, candidate, step, error, activating):
             actual, kept = _rollback(home, state, candidate['id'])
             if kept and isinstance(error, Exception):
                 return dict(state='installed', build=actual, reason='hand install kept')
-        except subprocess.CalledProcessError as failure:
-            reason += f', restore install.sh failed ({failure.returncode})'
-            if isinstance(error, Exception):
-                return dict(state='rolled back', build=build, reason=reason)
         except Exception as failure:
             if isinstance(error, (SystemExit, KeyboardInterrupt)):
                 raise error from failure
-            return dict(state='retry', build=build, reason='restore ' + type(failure).__name__,
-                        activated=True)
+            return dict(state='retry', build=build, reason='restore ' + type(failure).__name__)
     if isinstance(error, subprocess.CalledProcessError) and error.returncode > 0 or isinstance(error, ValueError):
         return dict(state='rolled back', build=build, reason=reason)
-    return dict(_failure(error), build=build, activated=activating)
+    count = activating or (step != 'baseline' and isinstance(error, subprocess.TimeoutExpired))
+    return dict(_failure(error), build=build, count=count)
 
 
 class _HashMismatch(ValueError):
@@ -492,7 +518,7 @@ def _sync(repo, home, state):
         raise
     except BaseException as error:
         result = dict(_failure(error), build=build)
-    if result.pop('activated', False) and result['state'] == 'retry':
+    if result.pop('count', False) and result['state'] == 'retry':
         attempts += 1
         if attempts >= 3:
             result['state'] = 'rolled back'

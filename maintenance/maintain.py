@@ -241,7 +241,7 @@ def local(host, args):
         try:
             policy, sha = verified_policy(repo, host)
         except subprocess.CalledProcessError as error:
-            if error.returncode < 0 or error.cmd[0] != 'git':
+            if error.returncode < 0 or error.cmd[0] not in ('git', 'ssh-keygen'):
                 raise
             return dict(state='no policy', note='cached policy unavailable')
         except (ValueError, KeyError, TypeError):
