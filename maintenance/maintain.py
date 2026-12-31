@@ -18,6 +18,7 @@ import uuid
 if 'selftest' in sys.argv:
     sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import docs_sync
 from files import atomic, flush
 from inventory import collect
 from probes import tick
@@ -67,10 +68,10 @@ def read(name):
     return json.loads(path.read_bytes()) if path.exists() else {}
 
 
-def fetch(host):
+def fetch(host=None):
     repo = Repo(STATE, CFG)
     repo.fetch()
-    return verified_policy(repo, host)
+    return repo if host is None else verified_policy(repo, host)
 
 
 def verified_policy(repo, host):
@@ -181,6 +182,42 @@ def rollback():
     return dict(state='rolled back', revision=tx['revision'])
 
 
+def sync_docs(repo, health, now, adopt=False, dry=False):
+    try:
+        options = dict(adopt=True, dry=dry) if adopt else {}
+        result = dict(docs_sync.sync(repo, HOME, STATE, CFG, **options))
+        if (CFG/'device').read_text().strip() == 'wsl2':
+            result['revision'] = read('docs-published.json').get('revision', 0)
+        result['missing_skills'] = len(result.get('missing_skills', []))
+        if adopt:
+            backup = HOME/'.agents/backups'
+            if result['state'] == 'adopted':
+                active = read('docs-active.json')
+                backup /= f"docs-{active['revision']}-{active['transaction']}"
+            result['backup'] = str(backup)
+    except Exception as exc:
+        reason = str(exc) if type(exc) == ValueError and str(exc) in (
+            'unsafe path', 'hash mismatch', 'oversize', 'schema', 'stale revision', 'disk pressure'
+        ) else type(exc).__name__
+        result = dict(state='held', error=reason, revision=health.get('docs', {}).get('revision', 0))
+    if not dry:
+        health['docs'] = dict(result, attempt=now)
+    return result
+
+
+def docs_only(health, now):
+    last = max(health.get('attempt', 0), health.get('docs', {}).get('attempt', 0))
+    if last <= now < last + 3600 and not (STATE/'docs-pending.json').exists():
+        return
+    try:
+        repo = fetch()
+    except Exception:
+        health.setdefault('docs', dict(state='retry', revision=0))['attempt'] = now
+    else:
+        sync_docs(repo, health, now)
+    save('health', health)
+
+
 def local(host, args):
     if args.command == 'selftest':
         from importlib import import_module
@@ -215,6 +252,14 @@ def local(host, args):
         return dict(state='preview', revision=active.get('revision'), changes=list(active.get('files',{})))
     with (STATE/'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.command == 'adopt-docs':
+            if host == 'wsl2':
+                return dict(state='this device is the source')
+            health = read('health')
+            result = sync_docs(fetch(), health, int(time.time()), adopt=True, dry=args.dry_run)
+            if not args.dry_run:
+                save('health', health)
+            return result
         if args.dry_run:
             require(not read('pending'), 'recovery required')
             return install(*fetch(host), host, True)
@@ -224,6 +269,8 @@ def local(host, args):
             health = read('health')
             health.update(state='held', error='recovery conflict', recovery=True)
             save('health', health)
+            if args.command in ('sync', 'upkeep'):
+                docs_only(health, int(time.time()))
             return health
         if args.command in ('pause','resume'):
             paused = args.command == 'pause'
@@ -231,7 +278,8 @@ def local(host, args):
             return dict(paused=paused)
         if args.command == 'rollback':
             result = rollback()
-            save('health', result)
+            docs = read('health').get('docs')
+            save('health', dict(result, docs=docs) if docs else result)
             return result
         now = int(time.time())
         health = read('health')
@@ -243,10 +291,14 @@ def local(host, args):
         if alerts:
             save('alerts', (read('alerts') or [])[-90:] + alerts)
         if args.due and health.get('attempt', 0) <= now < health.get('next', 0) and now < health.get('scan', 0)+86400:
+            if host != 'wsl2':
+                docs_only(health, now)
             return dict(state='deferred', next=health['next'])
+        repo = None
         try:
             paused = bool(read('pause'))
-            result = install(*fetch(host), host, paused)
+            repo = fetch()
+            result = install(*verified_policy(repo, host), host, paused)
             if paused:
                 result['state'] = 'paused'
             health.update(result, failures=0, success=now, next=now+3600)
@@ -258,6 +310,8 @@ def local(host, args):
                 'stale revision','local edit','concurrent edit','unsupported config','disk pressure'
             ) else type(exc).__name__
             health.update(state='held', error=reason, failures=failures, next=now+delay)
+        if repo is not None:
+            sync_docs(repo, health, now)
         incident = health.get('error')
         if incident != health.get('incident'):
             event = [now, incident or 'recovered']
@@ -284,16 +338,18 @@ def main():
     paths = [str(HOME / root / 'bin') for root in ('.local','.agents','.bun')]
     os.environ['PATH'] = os.pathsep.join(paths+['/usr/local/bin','/usr/bin','/bin'])
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=['selftest','pause','resume','skills','optimize','review','devices','doctor','sync','upkeep','rollback'])
+    parser.add_argument('command', choices=['adopt-docs','selftest','pause','resume','skills','optimize','review','devices','doctor','sync','upkeep','rollback'])
     hosts = HOSTS + workstations()
     parser.add_argument('--device', choices=hosts)
     for option in ('all','due','dry-run','deep','local','offline','json','check','report'):
         parser.add_argument('--'+option, action='store_true')
     args = parser.parse_args()
+    if args.command == 'adopt-docs' and (args.device or args.all):
+        parser.error('adopt-docs runs locally only')
     if args.offline and (args.command!='doctor' or args.deep or args.device or args.all):
         parser.error('offline requires local doctor')
-    if args.dry_run and args.command not in ('sync','rollback'):
-        parser.error('preview supports sync or rollback')
+    if args.dry_run and args.command not in ('sync','rollback','adopt-docs'):
+        parser.error('preview supports sync, rollback or adopt-docs')
     host = (CFG/'device').read_text().strip()
     require(host in hosts and socket.gethostname() == (CFG/'machine').read_text().strip(), 'host')
     if args.command == 'selftest':
@@ -331,6 +387,16 @@ def main():
             flags = [name for name in ('paused','stale','recovery') if result.get(name)]
             if result.get('error'):
                 flags.append(result['error'])
+            docs = result.get('docs')
+            if docs:
+                flags.extend(['docs', docs.get('revision', '?'), docs['state']])
+                if docs.get('error'):
+                    flags.append(docs['error'])
+                flags.extend(docs.get('conflicts', []))
+                if docs.get('missing_skills'):
+                    flags.append(f"{docs['missing_skills']} missing skills")
+                if docs.get('harness_error'):
+                    flags.append(f"harness error {docs.get('harness_detail', '')}".rstrip())
             print(target, 'revision', result.get('revision','?'), result.get('state','unknown'),
                   *flags, '|', counts.get('outdated',missing), 'outdated,', counts.get('skipped',missing), 'skipped')
             for warning in result.get('warnings',[]):

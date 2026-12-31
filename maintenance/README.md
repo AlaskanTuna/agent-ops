@@ -7,6 +7,7 @@ Contents
 1.  [Scope and trust](#scope-and-trust)
 1.  [Prepare the policy repository](#prepare-the-policy-repository)
 1.  [Install each receiver](#install-each-receiver)
+1.  [Sync instructions and docs](#sync-instructions-and-docs)
 1.  [Publish and inspect changes](#publish-and-inspect-changes)
 1.  [Recover from failures](#recover-from-failures)
 
@@ -71,6 +72,17 @@ The persistent timer checks for due work every 30 minutes with up to three minut
 For WSL, run a Windows-local copy of [the task installer](/maintenance/install/windows-task.ps1) in PowerShell. Supply `-Distribution` and `-LinuxUser`. Preview with `-DryRun`, register without that flag and remove with `-Uninstall`. The task starts the selected distribution at sign-in and daily at 09:00 while signed in.
 
 For daily skill checks, install a reviewed Vercel Skills CLI with Bun under `~/.local/lib/agent-ops/checker`. The receiver looks for `node_modules/.bin/skills` there and requires version 1.12.2 or newer. Use a compatible Node in the checker's `bin` directory or the service path. The interactive global CLI stays independent.
+
+## Sync instructions and docs
+
+On `wsl2` with the signing key present, `bash install/timer.sh` also enables `agent-ops-release.timer`. It checks every 30 minutes and publishes signed docs to the private repository after 30 minutes without edits. The source files are `~/.agents/AGENTS.md`, `~/.agents/docs/*.md`, `~/.claude/CLAUDE.md` and `~/.claude/RTK.md`. List additional local skills by directory name, one per line, in `~/.config/agent-ops/maintenance/doc-skills` on the publisher. Receivers report the count of missing third-party skills and leave installation to you.
+
+1.  Compare each receiver's files with the source. Merge shared edits on the publisher. Put device-specific notes in `~/.config/agent-ops/maintenance/local.md` on the receiver. The receiver appends them to both instruction files and keeps them private.
+1.  On the receiver, run `agent-ops adopt-docs --dry-run`. Review each changed path and conflict. Adoption replaces existing managed files.
+1.  Run `agent-ops adopt-docs` locally. It fetches again and backs up existing files under `~/.agents/backups/` before replacement. An interrupted adoption resumes from its journal on the next timer run.
+1.  Check `agent-ops devices` for the docs revision and state. The hourly receiver uses the policy fetch and retries docs independently.
+
+For a `DOCS` hold in `fanout status --brief`, fix the reported source file or restore the missing tool on the publisher. Restore unintended deletions and remove at most three files per revision. For a `DEVICE` conflict, save local edits elsewhere and restore the last synced contents of each named file. The next successful check clears the hold. The publisher refreshes device notices hourly.
 
 ## Publish and inspect changes
 

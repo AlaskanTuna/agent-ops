@@ -1,3 +1,5 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { test, expect } from 'bun:test'
 import { join } from 'node:path'
 import { sandbox } from './helpers/sandbox'
@@ -102,3 +104,31 @@ test('bad input is refused without writing anything', async () => {
   expect((await sb.fanout(['incident', 'add', '--title', 'x', '--what', 'y', '--job', 'NOSUCHJOB'])).code).toBe(2)
   expect(sb.ledger().filter((e) => e.event === 'incident')).toHaveLength(0)
 }, 30000)
+
+test('status --brief reads release notices and ignores missing or damaged files', () => {
+  const home = mkdtempSync(join(tmpdir(), 'notice-'))
+  const dir = join(home, '.local/state/agent-ops/release')
+  const file = join(dir, 'notice.json')
+  const status = () => {
+    const result = Bun.spawnSync([process.execPath, join(import.meta.dir, '../src/cli.ts'), 'status', '--brief'], {
+      env: { HOME: home, FANOUT_HOME: home, FANOUT_NO_LAZY: '1', FANOUT_NOW: BASE }
+    })
+    expect(result.exitCode).toBe(0)
+    return result.stdout
+      .toString()
+      .split('\n')
+      .filter((line) => /^(RELEASE|DOCS|DEVICE) /.test(line))
+  }
+  try {
+    expect(status()).toEqual([])
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(file, '{')
+    expect(status()).toEqual([])
+    writeFileSync(file, JSON.stringify({ docs: 'held: secret in agents/docs/a.md' }))
+    expect(status()).toEqual(['DOCS held: secret in agents/docs/a.md'])
+    writeFileSync(file, JSON.stringify({ release: 'held', docs: '', devices: ['one', 'two'] }))
+    expect(status()).toEqual(['RELEASE held', 'DEVICE one', 'DEVICE two'])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

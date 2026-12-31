@@ -1,0 +1,13 @@
+[Unit]
+Description=Publish signed Agent Ops docs and refresh notices
+
+[Service]
+Type=oneshot
+Environment=HOME=%h
+Environment=PATH=%h/.local/bin:%h/.agents/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h
+UMask=0077
+Nice=10
+TimeoutStartSec=20min
+TimeoutStopSec=15s
+ExecStart=/bin/sh -c 'exec /usr/bin/python3 -IB "$(dirname "$(readlink -f "%h/.local/bin/agent-ops")")/releaser.py" tick'

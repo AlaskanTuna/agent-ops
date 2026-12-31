@@ -6,7 +6,7 @@ import { loadCatalog } from './catalog'
 import { readBenchmarksDoc } from './benchmarks'
 import { DAY_MS, LEDGER_WINDOW_MS, nowMs } from './clock'
 import { readEvents } from './events'
-import { runDir } from './paths'
+import { homeDir, runDir } from './paths'
 import { chains, paidTrialKeys, readLearned, readState, smokeSummary, type Chain } from './state'
 
 function localHM(ms: number): string {
@@ -69,8 +69,26 @@ export function unreportedSummary(chain: Chain): string {
   return parts.join('; ')
 }
 
+function noticeLines(): string[] {
+  try {
+    const file = join(homeDir(), '.local/state/agent-ops/release/notice.json')
+    const { release, docs, devices } = JSON.parse(readFileSync(file, 'utf8'))
+    const lines: string[] = []
+    if (typeof release === 'string' && release) lines.push(`RELEASE ${release}`)
+    if (typeof docs === 'string' && docs) lines.push(`DOCS ${docs}`)
+    if (Array.isArray(devices)) {
+      for (const device of devices) {
+        if (typeof device === 'string' && device) lines.push(`DEVICE ${device}`)
+      }
+    }
+    return lines
+  } catch {
+    return []
+  }
+}
+
 export function briefLines(now: number, full = false): string[] {
-  const lines: string[] = []
+  const lines = noticeLines()
   const state = readState(now)
   for (const key of [...state.cooldowns.keys()].sort()) {
     const c = state.cooldowns.get(key)

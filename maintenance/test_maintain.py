@@ -1,3 +1,5 @@
+from argparse import Namespace
+import docs_sync
 import fcntl
 import json
 import os
@@ -15,10 +17,12 @@ class Release(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        override = patch.multiple(m, HOME=root, STATE=root/'state')
+        override = patch.multiple(m, HOME=root, STATE=root/'state', CFG=root/'cfg')
         override.start()
         self.addCleanup(override.stop)
         m.STATE.mkdir()
+        m.CFG.mkdir()
+        (m.CFG/'device').write_text('dev1')
         self.file = root/m.FILES[0]
         self.file.parent.mkdir()
         self.file.write_text('# keep\n')
@@ -120,7 +124,7 @@ class Release(unittest.TestCase):
         m.local('dev1', args)
         m.save('health', {'scan':int(m.time.time())})
         args.command='sync'
-        with patch.object(m,'fetch',return_value=(self.policy,'one')):
+        with patch.object(m.Repo, 'fetch'), patch.object(m, 'verified_policy', return_value=(self.policy,'one')):
             self.assertEqual(m.local('dev1', args)['state'],'paused')
             self.assertFalse(m.read('active'))
             args.command='resume'
@@ -223,3 +227,136 @@ class Release(unittest.TestCase):
                 names.write_text(invalid)
                 with self.assertRaises(ValueError):
                     m.workstations()
+
+
+class Docs(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        self.enterContext(patch.multiple(m, HOME=home, STATE=home/'state', CFG=home/'cfg'))
+        m.STATE.mkdir()
+        m.CFG.mkdir()
+        (m.CFG/'device').write_text('dev1')
+        self.now = 200000
+        self.enterContext(patch.object(m.time, 'time', side_effect=lambda: self.now))
+        m.save('health', dict(scan=self.now))
+        self.repo = self.enterContext(patch.object(m, 'Repo')).return_value
+        self.repo.verified.return_value = (dict(schema=1, devices=['dev1'], revision=1), 'one')
+        self.args = Namespace(command='upkeep', dry_run=False, due=True, deep=False)
+
+    def test_docs_exception_leaves_policy_applied(self):
+        with patch.object(docs_sync, 'sync', side_effect=ValueError('hash mismatch')) as sync:
+            health = m.local('dev1', self.args)
+            self.assertEqual(health['state'], 'applied')
+            self.assertEqual(health['next'], self.now+3600)
+            self.assertEqual(health['docs']['error'], 'hash mismatch')
+            self.repo.fetch.assert_called_once()
+            sync.assert_called_once_with(self.repo, m.HOME, m.STATE, m.CFG)
+
+    def test_policy_exception_leaves_docs_applied(self):
+        self.repo.verified.side_effect = ValueError('schema')
+        m.save('health', dict(scan=self.now, failures=1))
+        with patch.object(docs_sync, 'sync', return_value=dict(state='applied', revision=3)) as sync:
+            health = m.local('dev1', self.args)
+            self.assertEqual(health['state'], 'held')
+            self.assertEqual(health['docs']['state'], 'applied')
+            self.assertEqual(health['next'], self.now+7200)
+            self.now += 3600
+            m.local('dev1', self.args)
+            self.assertEqual(sync.call_count, 2)
+            self.assertEqual(self.repo.fetch.call_count, 2)
+            self.repo.verified.assert_called_once()
+            self.assertEqual(m.read('health')['next'], health['next'])
+
+    def test_docs_details(self):
+        result = dict(state='held', revision=5, conflicts=['agents/docs/a.md'],
+                      missing_skills=['one','two'], harness_error=True, harness_detail=7)
+        with patch.object(docs_sync, 'sync', return_value=result):
+            docs = m.local('dev1', self.args)['docs']
+            self.assertEqual(docs['missing_skills'], 2)
+            self.assertEqual(docs['conflicts'], result['conflicts'])
+            self.assertTrue(docs['harness_error'])
+            self.assertEqual(docs['harness_detail'], 7)
+
+    def test_adopt_docs(self):
+        key = 'agents/AGENTS.md'
+        path = m.HOME/('.'+key)
+        path.parent.mkdir()
+        path.write_bytes(b'old')
+        self.repo.verified.return_value = (dict(schema=1, revision=4, third_party=[],
+            files={key:dict(mode=420, sha256=m.digest(b'new'))}), 'four')
+        self.repo.blob.return_value = b'new'
+        self.args.command = 'adopt-docs'
+        self.args.dry_run = True
+        self.assertEqual(m.local('dev1', self.args)['changes'], [key])
+        self.assertEqual(path.read_bytes(), b'old')
+        self.args.dry_run = False
+        result = m.local('dev1', self.args)
+        self.assertEqual(path.read_bytes(), b'new')
+        self.assertEqual((Path(result['backup'])/key).read_bytes(), b'old')
+        self.assertEqual(self.repo.fetch.call_count, 2)
+
+    def test_publisher_notices(self):
+        import releaser
+        notice = m.STATE.parent/'release/notice.json'
+        with patch('docs_publish.tick') as publish, patch.object(subprocess, 'run') as devices:
+            (m.CFG/'publisher').touch()
+            releaser.tick()
+            (m.CFG/'device').write_text('wsl2')
+            with (m.STATE/'lock').open('a') as owner:
+                fcntl.flock(owner, fcntl.LOCK_EX)
+                releaser.tick()
+            publish.assert_not_called()
+            devices.return_value.stdout = '{"dev1":{"docs":{"state":"held","conflicts":["a.md"]}}}\n{"other":{"state":"unreachable"}}'
+            publish.return_value = dict(state='held', reason='secret in agents/docs/a.md')
+            releaser.tick()
+            data = json.loads(notice.read_bytes())
+            self.assertEqual(data['docs'], 'held: secret in agents/docs/a.md')
+            self.assertEqual(len(data['devices']), 1)
+            self.assertIn('a.md', data['devices'][0])
+            for state in ('waiting', 'retry'):
+                publish.return_value = dict(state=state, reason='later')
+                releaser.tick()
+                self.assertEqual(json.loads(notice.read_bytes())['docs'], '')
+            devices.assert_called_once()
+            self.now += 3600
+            devices.return_value.stdout = '{"dev1":{"docs":{"state":"current"}}}'
+            releaser.tick()
+            self.assertEqual(json.loads(notice.read_bytes()), dict(release='', docs='', devices=[]))
+
+    def test_docs_during_policy_recovery_conflict(self):
+        with patch.object(m, 'recover', side_effect=ValueError):
+            result = m.local('dev1', self.args)
+            self.assertEqual(result['error'], 'recovery conflict')
+            self.assertEqual(result['docs']['state'], 'not adopted')
+            self.repo.fetch.assert_called_once()
+
+    def test_device_output(self):
+        def devices(*options):
+            return subprocess.run(['/usr/bin/python3', '-IB', m.__file__, 'devices', *options],
+                                  env=dict(os.environ, HOME=str(m.HOME)), capture_output=True)
+        with patch.object(m, 'STATE', m.HOME/'.local/state/agent-ops/maintenance'), patch.object(
+                m, 'CFG', m.HOME/'.config/agent-ops/maintenance'):
+            m.STATE.mkdir(parents=True)
+            m.CFG.mkdir(parents=True)
+            (m.CFG/'device').write_text('dev1')
+            (m.CFG/'machine').write_text(socket.gethostname())
+            self.assertNotIn(b'docs', devices().stdout)
+            docs = dict(revision=2, state='held', conflicts=['agents/docs/a.md'])
+            m.save('health', dict(state='applied', docs=docs))
+            self.assertIn(b'docs 2 held agents/docs/a.md', devices().stdout)
+            self.assertEqual(json.loads(devices('--json').stdout)['dev1']['docs'], docs)
+
+    def test_failed_fetch_does_not_repeat_on_deferred_tick(self):
+        m.save('health', dict(scan=self.now, failures=1, docs=dict(attempt=self.now-3600)))
+        self.repo.fetch.side_effect = TimeoutError
+        with patch.object(docs_sync, 'sync') as sync:
+            self.assertEqual(m.local('dev1', self.args)['next'], self.now+7200)
+            self.now += 1800
+            self.assertEqual(m.local('dev1', self.args)['state'], 'deferred')
+            self.repo.fetch.assert_called_once()
+            self.now += 1800
+            m.local('dev1', self.args)
+            self.assertEqual(self.repo.fetch.call_count, 2)
+            sync.assert_not_called()
