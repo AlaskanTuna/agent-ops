@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docs_publish
 import maintain as m
+import release_publish
 from files import atomic
 
 
@@ -19,6 +21,13 @@ ERRORS = (
     'recovery conflict', 'unsafe path', 'hash mismatch', 'oversize', 'schema',
     'OSError', 'PermissionError', 'FileNotFoundError', 'TimeoutError', 'CalledProcessError',
     'TimeoutExpired', 'ValueError', 'KeyError', 'TypeError', 'JSONDecodeError', 'SSH',
+)
+RELEASE_REASONS = (
+    'selftest failed', 'baseline failed', 'doctor failed', 'install.sh failed', 'timer.sh failed',
+    'unsafe archive', 'invalid destination', 'live destination', 'invalid build',
+    'hash mismatch', 'schema', 'stale revision', 'oversize', 'install deadline',
+    'CalledProcessError', 'TimeoutExpired', 'OSError', 'PermissionError', 'FileNotFoundError',
+    'ValueError', 'TypeError', 'KeyError', 'JSONDecodeError',
 )
 UNKNOWN = 'unknown problem'
 KEEP_NOTICE = object()
@@ -69,6 +78,17 @@ def problem(device, health):
         problems.append(health.get('error', state))
     if health.get('stale'):
         problems.append('no successful sync for 48 hours')
+    release = health.get('release', {})
+    if not isinstance(release, dict):
+        problems.append('release problem')
+    elif release.get('state') in ('held', 'rolled back'):
+        reason = release.get('reason')
+        build = release.get('build')
+        if (reason in RELEASE_REASONS and isinstance(build, str)
+                and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{4,40}-[0-9]{14}', build)):
+            problems.append('release ' + reason)
+        else:
+            problems.append('release problem')
     harness = ''
     if docs.get('harness_error'):
         harness = 'harness error'
@@ -112,7 +132,7 @@ def check_device(device):
     except (OSError, subprocess.TimeoutExpired, ValueError, RecursionError):
         return None
     health = report.get(device) if isinstance(report, dict) else None
-    if not isinstance(health, dict) or not any(key in health for key in ('state', 'docs', 'stale', 'error')):
+    if not isinstance(health, dict) or not any(key in health for key in ('state', 'docs', 'release', 'stale', 'error')):
         return None
     if health.get('state') in ('unreachable', 'busy', 'failed'):
         return None
@@ -135,7 +155,10 @@ def publish(now):
     if m.read('pause'):
         result = dict(state='paused')
     else:
-        result = docs_publish.tick(m.HOME, m.CFG, m.STATE, now)
+        try:
+            result = docs_publish.tick(m.HOME, m.CFG, m.STATE, now)
+        except Exception:
+            result = dict(state='held', reason='could not publish docs')
     docs = ''
     if result['state'] == 'held':
         docs = 'held: ' + clean(result.get('reason'))
@@ -195,12 +218,31 @@ def tick():
     if not device.is_file() or device.read_text().strip() != 'wsl2' or not (m.CFG/'publisher').is_file():
         return
     m.STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (m.STATE/'lock').open('a') as lock:
+    # The timer lock spans both phases. The publisher acquires maintenance itself.
+    with (m.STATE/'releaser.lock').open('a') as timer, (m.STATE/'lock').open('a') as lock:
         try:
+            fcntl.flock(timer, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        publish(int(time.time()))
+        try:
+            publish(int(time.time()))
+        except Exception as exc:
+            print('Docs and device checks failed', type(exc).__name__, file=sys.stderr)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        if m.read('pause'):
+            return
+        try:
+            result = release_publish.tick(m.HOME, m.CFG, m.STATE, int(time.time()))
+        except Exception as exc:
+            print('Release check failed', type(exc).__name__, file=sys.stderr)
+            return
+        path = m.STATE.parent/'release/notice.json'
+        notice = json.loads(path.read_bytes())
+        notice['release'] = clean(result['notice'])
+        atomic(path, json.dumps(notice).encode())
+        m.refresh_units()
 
 
 if __name__ == '__main__':

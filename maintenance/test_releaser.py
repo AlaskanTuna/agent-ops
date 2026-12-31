@@ -2,6 +2,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -26,6 +27,44 @@ class Publisher(unittest.TestCase):
         self.enterContext(patch.object(m.time, 'time', side_effect=lambda: self.now))
         self.notice = home/'release/notice.json'
         self.publish = self.enterContext(patch('docs_publish.tick', return_value=dict(state='waiting')))
+        self.release = self.enterContext(patch('release_publish.tick', return_value=dict(notice='')))
+
+    def test_release_outside_maintenance_lock_and_no_overlap(self):
+        self.publish.side_effect = RuntimeError
+
+        def release(*args):
+            with (m.STATE/'lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.release.side_effect = None
+            releaser.tick()
+            return dict(notice='doctor failed')
+
+        self.release.side_effect = release
+        self.check(dict(state='held', error='local edit'), 1)
+        self.release.assert_called_once_with(m.HOME, m.CFG, m.STATE, 200000)
+        self.publish.assert_called_once()
+        self.assertEqual(self.notices()['release'], 'doctor failed')
+        self.assertEqual(self.notices()['devices'], ['dev1: local edit'])
+        m.save('pause', True)
+        self.check(dict(state='current'))
+        self.assertEqual(self.release.call_count, 1)
+        self.assertEqual(self.notices()['release'], 'doctor failed')
+        m.save('pause', False)
+        self.publish.side_effect = None
+        self.publish.return_value = dict(state='held', reason='missing tool')
+        self.release.side_effect = OSError
+        self.check(dict(state='current'))
+        self.assertEqual(self.notices()['docs'], 'held: missing tool')
+        self.release.side_effect = None
+        self.check(dict(state='current'))
+        self.assertEqual(self.notices()['release'], '')
+
+    def test_release_device_reasons_and_builds(self):
+        for state in ('rolled back', 'held'):
+            release = dict(state=state, build='1.2.3-abcdef0-20270101000000', reason='doctor failed')
+            self.assertEqual(self.check(dict(release=release)), ['dev1: release doctor failed'])
+            for change in (dict(reason='private'), dict(build='arbitrary'), dict(reason=[]), dict(build=1)):
+                self.assertEqual(self.check(dict(release=dict(release, **change))), ['dev1: release problem'])
 
     def notices(self):
         return json.loads(self.notice.read_bytes())
@@ -43,6 +82,44 @@ class Publisher(unittest.TestCase):
                                 capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(list((m.HOME/'.config/systemd/user').glob('agent-ops-*')))
+
+    def test_activation_refreshes_live_units_without_restarting(self):
+        source = Path(m.__file__).parent
+        live = m.HOME/'live'
+        shutil.copytree(source/'systemd', live/'systemd')
+        (live/'install').mkdir()
+        shutil.copy(source/'install/timer.sh', live/'install')
+        bin_dir = m.HOME/'.local/bin'
+        bin_dir.mkdir(parents=True)
+        for name, body in [('systemctl', 'echo "$*" >> "$HOME/log"; echo yes'),
+                           ('loginctl', 'echo yes'), ('systemd-analyze', 'exit 0')]:
+            path = bin_dir/name
+            path.write_text('#!/bin/bash\n' + body)
+            path.chmod(0o700)
+        agent = bin_dir/'agent-ops'
+        agent.touch(mode=0o700)
+        env = dict(HOME=str(m.HOME), PATH=f'{bin_dir}:/usr/bin:/bin')
+        cmd = ['bash', live/'install/timer.sh']
+        subprocess.run(cmd, env=env, capture_output=True, check=True)
+        again = subprocess.run(cmd, env=env, capture_output=True, check=True)
+        self.assertEqual((again.stdout, again.stderr), (b'', b''))
+        log = m.HOME/'log'
+        log.write_text('')
+        unit = live/'systemd/agent-ops-release.service'
+        self.assertIn('TimeoutStartSec=20min', unit.read_text())
+        unit.write_text(unit.read_text() + '# new build\n')
+
+        def activate(*args):
+            agent.rename(live/'maintain.py')
+            agent.symlink_to(live/'maintain.py')
+            return dict(notice='')
+
+        self.release.side_effect = activate
+        m.save('devices-checked', self.now)
+        with patch.dict(os.environ, env, clear=True):
+            releaser.tick()
+        self.assertEqual((m.HOME/'.config/systemd/user'/unit.name).read_bytes(), unit.read_bytes())
+        self.assertEqual(log.read_text().splitlines(), ['--user daemon-reload'])
 
     def test_publisher_gate_and_lock(self):
         (m.CFG/'device').write_text('dev1')

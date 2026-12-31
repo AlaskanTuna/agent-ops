@@ -19,6 +19,7 @@ if 'selftest' in sys.argv:
     sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docs_sync
+import release_install
 from files import atomic, flush
 from inventory import collect
 from probes import tick
@@ -205,27 +206,75 @@ def sync_docs(repo, health, now, adopt=False, dry=False):
     return result
 
 
-def pause_docs(health, now):
-    health['docs'] = dict(state='paused', revision=health.get('docs', {}).get('revision', 0),
-                          attempt=now)
-    save('health', health)
+def refresh_units():
+    # Activation can replace the launcher while this process still runs the old code.
+    agent = HOME/'.local/bin/agent-ops'
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or HOME/'.config')
+    if agent.is_symlink() and (config/'systemd/user/agent-ops-maintain.timer').is_file():
+        script = agent.resolve().parent/'install/timer.sh'
+        subprocess.run(['bash', script, '--refresh'], env=dict(os.environ, HOME=str(HOME)),
+                       check=True, stdout=subprocess.DEVNULL, timeout=30)
 
 
-def docs_only(health, now):
-    if read('pause'):
-        pause_docs(health, now)
-        return
-    last = max(health.get('attempt', 0), health.get('docs', {}).get('attempt', 0))
-    if last <= now < last + 3600 and not (STATE/'docs-pending.json').exists():
-        return
-    try:
-        repo = fetch()
-    except Exception as exc:
-        health['docs'] = dict(state='retry', error=type(exc).__name__, attempt=now,
-                              revision=health.get('docs', {}).get('revision', 0))
+def sync_updates(host, health, now, repo, paused, fetch_error=None):
+    if paused or repo is None:
+        docs = dict(state='paused' if paused else 'retry', attempt=now,
+                    revision=health.get('docs', {}).get('revision', 0))
+        if not paused:
+            docs['error'] = fetch_error
+        health['docs'] = docs
     else:
         sync_docs(repo, health, now)
     save('health', health)
+    if host == 'wsl2':
+        return
+    build = health.get('release', {}).get('build')
+    refresh = False
+    try:
+        if paused or repo is None:
+            builds = read('builds.json')
+            if 'pending' in builds or builds.get('restoring'):
+                refresh = True
+                build = release_install.recover(HOME, STATE) or build
+            result = dict(state='paused' if paused else 'retry', build=build)
+            if not paused:
+                result['reason'] = fetch_error
+        else:
+            refresh = True
+            result = release_install.sync(repo, HOME, STATE)
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, ValueError) and str(exc) in (
+            'hash mismatch', 'invalid build', 'schema', 'stale revision', 'oversize'
+        ) else type(exc).__name__
+        result = dict(state='held', build=build, reason=reason)
+    # Recovery may have switched builds before a manifest check failed.
+    if refresh:
+        try:
+            refresh_units()
+        except (OSError, subprocess.SubprocessError):
+            result = dict(result, state='held', reason='timer.sh failed')
+    health['release'] = dict(result, attempt=now)
+    save('health', health)
+
+
+def deferred_updates(host, health, now):
+    if read('pause'):
+        sync_updates(host, health, now, None, True)
+        return
+    last = max(health.get('attempt', 0), health.get('docs', {}).get('attempt', 0))
+    if last <= now < last + 3600 and not (STATE/'docs-pending.json').exists():
+        try:
+            builds = read('builds.json')
+        except (OSError, ValueError):
+            builds = {}
+        if 'pending' not in builds and not builds.get('restoring'):
+            return
+    try:
+        repo = fetch()
+    except Exception as exc:
+        sync_updates(host, health, now, None, False, type(exc).__name__)
+    else:
+        sync_updates(host, health, now, repo, False)
 
 
 def local(host, args):
@@ -252,6 +301,16 @@ def local(host, args):
             return dict(state='skipped', note=str(error) or 'unsupported local configuration')
         if result.get('warnings'):
             result['note'] = ', '.join(result['warnings'])
+        return result
+    if args.command == 'release':
+        import release_publish
+        if args.action in (None, 'status'):
+            candidate = release_publish.status(STATE)
+            return dict(candidate, state=candidate.get('status', 'current'))
+        run = release_publish.revert if args.action == 'revert' else release_publish.accept_main
+        result = run(HOME, CFG, STATE, int(time.time()))
+        if args.action == 'revert':
+            refresh_units()
         return result
     if args.command == 'review':
         return read('inventory').get('updates', {})
@@ -296,17 +355,17 @@ def local(host, args):
             return install(*fetch(host), host, True)
         try:
             recover()
-        except (ValueError, KeyError, OSError):
+        except Exception:
             health = read('health')
             health.update(state='held', error='recovery conflict', recovery=True)
             save('health', health)
             if args.command in ('sync', 'upkeep'):
-                docs_only(health, int(time.time()))
+                deferred_updates(host, health, int(time.time()))
             return health
         if args.command == 'rollback':
             result = rollback()
-            docs = read('health').get('docs')
-            save('health', dict(result, docs=docs) if docs else result)
+            health = read('health')
+            save('health', dict(result, **{k:health[k] for k in ('docs', 'release') if k in health}))
             return result
         now = int(time.time())
         health = read('health')
@@ -319,7 +378,7 @@ def local(host, args):
             save('alerts', (read('alerts') or [])[-90:] + alerts)
         if args.due and health.get('attempt', 0) <= now < health.get('next', 0) and now < health.get('scan', 0)+86400:
             if host != 'wsl2':
-                docs_only(health, now)
+                deferred_updates(host, health, now)
             return dict(state='deferred', next=health['next'])
         repo = None
         paused = bool(read('pause'))
@@ -345,11 +404,7 @@ def local(host, args):
             print('Maintenance event', *event, file=sys.stderr)
         health['attempt'] = now
         save('health', health)
-        if paused:
-            pause_docs(health, now)
-        elif repo is not None:
-            sync_docs(repo, health, now)
-            save('health', health)
+        sync_updates(host, health, now, repo, paused, health.get('error'))
         if args.deep or now >= health.get('scan', 0)+86400:
             inventory = collect(HOME, True)
             save('inventory', inventory)
@@ -368,19 +423,26 @@ def main():
     paths = [str(HOME / root / 'bin') for root in ('.local','.agents','.bun')]
     os.environ['PATH'] = os.pathsep.join(paths+['/usr/local/bin','/usr/bin','/bin'])
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=['adopt-docs','selftest','pause','resume','skills','optimize','review','devices','doctor','sync','upkeep','rollback'])
+    parser.add_argument('command', choices=['release','adopt-docs','selftest','pause','resume','skills','optimize','review','devices','doctor','sync','upkeep','rollback'])
+    parser.add_argument('action', nargs='?', choices=['status', 'revert', 'accept-main'])
     hosts = HOSTS + workstations()
     parser.add_argument('--device', choices=hosts)
     for option in ('all','due','dry-run','deep','local','offline','json','check','report'):
         parser.add_argument('--'+option, action='store_true')
     args = parser.parse_args()
+    if args.action and args.command != 'release':
+        parser.error('only release takes an action')
+    device = CFG/'device'
+    host = device.read_text().strip() if device.is_file() else None
+    if args.command == 'release' and (args.all or args.device or host != 'wsl2'
+                                      or not (CFG/'publisher').is_file()):
+        parser.error('release requires the local wsl2 publisher with its publisher key')
     if args.command == 'adopt-docs' and (args.device or args.all):
         parser.error('adopt-docs runs locally only')
     if args.offline and (args.command!='doctor' or args.deep or args.device or args.all):
         parser.error('offline requires local doctor')
     if args.dry_run and args.command not in ('sync','rollback','adopt-docs'):
         parser.error('preview supports sync, rollback or adopt-docs')
-    host = (CFG/'device').read_text().strip()
     require(host in hosts and socket.gethostname() == (CFG/'machine').read_text().strip(), 'host')
     if args.command == 'selftest':
         if not args.local or args.all or args.device:
@@ -417,6 +479,11 @@ def main():
             flags = [name for name in ('paused','stale','recovery') if result.get(name)]
             if result.get('error'):
                 flags.append(result['error'])
+            release = result.get('release')
+            if release:
+                flags.extend(['build', release.get('build') or '?', release.get('state', '?')])
+                if release.get('state') in ('held', 'rolled back') and release.get('reason'):
+                    flags.append(release['reason'])
             docs = result.get('docs')
             if docs:
                 flags.extend(['docs', docs.get('revision', '?'), docs['state']])

@@ -28,3 +28,4 @@ fi
 ln -s "$dest/maintain.py" "$bin/.agent-ops-$$"
 mv -Tf "$bin/.agent-ops-$$" "$bin/agent-ops"
 echo "Installed $id"
+echo "Install the timer once with bash install/timer.sh. Later versions arrive automatically."

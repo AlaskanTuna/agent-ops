@@ -74,6 +74,6 @@ Add `fanout/src/adapters/<name>.ts` implementing the adapter contract (`fanout/s
 
 `fanout upkeep` runs daily from a systemd timer. It uses only free or subscription models, never spends paid USD, and refreshes benchmarks, learned patterns, and the auto catalog.
 
-[Harness maintenance](/maintenance/README.md) has a separate installer and timer. It checks signed preferences and local skill inventories. It leaves fanout dispatch, quota accounting and API credentials under their existing owners.
+[Harness maintenance](/maintenance/README.md) has a separate installer and timer. It checks signed preferences and local skill inventories. It leaves fanout dispatch, quota accounting and API credentials under their existing owners. See [automatic releases](/maintenance/README.md#automatic-releases) for the soak and rollback procedure.
 
 Benchmark data: [Artificial Analysis](https://artificialanalysis.ai/).

@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -271,6 +272,122 @@ class Docs(unittest.TestCase):
         self.repo.verified.return_value = (dict(schema=1, devices=['dev1'], revision=1), 'one')
         self.args = Namespace(command='upkeep', dry_run=False, due=True, deep=False)
 
+    def test_release_after_failures_under_lock(self):
+        def interrupted(repo, home, state):
+            with (state/'lock').open('a') as other, self.assertRaises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            raise SystemExit
+
+        self.args.command = 'sync'
+        self.repo.verified.side_effect = ValueError('schema')
+        with patch('docs_sync.sync', side_effect=OSError), patch('release_install.sync', interrupted):
+            with self.assertRaises(SystemExit):
+                m.local('dev1', self.args)
+        health = m.read('health')
+        self.assertEqual(health['state'], 'held')
+        self.assertEqual(health['docs']['error'], 'OSError')
+
+    def test_release_during_policy_backoff_and_pending(self):
+        m.save('health', dict(attempt=self.now, next=self.now+86400, scan=self.now))
+        with patch('release_install.sync', return_value=dict(state='installed', build='one')) as sync:
+            self.now += 1800
+            m.local('dev1', self.args)
+            sync.assert_not_called()
+            self.now += 1800
+            m.local('dev1', self.args)
+            sync.assert_called_once_with(self.repo, m.HOME, m.STATE)
+            self.assertEqual(m.read('health')['release']['build'], 'one')
+            m.save('builds.json', dict(pending=dict(build='two')))
+            self.now += 1
+            sync.side_effect = ValueError('hash mismatch')
+            m.local('dev1', self.args)
+            result = m.read('health')['release']
+            self.assertEqual((result['state'], result['reason']), ('held', 'hash mismatch'))
+            self.repo.verified.assert_not_called()
+
+    def pending_activation(self):
+        self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=str(m.HOME/'.config')))
+        lib = m.HOME/'.local/lib/agent-ops/maintenance'
+        agent = m.HOME/'.local/bin/agent-ops'
+        agent.parent.mkdir(parents=True)
+        (lib/'new').mkdir(parents=True)
+        (lib/'new/maintain.py').touch(mode=0o700)
+        agent.symlink_to(lib/'new/maintain.py')
+        (lib/'new/install').mkdir()
+        (lib/'new/install/timer.sh').write_text('echo "$1" > "$HOME/refreshed"')
+        with tarfile.open(m.STATE/'old.tar.gz', 'w:gz') as archive:
+            archive.add(lib/'new', 'maintenance')
+        m.save('builds.json', dict(live=dict(build='old', maintenance='old', fanout=None,
+                                             archive='old.tar.gz'),
+                                   pending=dict(build='new', maintenance='new', fanout=None, archive='new.tar.gz')))
+        m.save('health', dict(scan=self.now, attempt=self.now, next=self.now+3600))
+        return agent, lib/'old/maintain.py'
+
+    def test_recovery_refreshes_units_even_when_manifest_is_rejected(self):
+        agent, old = self.pending_activation()
+        units = m.HOME/'.config/systemd/user'
+        units.mkdir(parents=True)
+        (units/'agent-ops-maintain.timer').touch()
+        self.repo.verified.side_effect = ValueError('schema')
+        m.local('dev1', self.args)
+        self.assertTrue(agent.samefile(old))
+        self.assertEqual(m.read('health')['release']['reason'], 'schema')
+        self.assertEqual((m.HOME/'refreshed').read_text().strip(), '--refresh')
+
+    def test_paused_recovery_restores_old_launcher_without_fetch(self):
+        agent, old = self.pending_activation()
+        m.save('pause', True)
+        m.local('dev1', self.args)
+        self.assertTrue(agent.samefile(old))
+        self.assertNotIn('pending', m.read('builds.json'))
+        self.assertEqual(m.read('health')['release']['state'], 'paused')
+        self.repo.fetch.assert_not_called()
+
+    def test_release_commands_require_local_publisher_even_while_paused(self):
+        import io
+        import sys
+
+        def command(*args):
+            output = io.StringIO()
+            with patch.object(sys, 'argv', ['agent-ops', 'release', *args]), patch.object(
+                    sys, 'stdout', output), patch.object(sys, 'stderr', output):
+                try:
+                    code = m.main()
+                except SystemExit as exc:
+                    code = exc.code
+            return code, output.getvalue()
+
+        self.enterContext(patch.dict(os.environ))
+        self.enterContext(patch('signal.signal'))
+        self.enterContext(patch('os.umask'))
+        (m.CFG/'machine').write_text(socket.gethostname())
+        (m.CFG/'publisher').touch()
+        m.save('pause', True)
+        self.assertIn('publisher', command()[1])
+        (m.CFG/'device').write_text('wsl2')
+        (m.CFG/'publisher').unlink()
+        self.assertIn('publisher', command('revert')[1])
+        (m.CFG/'publisher').touch()
+        candidate = m.STATE.parent/'release/candidate.json'
+        candidate.parent.mkdir()
+        candidate.write_text(json.dumps(dict(status='held', reason='main was rewritten')))
+        for args in ([], ['status']):
+            self.assertIn('main was rewritten', command(*args)[1])
+        for action in ('revert', 'accept-main'):
+            with patch('release_publish.' + action.replace('-', '_'),
+                       return_value=dict(state='waiting', reason='release busy')) as run:
+                code, text = command(action)
+                self.assertEqual(code, 0)
+                self.assertIn('waiting', text)
+                self.assertIn('release busy', text)
+                run.assert_called_once_with(m.HOME, m.CFG, m.STATE, self.now)
+
+    def test_publisher_never_receives(self):
+        (m.CFG/'device').write_text('wsl2')
+        with patch('release_install.sync') as sync:
+            m.local('wsl2', self.args)
+            sync.assert_not_called()
+
     def test_pause_and_resume_before_failed_recovery(self):
         with patch.object(m, 'recover', side_effect=ValueError), patch.object(docs_sync, 'sync') as sync:
             self.args.command = 'pause'
@@ -331,7 +448,8 @@ class Docs(unittest.TestCase):
             m.local('dev1', self.args)
             self.assertEqual(sync.call_count, 2)
             self.assertEqual(self.repo.fetch.call_count, 2)
-            self.repo.verified.assert_called_once()
+            self.assertEqual([call.args[0] for call in self.repo.verified.call_args_list],
+                             ['policy.json', 'release.json', 'release.json'])
             self.assertEqual(m.read('health')['next'], health['next'])
 
     def test_docs_details(self):
@@ -381,7 +499,10 @@ class Docs(unittest.TestCase):
             (m.CFG/'machine').write_text(socket.gethostname())
             self.assertNotIn(b'docs', devices().stdout)
             docs = dict(revision=2, state='held', conflicts=['agents/docs/a.md'])
-            m.save('health', dict(state='applied', docs=docs))
+            release = dict(build='one', state='rolled back', reason='doctor failed')
+            m.save('health', dict(state='applied', docs=docs, release=release))
+            self.assertIn(b'build one rolled back doctor failed', devices().stdout)
+            self.assertEqual(json.loads(devices('--json').stdout)['dev1']['release'], release)
             self.assertIn(b'docs 2 held agents/docs/a.md', devices().stdout)
             self.assertEqual(json.loads(devices('--json').stdout)['dev1']['docs'], docs)
 

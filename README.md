@@ -206,7 +206,7 @@ Tier 1 covers `transcribe`, `reformat`, `rename`, `summarize`, `extract` and `in
 
 ## Signed Harness Maintenance
 
-The [maintenance guide](/maintenance/README.md) covers the publisher, a Linux peer and additional workstations. Set up the signing key, read-only access for each host and the local launcher before using these commands.
+The [maintenance guide](/maintenance/README.md) covers the publisher, a Linux peer and additional workstations. Set up the signing key, read-only access for each host and the local launcher before using these commands. See [automatic releases](/maintenance/README.md#automatic-releases) for the soak and rollback procedure.
 
 ```sh
 agent-ops doctor --offline --json  # inspect the local inventory without a network call
