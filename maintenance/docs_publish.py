@@ -87,12 +87,12 @@ def _links(data):
     fence = None
     for line in os.fsdecode(data).splitlines():
         if fence:
-            if re.fullmatch(r'\s*' + fence[0] + '{%d,}' % len(fence) + r'\s*', line):
+            if fence.fullmatch(line):
                 fence = None
             continue
         start = re.match(r'\s*(`{3,}|~{3,})', line)
         if start and (start[1][0] == '~' or '`' not in line[start.end():]):
-            fence = start[1]
+            fence = re.compile(r' {0,%d}%s{%d,}\s*' % (start.start(1) + 3, start[1][0], len(start[1])))
         else:
             lines.append(line)
     code = re.compile(r'(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)', re.S)
@@ -180,8 +180,12 @@ def _git(cwd, *args):
 
 def push(clone: Path, files: dict[str, bytes | None], message: str,
          verify: Callable[[], None] | None = None) -> None:
-    _git(clone, 'add', '-f', '--', *files)
-    if _git(clone, 'diff', '--cached', '--name-only', '--', *files):
+    files = {name: data for name, data in files.items()
+             if data is not None or _git(clone, 'ls-files', '--', name)
+             or _git(clone, 'ls-tree', 'HEAD', '--', name)}
+    if files:
+        _git(clone, 'add', '-f', '--', *files)
+    if files and _git(clone, 'diff', '--cached', '--name-only', '--', *files):
         _git(clone, '-c', 'user.name=Maintenance', '-c', 'user.email=maintenance',
              'commit', '-m', message, '--', *files)
     for name, intended in files.items():
@@ -224,6 +228,16 @@ def _inputs(home, cfg):
     return collect(home, skills), third_party
 
 
+PUSH_REASON = 'could not push docs revision'
+
+
+def _retry(record, saved, clock, now, reason):
+    if clock not in saved:
+        saved[clock] = now
+        atomic(record, json.dumps(saved).encode())
+    return {'state': 'held' if now - saved[clock] >= 86400 else 'retry', 'reason': reason}
+
+
 def _publish(home, cfg, clone, now, record, saved):
     origin = (cfg/'origin').read_text().strip()
     if origin.startswith('git@') and ':' in origin:
@@ -234,7 +248,9 @@ def _publish(home, cfg, clone, now, record, saved):
         _git(clone, 'clone', '--quiet', '--depth', '1', '--no-single-branch',
              '--no-local', '--', origin, '.')
     except subprocess.SubprocessError:
-        return {'state': 'retry', 'reason': 'could not clone docs remote'}
+        return _retry(record, saved, 'clone_since', now, 'could not clone docs remote')
+    if saved.pop('clone_since', None) is not None:
+        atomic(record, json.dumps(saved).encode())
     if _git(clone, 'branch', '--remotes'):
         _git(clone, 'switch', 'main')
     manifest = _safe(clone, 'docs.json')
@@ -330,7 +346,7 @@ def _publish(home, cfg, clone, now, record, saved):
     except subprocess.SubprocessError as error:
         if 'push' not in error.cmd:
             raise
-        return {'state': 'retry', 'reason': 'could not push docs revision'}
+        return _retry(record, saved, 'push_since', now, PUSH_REASON)
     saved.clear()
     saved['revision'] = revision
     atomic(record, json.dumps(saved).encode())
@@ -346,17 +362,12 @@ def tick(home: Path, cfg: Path, state: Path, now: float) -> dict:
         clone.mkdir(parents=True)
         record = state/'docs-published.json'
         saved = json.loads(record.read_bytes()) if record.exists() else {}
+        saved.pop('retry_since', None)  # The old clock did not identify the failed operation.
         result = _publish(home, cfg, clone, now, record, saved)
-        if result['state'] == 'retry':
-            if 'retry_since' not in saved:
-                saved['retry_since'] = now
-                atomic(record, json.dumps(saved).encode())
-            if now - saved['retry_since'] >= 86400:
-                result['state'] = 'held'
-        # Waiting proves the clone works, not the push.
-        elif result['state'] == 'current' and 'retry_since' in saved:
-            del saved['retry_since']
+        if result['state'] == 'current' and saved.pop('push_since', None) is not None:
             atomic(record, json.dumps(saved).encode())
+        if result['state'] == 'waiting' and now - saved.get('push_since', now) >= 86400:
+            return {'state': 'held', 'reason': PUSH_REASON}
         return result
     except InvalidDoc as error:
         return {'state': 'held', 'reason': str(error)}

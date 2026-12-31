@@ -277,6 +277,10 @@ def local(host, args):
         return dict(state='preview', revision=active.get('revision'), changes=list(active.get('files',{})))
     with (STATE/'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.command in ('pause','resume'):
+            paused = args.command == 'pause'
+            save('pause', paused)
+            return dict(paused=paused)
         if args.command == 'adopt-docs':
             if read('pause'):
                 return dict(state='paused')
@@ -299,10 +303,6 @@ def local(host, args):
             if args.command in ('sync', 'upkeep'):
                 docs_only(health, int(time.time()))
             return health
-        if args.command in ('pause','resume'):
-            paused = args.command == 'pause'
-            save('pause', paused)
-            return dict(paused=paused)
         if args.command == 'rollback':
             result = rollback()
             docs = read('health').get('docs')

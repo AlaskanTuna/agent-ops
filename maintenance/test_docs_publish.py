@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import docs_sync
 from signed import Repo
-from docs_publish import InvalidDoc, collect, push, tick
+from docs_publish import InvalidDoc, check, collect, push, tick
 
 
 CASES = [
@@ -444,3 +444,63 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.publish(90000)['state'], 'current')
         self.remote.rename(offline)
         self.assertEqual(self.publish(90001), first)
+
+
+class PublishEdgeTests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.home/'origin').write_text('remote')
+        self.state = self.home/'state'
+        self.git = self.enterContext(patch('docs_publish._git', return_value=b''))
+
+    def test_sample_fence_inside_markdown(self):
+        sample = b'```md\n    ```\n    [sample](missing.md)\n    ```\n```\n'
+        files = {'agents/docs/a.md': sample}
+        with patch('docs_publish.subprocess.run', return_value=subprocess.CompletedProcess([], 0)):
+            self.assertIsNone(check(files, {}, self.home))
+            files['agents/docs/a.md'] += b'[real](gone.md)'
+            self.assertIn('gone.md', check(files, {}, self.home))
+
+    def test_skip_absent_deletion(self):
+        push(self.home, {'gone.md': None}, 'Remove')
+        for call in self.git.call_args_list:
+            self.assertNotIn(call.args[1], ('add', 'diff', 'commit'))
+
+    def publish(self, now):
+        return tick(self.home, self.home, self.state, now)
+
+    def test_short_clone_outages_on_different_days(self):
+        error = subprocess.CalledProcessError(1, ['git', 'clone'])
+        self.git.side_effect = error
+        self.assertEqual(self.publish(0)['state'], 'retry')
+        self.git.side_effect = None
+        (self.home/'.agents').mkdir()
+        (self.home/'.agents/AGENTS.md').write_text('edit')
+        self.assertEqual(self.publish(60)['state'], 'waiting')
+        self.git.side_effect = error
+        self.assertEqual(self.publish(86401)['state'], 'retry')
+
+    def test_waiting_keeps_expired_push_notice(self):
+        (self.home/'.agents').mkdir()
+        doc = self.home/'.agents/AGENTS.md'
+        doc.write_text('edit')
+        now = time.time() + 2000
+        error = subprocess.CalledProcessError(1, ['git', 'push'])
+        with patch('docs_publish.check', return_value=None), patch('docs_publish._verify'), \
+                patch('docs_publish.sign', side_effect=lambda path, *_: path.with_suffix('.json.sig').touch()), \
+                patch('docs_publish.push', side_effect=error):
+            first = self.publish(now)
+        self.assertEqual(first['state'], 'retry')
+        os.utime(doc, (now + 86400, now + 86400))
+        self.assertEqual(self.publish(now + 86400), dict(first, state='held'))
+        doc.unlink()
+        self.assertEqual(self.publish(now + 86401)['state'], 'current')
+        doc.write_text('new')
+        os.utime(doc, (now + 86402, now + 86402))
+        self.assertEqual(self.publish(now + 86402)['state'], 'waiting')
+
+    def test_legacy_retry_since(self):
+        self.state.mkdir()
+        (self.state/'docs-published.json').write_text('{"retry_since": 1}')
+        self.git.side_effect = subprocess.CalledProcessError(1, ['git', 'clone'])
+        self.assertEqual(self.publish(90000)['state'], 'retry')

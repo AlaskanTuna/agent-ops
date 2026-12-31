@@ -3,7 +3,6 @@ import fcntl
 import json
 import os
 from pathlib import Path
-import re
 import signal
 import subprocess
 import sys
@@ -11,7 +10,6 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docs_publish
-import docs_sync
 import maintain as m
 from files import atomic
 
@@ -23,6 +21,23 @@ ERRORS = (
     'TimeoutExpired', 'ValueError', 'KeyError', 'TypeError', 'JSONDecodeError', 'SSH',
 )
 UNKNOWN = 'unknown problem'
+KEEP_NOTICE = object()
+INVALID_WORKSTATIONS = 'workstations file is invalid'
+
+
+def conflict_names():
+    try:
+        manifest = json.loads((m.STATE/'docs-clone/docs.json').read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return set()
+    if not isinstance(manifest, dict) or not isinstance(manifest.get('files'), dict):
+        return set()
+    names = set(manifest['files'])
+    for key in manifest['files']:
+        while '/' in key:
+            key = key.rpartition('/')[0]
+            names.add(key)
+    return names
 
 
 def clean(value):
@@ -50,33 +65,38 @@ def problem(device, health):
         problems.append(health.get('error', state))
     if health.get('stale'):
         problems.append('no successful sync for 48 hours')
+    harness = ''
+    if docs.get('harness_error'):
+        harness = 'harness error'
+        if 'harness_detail' in docs:
+            detail = docs['harness_detail']
+            if type(detail) is not int and detail != 'timeout':
+                return UNKNOWN
+            harness += f' {detail}'
+    if status == 'retry':
+        return KEEP_NOTICE
     if status in ('held', 'failed'):
         names = docs.get('conflicts', [])
         if not isinstance(names, list):
             return UNKNOWN
-        for name in names[:5]:
-            if not isinstance(name, str) or not re.fullmatch(r'[\w./-]+', name):
-                return UNKNOWN
-            try:
-                docs_sync.target(name, m.HOME, allow_directory=True)
-            except (ValueError, OSError):
-                return UNKNOWN
         reason = docs.get('error', status)
         if names:
+            allowed = conflict_names()
+            shown = [name for name in names if isinstance(name, str) and name in allowed][:5]
             prefix = device + ': ' + ''.join(item + ', ' for item in problems) + 'docs '
-            for count in range(min(5, len(names)), -1, -1):
-                remaining = len(names) - count
-                reason = ', '.join(names[:count])
+            suffix = ', ' + harness if harness else ''
+            while True:
+                remaining = len(names) - len(shown)
+                parts = shown.copy()
                 if remaining:
-                    reason = f'{reason} +{remaining} more'.strip()
-                if len(prefix) + len(reason) <= 200:
+                    parts.append('1 other file' if remaining == 1 else f'{remaining} other files')
+                reason = ', '.join(parts)
+                if not shown or len(prefix + reason + suffix) <= 200:
                     break
+                shown.pop()
         problems.append('docs ' + reason)
-    if docs.get('harness_error'):
-        detail = docs.get('harness_detail')
-        if type(detail) is not int and detail != 'timeout':
-            return UNKNOWN
-        problems.append(f'harness error {detail}')
+    if harness:
+        problems.append(harness)
     return ', '.join(problems)
 
 
@@ -124,23 +144,27 @@ def publish(now):
             if isinstance(line, str) and ': ' in line:
                 devices[line.partition(': ')[0]] = clean(line)
 
+    try:
+        targets = m.HOSTS + m.workstations()
+    except (OSError, ValueError):
+        # The devices command reads the list before it parses --device.
+        targets = ()
+        devices[None] = INVALID_WORKSTATIONS
+
     def write():
         data = dict(release=clean(notice.get('release', '')), docs=clean(docs), devices=list(devices.values()))
         atomic(path, json.dumps(data).encode())
 
     write()
+    if not targets:
+        return
     last = m.read('devices-checked')
     if type(last) is int and last <= now < last + 3600:
         return
     seen = m.read('devices-last-seen')
     if not isinstance(seen, dict):
         seen = {}
-    try:
-        targets = m.HOSTS + m.workstations()
-    except (OSError, ValueError):
-        targets = m.HOSTS
-    else:
-        devices = {name: devices[name] for name in targets if name in devices}
+    devices = {name: devices[name] for name in targets if name in devices}
     for name in targets:
         message = check_device(name)
         if message is None:
@@ -151,6 +175,8 @@ def publish(now):
             message = 'not reached for 7 days'
         else:
             seen[name] = now
+            if message is KEEP_NOTICE:
+                continue
         if message:
             devices[name] = clean(f'{name}: {message}')
         else:

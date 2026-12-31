@@ -271,6 +271,18 @@ class Docs(unittest.TestCase):
         self.repo.verified.return_value = (dict(schema=1, devices=['dev1'], revision=1), 'one')
         self.args = Namespace(command='upkeep', dry_run=False, due=True, deep=False)
 
+    def test_pause_and_resume_before_failed_recovery(self):
+        with patch.object(m, 'recover', side_effect=ValueError), patch.object(docs_sync, 'sync') as sync:
+            self.args.command = 'pause'
+            self.assertEqual(m.local('dev1', self.args), dict(paused=True))
+            self.assertTrue(m.read('pause'))
+            self.args.command = 'upkeep'
+            self.assertEqual(m.local('dev1', self.args)['docs']['state'], 'paused')
+            sync.assert_not_called()
+            self.args.command = 'resume'
+            self.assertEqual(m.local('dev1', self.args), dict(paused=False))
+            self.assertFalse(m.read('pause'))
+
     def test_pause_holds_docs_even_during_recovery(self):
         m.save('pause', True)
         with patch.object(docs_sync, 'sync', return_value=dict(state='applied')) as sync:

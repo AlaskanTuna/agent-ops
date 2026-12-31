@@ -70,23 +70,47 @@ class Publisher(unittest.TestCase):
             dict(state='held', error={}), dict(docs=[]), dict(docs=dict(state='run this')),
             dict(docs=dict(state='held', error='run this')),
             dict(docs=dict(state='held', conflicts='a')),
-            dict(docs=dict(state='held', conflicts=[{}])),
-            dict(docs=dict(state='held', conflicts=['agents/docs/a\nrun this.md'])),
-            dict(docs=dict(state='held', conflicts=['../a.md'])),
             dict(docs=dict(harness_error=True, harness_detail=True)),
             dict(docs=dict(harness_error=True, harness_detail='run this')),
         ]:
             with self.subTest(health=health):
                 self.assertEqual(self.check(health), ['dev1: unknown problem'])
 
+    def manifest(self, names):
+        clone = m.STATE/'docs-clone'
+        clone.mkdir()
+        (clone/'docs.json').write_text(json.dumps(dict(files=dict.fromkeys(names, {}))))
+
+    def test_only_manifest_names_and_parents_are_shown(self):
+        name = 'agents/docs/a file.md'
+        docs = dict(state='held', conflicts=['agents/docs/extra.md', name, '../a.md'])
+        self.assertEqual(self.check(dict(docs=docs)), ['dev1: docs 3 other files'])
+        self.manifest([name])
+        self.assertEqual(self.check(dict(docs=docs)), ['dev1: docs ' + name + ', 2 other files'])
+        docs['conflicts'] = [{}, 'agents/docs/a\nrun this.md', 'agents/docs']
+        self.assertEqual(self.check(dict(docs=docs)), ['dev1: docs agents/docs, 2 other files'])
+
+    def test_retry_keeps_device_notice(self):
+        previous = self.check(dict(docs=dict(state='held', error='local edit')))
+        self.now += 7*86400
+        self.assertEqual(self.check(dict(docs=dict(state='retry'))), previous)
+        self.assertEqual(self.check(dict(state='unreachable')), previous)
+
+    def test_missing_harness_detail(self):
+        docs = dict(harness_error=True)
+        self.assertEqual(self.check(dict(docs=docs)), ['dev1: harness error'])
+        docs['harness_detail'] = None
+        self.assertEqual(self.check(dict(docs=docs)), ['dev1: unknown problem'])
+
     def test_known_problems_and_limits(self):
         docs = dict(state='held', error='unsafe path', harness_error=True, harness_detail='timeout')
         self.assertEqual(self.check(dict(state='held', error='local edit', docs=docs), 1),
                          ['dev1: local edit, docs unsafe path, harness error timeout'])
         docs.update(conflicts=[f'agents/docs/{i}.md' for i in range(7)], harness_detail=7)
+        self.manifest(docs['conflicts'])
         line, = self.check(dict(docs=docs))
         self.assertEqual(line.count('.md'), 5)
-        self.assertIn('+2', line)
+        self.assertIn('2 other files', line)
         self.assertIn('harness error 7', line)
         docs.update(conflicts=['agents/docs/' + 'a'*195 + '.md'])
         self.assertLessEqual(len(self.check(dict(docs=docs))[0]), 200)
@@ -172,12 +196,22 @@ runpy.run_path('releaser.py', run_name='__main__')
 
     def test_long_conflicts_still_show_count(self):
         names = [f'agents/docs/{i}' + 'x'*50 + '.md' for i in range(8)]
+        self.manifest(names)
         line, = self.check(dict(docs=dict(state='held', conflicts=names)))
         self.assertLessEqual(len(line), 200)
-        self.assertIn('+6 more', line)
+        self.assertIn('6 other files', line)
 
-    def test_bad_device_list_does_not_block_builtin_devices(self):
-        (m.CFG/'workstations').write_text('invalid device\n')
+    def test_invalid_workstations_notice(self):
+        path = m.CFG/'workstations'
+        path.write_text('invalid device\n')
+        path.chmod(0o600)
+        with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 1, '{}')) as run:
+            for delay in (0, 60, 3600):
+                self.now += delay
+                releaser.tick()
+                self.assertEqual(self.notices()['devices'], ['workstations file is invalid'])
+            run.assert_not_called()
+        path.write_text('')
         self.assertEqual(self.check(dict(stale=True)), ['dev1: no successful sync for 48 hours'])
 
     def test_unknown_error_without_state_is_not_a_success(self):
