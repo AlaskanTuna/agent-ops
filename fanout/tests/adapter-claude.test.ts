@@ -75,8 +75,10 @@ test('a usage limit on claude cools only claude', async () => {
   stubbed(sb, a.main)
   sb.catalog(HEADER + MAIN + SECOND)
   const r = await sb.fanout(['run', ...JOB(sb), '--model', 'cc/claude-opus-5-6'], { env: a.env })
-  expect(r.stdout).toContain('harness=claude2 model=claude-opus-5-6 outcome=ok')
-  expect(r.stdout).toContain('FALLBACK claude/claude-opus-5-6 quota_exhausted')
+  // claude2 ranks before claude for every model, so nothing falls back from claude to it.
+  expect(r.stdout).toContain('Tried: claude/claude-opus-5-6 (quota_exhausted)')
+  const second = await sb.fanout(['run', ...JOB(sb), '--model', 'cc2/claude-opus-5-6'], { env: a.env })
+  expect(second.stdout).toContain('harness=claude2 model=claude-opus-5-6 outcome=ok')
   const hits = sb.ledger().filter((e) => e.event === 'limit_hit')
   expect(hits).toHaveLength(1)
   expect(hits[0]).toMatchObject({ harness: 'claude', scope: 'account', outcome: 'quota_exhausted' })
