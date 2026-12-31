@@ -11,6 +11,7 @@ concurrency:
 defaults:
   run:
     shell: bash
+# The test jobs use the same bare environment as the release gate in release_publish.py.
 jobs:
   static:
     runs-on: ubuntu-24.04
@@ -39,7 +40,8 @@ jobs:
       - run: |
           mapfile -t files < <(find fanout/tests -type f -name '*.test.ts' | LC_ALL=C sort | awk "(NR - 1) % 4 == ${{ matrix.part }}")
           (( ${#files[@]} > 0 )) || exit 1
-          bun test "${files[@]}"
+          home=$(mktemp -d)
+          env -i HOME="$home" XDG_RUNTIME_DIR="$home" PATH="$PATH" bun test "${files[@]}"
   maintenance:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -48,7 +50,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/tools
-      - run: /usr/bin/python3 -B -m unittest discover
+      - run: |
+          home=$(mktemp -d)
+          env -i HOME="$home" XDG_RUNTIME_DIR="$home" PATH="$PATH" /usr/bin/python3 -B -m unittest discover
         working-directory: maintenance
   install:
     runs-on: ubuntu-24.04
@@ -58,7 +62,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/tools
-      - run: bash fanout/install/verify.sh
+      - run: |
+          home=$(mktemp -d)
+          env -i HOME="$home" XDG_RUNTIME_DIR="$home" PATH="$PATH" bash fanout/install/verify.sh
   # One name for the branch rule, whatever jobs are added above.
   ci:
     if: always()
