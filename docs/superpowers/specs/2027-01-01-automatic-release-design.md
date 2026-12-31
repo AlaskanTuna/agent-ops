@@ -56,7 +56,7 @@ Merges during a soak wait. A commit newer than a held release replaces it at onc
 
 At the end of an upkeep that completed every step without an exception, maintenance writes the completion time and its own directory name to `upkeep.json` as `time` and `build`. A timer run with nothing due proves nothing and does not count. An outage does not count either way. An expected hold, such as a local edit, still proves the build. A run that switches the launcher still credits the build that ran it.
 
-Both promotion rules below require the candidate's own upkeep after `started` and within the last 3 hours. Without it, the soak waits with reason `maintenance has not completed`. After 24 hours of continuous waiting for upkeep, the publisher holds and rolls back with that reason. A doctor timeout delays the decision until the next tick. Two consecutive timeouts count as a new failure named `doctor`.
+Both promotion rules below require the candidate's own upkeep after `started` and within the last 3 hours. Without it, the soak waits with reason `maintenance has not completed`. After 24 hours of continuous waiting for upkeep, the publisher holds and rolls back with that reason. A gap of more than two hours between soak checks, such as a publisher that was off or paused, restarts those 24 hours. A doctor timeout delays the decision until the next tick. Two consecutive timeouts count as a new failure named `doctor`.
 
 The publisher checks both the fanout and maintenance links. It keeps a hand install of either part. After rollback it checks both links again. If a hand install left either candidate part live, the hold and notice say `hand install kept, candidate still live`.
 

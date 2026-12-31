@@ -348,13 +348,21 @@ def recover_build(home, state):
     _save(state/'builds.json', builds)
     if probation['failures'] < 3:
         return dict(state='probation')
+    if builds.get('pending') or builds.get('restoring'):
+        # Undo an unfinished activation first. It hides the build on probation.
+        _rollback(home, state)
     active = _read(state/'release.json')
-    _, kept = _rollback(home, state, probation['build'])
-    if kept and kept['state'] == 'installed':
-        return kept
     result = dict(active, state='rolled back', build=probation['build'], reason='upkeep failed')
     result.pop('retry_since', None)
+    # Written first: a kill during the restore then never leaves the failed build marked as installed.
     _save(state/'release.json', result)
+    _, kept = _rollback(home, state, probation['build'])
+    if kept and kept['state'] == 'installed':
+        _save(state/'release.json', dict(active, **kept))
+        return kept
+    if (home/'.local/bin/agent-ops').resolve().parent.name == probation['build']:
+        result.update(state='held', reason='upkeep failed, build still live')
+        _save(state/'release.json', result)
     return result
 
 

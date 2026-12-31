@@ -92,6 +92,27 @@ mv -Tf "$dir/../.next" "$dir/../current"
         result = release.sync(repo, self.home, self.state)
         self.assertEqual((result['state'], result['reason']), ('rolled back', 'upkeep failed'))
 
+    def test_recovery_with_another_activation_pending(self):
+        repo = self.repo()
+        self.assertEqual(release.sync(repo, self.home, self.state)['state'], 'installed')
+        builds = json.loads((self.state/'builds.json').read_bytes())
+        builds['pending'] = dict(builds['live'], id='other', build='other', maintenance='other', archive='other.tar.gz')
+        (self.state/'builds.json').write_text(json.dumps(builds))
+        for _ in range(3):
+            result = release.recover_build(self.home, self.state)
+        self.assertEqual((result['state'], result['reason']), ('rolled back', 'upkeep failed'))
+        self.assert_old()
+
+    def test_killed_recovery_finishes(self):
+        self.assertEqual(release.sync(self.repo(), self.home, self.state)['state'], 'installed')
+        for _ in range(2):
+            release.recover_build(self.home, self.state)
+        with patch.object(release, '_rollback', side_effect=SystemExit), self.assertRaises(SystemExit):
+            release.recover_build(self.home, self.state)
+        self.assertEqual(json.loads((self.state/'release.json').read_bytes())['state'], 'rolled back')
+        release.recover_build(self.home, self.state)
+        self.assert_old()
+
     def test_damaged_archive_is_rejected(self):
         data = self.archive.read_bytes()
         with tarfile.open(self.archive, 'w:gz') as tar:

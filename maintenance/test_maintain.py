@@ -294,7 +294,8 @@ class Docs(unittest.TestCase):
         for reason, incomplete, proven in (
                 ('KeyError', True, False), ('restore TypeError', True, False),
                 ('URLError', False, False), ('TimeoutExpired', False, False),
-                ('bad signature', False, True), ('install.sh failed', False, True), (None, False, True)):
+                ('bad signature', False, False), ('schema', False, False),
+                ('install.sh failed', False, True), (None, False, True)):
             with self.subTest(reason=reason):
                 m.save('builds.json', dict(probation=dict(build=build, previous='old')))
                 self.now += 5000
@@ -303,6 +304,30 @@ class Docs(unittest.TestCase):
                 self.assertEqual(bool(result.get('incomplete')), incomplete)
                 self.assertEqual('probation' not in m.read('builds.json'), proven)
                 self.assertNotIn('incomplete', m.read('health'))
+
+    def test_unit_edits_do_not_hide_a_broken_build(self):
+        def edited(release):
+            release['reason'] = release.get('reason') or 'unit has local edits'
+        m.save('builds.json', dict(probation=dict(build=Path(m.__file__).parent.name, previous='old')))
+        with patch.object(m, 'refresh_units', side_effect=edited):
+            with patch.object(m.release_install, 'sync', side_effect=KeyError):
+                self.assertTrue(m.local('dev1', self.args)['incomplete'])
+            self.assertIn('probation', m.read('builds.json'))
+            self.assertEqual(m.read('health')['release']['reason'], 'KeyError')
+
+    def test_symlinked_config_does_not_blame_the_build(self):
+        config = m.HOME/'.codex/config.toml'
+        config.parent.mkdir()
+        (m.HOME/'dotfile').write_text('')
+        config.symlink_to(m.HOME/'dotfile')
+        (m.CFG/'device').write_text('wsl2')
+        self.repo.verified.return_value = (dict(schema=1, devices=['wsl2'], revision=1), 'one')
+        with patch.object(m, 'FILES', ['.codex/config.toml']), patch.object(
+                m, 'install', side_effect=lambda *_: m.snapshot()), patch.object(
+                m, 'sync_docs', side_effect=lambda repo, health, now: health.update(docs=dict(state='current'))):
+            result = m.local('wsl2', self.args)
+        self.assertEqual(result.get('error'), 'unsafe path')
+        self.assertTrue(m.read('upkeep.json'))
 
     def test_policy_hold_still_proves_the_build(self):
         with patch.object(m, 'install', side_effect=ValueError('local edit')):
@@ -350,6 +375,9 @@ class Docs(unittest.TestCase):
         with patch.dict(os.environ, XDG_CONFIG_HOME=str(m.HOME/'.config')):
             m.refresh_units()
         self.assertEqual(m.read('health')['release'], dict(state='installed', reason='unit has local edits'))
+        release = dict(state='held', reason='KeyError')
+        m.refresh_units(release)
+        self.assertEqual(release['reason'], 'KeyError')
 
     def test_unit_edits_keep_release_state(self):
         self.pending_activation()

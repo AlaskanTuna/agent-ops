@@ -420,7 +420,8 @@ class Publisher:
         self.now = self.clock()
         stamp = datetime.fromtimestamp(self.now, timezone.utc).isoformat()
         self.save('revision' if 'source' in self.c else 'soak', status='soaking',
-                  started=stamp, clock=stamp, reason='', tries=0, missing_since=None, doctor_timeout=False)
+                  started=stamp, clock=stamp, reason='', tries=0, missing_since=None, checked=self.now,
+                  doctor_timeout=False)
 
     def live_links(self):
         lib = self.home/'.local/lib/agent-ops'
@@ -454,7 +455,7 @@ class Publisher:
                 decision = soak.decide(self.c, events, now, sorted(new))
         if decision.kind != 'hold':
             missing = soak.maintenance(self.c, _read(self.state/'upkeep.json'), self.now)
-            self.c['missing_since'] = missing
+            self.c.update(missing_since=missing, checked=self.now)
             if missing is not None:
                 kind = 'hold' if self.now - missing >= 86400 else 'wait'
                 decision = soak.Decision(kind, 'maintenance has not completed', decision.clock, [])
@@ -629,6 +630,8 @@ class Publisher:
         if self.c['status'] == 'soaking' or self.c['phase'] == 'install':
             self.save('rollback', reason='commit is no longer on main', incidents=[])
             self.rollback()
+            if self.c['reason'].endswith('still live'):
+                return
         self.path.unlink()
         self.c = {}
 
@@ -644,7 +647,7 @@ class Publisher:
         try:
             if accept:
                 self.drop_discarded(self.fetch(accept=True))
-                return self.result('accepted', '')
+                return self.result() if self.c.get('status') == 'held' else self.result('accepted', '')
             result = self.advance(reverting)
             if time.monotonic() < self.deadline:
                 self.prune()

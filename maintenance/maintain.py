@@ -216,12 +216,12 @@ def refresh_units(release=None):
         result = subprocess.run(['bash', script, '--refresh'], env=dict(os.environ, HOME=str(HOME)),
                                 stdout=subprocess.DEVNULL, timeout=30)
         if result.returncode == 3:
+            health = read('health')
+            target = health.setdefault('release', dict(state='none')) if release is None else release
+            # Never hide the reason of a real problem.
+            target['reason'] = target.get('reason') or 'unit has local edits'
             if release is None:
-                health = read('health')
-                health.setdefault('release', dict(state='none'))['reason'] = 'unit has local edits'
                 save('health', health)
-            else:
-                release['reason'] = 'unit has local edits'
         else:
             result.check_returncode()
 
@@ -285,7 +285,10 @@ def sync_updates(host, health, now, repo, paused, fetch_error=None):
     save('health', health)
     if broken:
         return False
-    return None if paused else outcome(health['docs'].get('error'), result.get('reason'))
+    # Nothing could be read from an unverified manifest, so the release step is unproven.
+    if paused or result.get('reason') in ('bad signature', 'schema'):
+        return None
+    return outcome(health['docs'].get('error'), result.get('reason'))
 
 
 def deferred_updates(host, health, now):
@@ -467,7 +470,8 @@ def local(host, args):
             failures = health.get('failures', 0)+1
             delay = (1800,7200,28800,86400)[min(3,failures-1)]
             reason = str(exc) if type(exc) == ValueError and str(exc) in (
-                'stale revision','local edit','concurrent edit','unsupported config','disk pressure'
+                'stale revision','local edit','concurrent edit','unsupported config','disk pressure',
+                'unsafe path','schema','oversize','verification','backup mismatch','recovery required','host'
             ) else type(exc).__name__
             health.update(state='held', error=reason, failures=failures, next=now+delay)
         incident = health.get('error')
@@ -560,7 +564,8 @@ def main():
             release = result.get('release')
             if release:
                 flags.extend(['build', release.get('build') or '?', release.get('state', '?')])
-                if release.get('state') != 'installed' and release.get('reason'):
+                if release.get('reason') and (release.get('state') != 'installed'
+                                              or release['reason'] == 'unit has local edits'):
                     flags.append(release['reason'])
             docs = result.get('docs')
             if docs:

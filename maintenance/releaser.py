@@ -18,7 +18,7 @@ from files import atomic
 
 ERRORS = (
     'stale revision', 'local edit', 'concurrent edit', 'unsupported config', 'disk pressure',
-    'recovery conflict', 'unsafe path', 'hash mismatch', 'oversize', 'schema',
+    'recovery conflict', 'recovery required', 'backup mismatch', 'verification', 'host', 'unsafe path', 'hash mismatch', 'oversize', 'schema',
     'OSError', 'PermissionError', 'FileNotFoundError', 'TimeoutError', 'CalledProcessError',
     'TimeoutExpired', 'ValueError', 'KeyError', 'TypeError', 'JSONDecodeError', 'SSH',
 )
@@ -28,7 +28,8 @@ RELEASE_ERRORS = (
 )
 RELEASE_REASONS = (
     'selftest failed', 'baseline failed', 'doctor failed', 'install.sh failed', 'timer.sh failed',
-    'unsafe archive', 'damaged archive', 'upkeep failed', 'invalid destination', 'live destination', 'invalid build',
+    'unsafe archive', 'damaged archive', 'upkeep failed',
+    'upkeep failed, build still live', 'invalid destination', 'live destination', 'invalid build',
     'hash mismatch', 'schema', 'stale revision', 'oversize', 'install deadline',
     'fanout busy', 'links changed', 'unit has local edits', *RELEASE_ERRORS,
 ) + tuple('restore ' + error for error in RELEASE_ERRORS)
@@ -89,6 +90,9 @@ def problem(device, health):
         if type(since) is int and time.time() - since > 86400:
             reason = release.get('reason')
             problems.append('release waiting: ' + reason if reason in RELEASE_REASONS else 'release problem')
+    elif release.get('state') == 'installed':
+        if release.get('reason') == 'unit has local edits':
+            problems.append('unit has local edits')
     elif release.get('state') in ('held', 'rolled back'):
         reason = release.get('reason')
         build = release.get('build')
@@ -256,6 +260,10 @@ def tick():
         notice.setdefault('devices', [])
         notice['release'] = clean(result['notice'])
         atomic(path, json.dumps(notice).encode())
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
         m.refresh_units()
 
 

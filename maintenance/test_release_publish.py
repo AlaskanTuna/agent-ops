@@ -245,7 +245,13 @@ cp maintenance/maintain.py "$dest/install.sh" """)
     def test_upkeep_missing_for_a_day(self):
         self.tick()
         self.assertEqual(self.tick()['reason'], 'maintenance has not completed')
-        self.now += 86400
+        # The time a publisher was off or paused does not count.
+        self.now += 3*86400
+        self.assertEqual(self.tick()['state'], 'soaking')
+        for _ in range(11):
+            self.now += 7200
+            self.assertEqual(self.tick()['state'], 'soaking')
+        self.now += 7200
         self.assertEqual(self.tick()['notice'], 'maintenance has not completed')
         self.assertEqual(self.current.resolve().name, 'manual')
 
@@ -754,6 +760,17 @@ class FailingTest(unittest.TestCase):
         self.now += 80*3600
         self.tick()
         self.assertEqual(self.manifest(), public)
+
+    def test_accept_main_reports_a_candidate_that_stays_live(self):
+        self.publish()
+        self.commit('two')
+        self.tick()
+        self.current.unlink()
+        self.current.symlink_to(self.current.parent/'manual')
+        self.run_cmd('git', '-C', self.public, 'update-ref', 'refs/heads/main', self.first)
+        result = self.publisher.accept_main(self.home, self.cfg, self.state, self.now)
+        self.assertEqual((result['state'], result['notice']), ('held', 'hand install kept, candidate still live'))
+        self.assertEqual(self.candidate()['status'], 'held')
 
     def test_fix_clear_hold_when_diff_disappears(self):
         self.publish()

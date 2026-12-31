@@ -88,6 +88,8 @@ class Publisher(unittest.TestCase):
             self.assertEqual(self.check(dict(release=release)), ['dev1: release problem'])
             release['state'] = 'none'
             self.assertEqual(self.check(dict(release=release)), [])
+        self.assertEqual(self.check(dict(release=dict(state='installed', reason='unit has local edits'))),
+                         ['dev1: unit has local edits'])
 
     def test_release_device_reasons_and_builds(self):
         for state in ('rolled back', 'held'):
