@@ -48,13 +48,13 @@ A receiver installs only the parts it already has. A device without fanout gets 
 
 CI and the release gate run `test_rehearsal.py` with the maintenance tests. In under 40 seconds it builds two bundles, signs policy and release files in a local repository and runs the installed `agent-ops upkeep` twice in a temporary home. Build one installs build two, then build two installs build three. Only systemctl, loginctl and the asset download are stubbed.
 
-Activation points `~/.local/lib/agent-ops/previous` at the previous maintenance directory. Cleanup preserves that directory independently of fanout pruning. The `probation` entry in `builds.json` names the new `build` and its `previous` maintenance build. Only a complete upkeep by the new build ends probation. The maintain unit's `OnFailure=` runs the previous build's `maintain.py recover-build` under the maintenance lock. It does nothing outside probation. On the third failure it restores both parts from the saved rollback data and records `rolled back` with reason `upkeep failed`.
+Activation points `~/.local/lib/agent-ops/previous` at the previous maintenance directory. Cleanup preserves that directory independently of fanout pruning. The `probation` entry in `builds.json` names the new `build` and its `previous` maintenance build. Only a complete upkeep by the new build ends probation. The maintain unit's `OnFailure=` runs the previous build's `maintain.py recover-build` under the maintenance lock. It does nothing outside probation. It first fetches the policy itself: if the previous build cannot do that either, the failure is an outage and does not count. On the third failure it restores both parts from the saved rollback data and records `rolled back` with reason `upkeep failed`.
 
 Merges during a soak wait. A commit newer than a held release replaces it at once.
 
 ## Soak rules
 
-At the end of an upkeep that completed every step without an exception, maintenance writes the completion time and its own directory name to `upkeep.json` as `time` and `build`. A deferred timer run counts if it reaches the end. A run that switches the launcher still credits the build that ran it.
+At the end of an upkeep that completed every step without an exception, maintenance writes the completion time and its own directory name to `upkeep.json` as `time` and `build`. A timer run with nothing due proves nothing and does not count. An outage does not count either way. An expected hold, such as a local edit, still proves the build. A run that switches the launcher still credits the build that ran it.
 
 Both promotion rules below require the candidate's own upkeep after `started` and within the last 3 hours. Without it, the soak waits with reason `maintenance has not completed`. After 24 hours of continuous waiting for upkeep, the publisher holds and rolls back with that reason. A doctor timeout delays the decision until the next tick. Two consecutive timeouts count as a new failure named `doctor`.
 
