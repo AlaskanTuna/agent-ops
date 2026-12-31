@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -147,6 +148,129 @@ class DocsTests(unittest.TestCase):
         self.sync(adopt=True)
         self.assertEqual(path.stat().st_mode & 0o777, 420)
 
+    def interrupt_adoption(self, path):
+        replace = os.replace
+
+        def interrupt(src, dest):
+            replace(src, dest)
+            if dest == path:
+                raise InterruptedError
+
+        with patch('os.replace', interrupt), self.assertRaises(InterruptedError):
+            self.sync(adopt=True)
+
+    def test_interrupted_adoption_drops_files(self):
+        key = 'agents/docs/a.md'
+        for written, original in ((False, 'mine'), (True, 'mine'), (True, None)):
+            with self.subTest(written=written, original=original):
+                self.new_device()
+                path = target(key, self.home)
+                path.parent.mkdir()
+                if original:
+                    path.write_text(original)
+                self.interrupt_adoption(path if written else self.agents)
+                self.release(2, remove=True)
+                result = self.sync()
+                self.assertEqual(result['state'], 'adopted')
+                if not written:
+                    self.assertNotIn(key, result['changes'])
+                self.assertEqual(path.read_text() if path.exists() else None, original)
+                self.assertEqual(self.sync()['state'], 'current')
+
+    def test_retry_adoption_accepts_local_changes(self):
+        for case in ('edit', 'delete', 'new'):
+            with self.subTest(case=case):
+                self.new_device()
+                self.release(1, remove=True)
+                self.interrupt_adoption(self.agents)
+                key = 'agents/AGENTS.md'
+                if case == 'new':
+                    self.release(2)
+                    key = 'agents/docs/a.md'
+                    target(key, self.home).parent.mkdir()
+                if case == 'delete':
+                    self.agents.unlink()
+                else:
+                    self.edit(key, 'mine')
+                self.assertEqual(self.sync()['state'], 'held')
+                self.assertEqual(self.sync(adopt=True)['state'], 'adopted')
+                self.assertEqual(target(key, self.home).read_bytes(),
+                                 render(key, self.data[key], self.home, b'local note\n'))
+                backups = self.home/'.agents/backups'
+                if case != 'delete':
+                    self.assertIn('mine', [p.read_text() for p in backups.glob('docs-*/' + key)])
+                self.assertIn('old\n', [p.read_text() for p in backups.glob('docs-*/agents/AGENTS.md')])
+
+    def test_skill_file_becomes_directory_and_back(self):
+        key = 'agents/skills/demo/assets'
+        path = self.home/('.' + key)
+        for revision, name in enumerate((key, key + '/nested/file', key, None), 1):
+            self.release(revision)
+            if name:
+                self.data[name] = b'asset'
+                self.manifest['files'][name] = dict(sha256=hashlib.sha256(b'asset').hexdigest(), mode=420)
+            if revision == 4:
+                for doc in ('agents/docs/a.md', 'agents/docs/b.md'):
+                    del self.manifest['files'][doc]
+            result = self.sync(adopt=revision == 1)
+            self.assertEqual(result['state'], 'adopted' if revision == 1 else 'applied')
+            if name:
+                self.assertEqual(self.read(name), 'asset')
+        self.assertFalse(path.parent.exists())
+        self.assertTrue(path.parent.parent.is_dir())
+        self.assertTrue((self.home/'.agents/docs').is_dir())
+
+    def test_removed_skill_file_already_directory(self):
+        key = 'agents/skills/demo/assets'
+        self.data[key] = b'asset'
+        self.manifest['files'][key] = dict(sha256=hashlib.sha256(b'asset').hexdigest(), mode=420)
+        self.sync(adopt=True)
+        path = target(key, self.home)
+        path.unlink()
+        path.mkdir()
+        (path/'private').write_text('mine')
+        self.release(2)
+        child = key + '/file'
+        self.data[child] = b'child'
+        self.manifest['files'][child] = dict(sha256=hashlib.sha256(b'child').hexdigest(), mode=420)
+        self.assertEqual(self.sync()['state'], 'applied')
+        self.assertEqual(self.read(child), 'child')
+        self.assertEqual((path/'private').read_text(), 'mine')
+
+    def test_unavailable_harness_clears_pending(self):
+        for missing in (True, False):
+            with self.subTest(missing=missing):
+                self.new_device()
+                script = self.home/'.agents/bin/sync-harnesses.sh'
+                script.parent.mkdir()
+                script.write_text('#!/bin/sh\nexit 1\n')
+                script.chmod(0o700)
+                self.assertTrue(self.sync(adopt=True)['harness_error'])
+                if missing:
+                    script.unlink()
+                else:
+                    script.chmod(0o600)
+                self.assertNotIn('harness_error', self.sync())
+                active = json.loads((self.state/'docs-active.json').read_bytes())
+                self.assertNotIn('harness_pending', active)
+
+    def test_dropped_file_after_second_interruption_restores_first_original(self):
+        key = 'agents/docs/a.md'
+        self.release(1, remove=True)
+        self.interrupt_adoption(self.agents)
+        self.release(2)
+        path = target(key, self.home)
+        path.parent.mkdir()
+        path.write_text('original')
+        self.interrupt_adoption(path)
+        path.unlink()
+        self.assertEqual(self.sync()['state'], 'held')
+        path.write_text('edited')
+        self.interrupt_adoption(path)
+        self.release(3, remove=True)
+        self.assertEqual(self.sync()['state'], 'adopted')
+        self.assertEqual(path.read_text(), 'original')
+
     def test_interrupted_sync(self):
         for operation in ('replace', 'unlink', 'adopt'):
             for retry in ('same', 'newer', 'edit'):
@@ -237,10 +361,13 @@ class DocsTests(unittest.TestCase):
     def test_failed_harness_retries_until_success(self):
         script = self.home/'.agents/bin/sync-harnesses.sh'
         script.parent.mkdir()
-        script.write_text('#!/bin/sh\necho run >> "$0.log"\necho output\necho error >&2\nexit 1\n')
+        script.write_text('#!/bin/sh\necho run >> "$0.log"\necho output\necho private >&2\nexit 1\n')
         script.chmod(0o700)
         result = self.sync(adopt=True)
         self.assertEqual((result['state'], result['harness_error']), ('adopted', True))
+        self.assertEqual(result['harness_detail'], 1)
+        self.assertNotIn('output', json.dumps(result))
+        self.assertNotIn('private', json.dumps(result))
         self.assertTrue(self.sync()['harness_error'])
         script.write_text('#!/bin/sh\necho success >> "$0.log"\n')
         result = self.sync()
@@ -248,6 +375,17 @@ class DocsTests(unittest.TestCase):
         self.assertNotIn('harness_error', result)
         self.sync()
         self.assertEqual(script.with_suffix('.sh.log').read_text(), 'run\nrun\nsuccess\n')
+
+    def test_harness_timeout_omits_output(self):
+        script = self.home/'.agents/bin/sync-harnesses.sh'
+        script.parent.mkdir()
+        script.touch(mode=0o700)
+        timeout = subprocess.TimeoutExpired([script], 55, output=b'private', stderr=b'private')
+        with patch('subprocess.run', side_effect=timeout):
+            result = self.sync(adopt=True)
+        self.assertTrue(result['harness_error'])
+        self.assertEqual(result['harness_detail'], 'timeout')
+        self.assertNotIn('private', json.dumps(result))
 
     def test_whole_skill_paths(self):
         key = 'agents/skills/demo.v2/assets/sample file.json'

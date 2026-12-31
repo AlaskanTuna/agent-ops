@@ -21,7 +21,7 @@ def _safe_name(name):
             and all(part not in ('', '.', '..') for part in name.split('/')))
 
 
-def target(key: str, home: Path) -> Path:
+def target(key: str, home: Path, *, allow_directory=False) -> Path:
     skill = key.removeprefix('agents/skills/')
     skill_file = (skill != key and '/' in skill and _safe_name(skill)
                   and not any(part.startswith('.') for part in skill.split('/')))
@@ -36,7 +36,8 @@ def target(key: str, home: Path) -> Path:
         path = path/part
         if path.is_symlink():
             raise ValueError('unsafe path')
-    if skill_file and path.exists() and not path.is_file():
+    if (skill_file and path.exists() and not path.is_file()
+            and not (allow_directory and path.is_dir())):
         raise ValueError('unsafe path')
     return path
 
@@ -73,6 +74,15 @@ def _apply(key, home, path, before, data):
             return False
         path.unlink()
         files.flush(path.parent)
+        if key.startswith('agents/skills/'):
+            parent = path.parent
+            while parent != home/'.agents/skills':
+                try:
+                    parent.rmdir()
+                except OSError:
+                    break
+                files.flush(parent.parent)
+                parent = parent.parent
         return True
 
     if not _unchanged(key, home, before):
@@ -131,8 +141,13 @@ def sync(repo: Repo, home: Path, state: Path, cfg: Path, adopt: bool = False,
 
     previous = active.get('files', {})
     allowed = pending.get('files', {})
+    originals = pending.get('originals', {})
+    backups = home/'.agents/backups'
     keys = entries.keys() | previous.keys() | allowed.keys()
-    paths = {key: target(key, home) for key in sorted(keys)}
+    removed = keys - entries.keys()
+    parents = {str(parent) for key in removed for parent in Path(key).parents}
+    paths = {key: target(key, home, allow_directory=key in removed or key in parents)
+             for key in sorted(keys)}
     note = cfg/'local.md'
     local = note.read_bytes() if note.exists() else b''
     rendered = {}
@@ -146,15 +161,35 @@ def sync(repo: Repo, home: Path, state: Path, cfg: Path, adopt: bool = False,
 
     hashes = {key: _hash(data) for key, data in rendered.items()}
     before = {}
+    to_backup = {}
     for key, path in paths.items():
-        data = path.read_bytes() if path.exists() else None
+        directory = path.is_dir()
+        data = path.read_bytes() if path.exists() and not directory else None
         current = _hash(data) if data is not None else 'absent'
-        initial = current if not active and not pending else previous.get(key, 'absent')
-        valid = allowed.setdefault(key, [initial])
-        # Only a pending removal can explain an already missing managed file.
-        if current not in valid and current != hashes.get(key):
-            result['conflicts'].append(key)
         desired = hashes.get(key, 'absent')
+        if not active and key in removed:
+            original = originals.get(key)
+            # Older journals cannot prove we replaced this file.
+            if original is None or current == original['sha256']:
+                allowed.pop(key)
+                originals.pop(key, None)
+                continue
+            desired = original['sha256']
+            if desired != 'absent':
+                saved = (backups/original['backup']/key).read_bytes()
+                if _hash(saved) != desired:
+                    raise ValueError('hash mismatch')
+                rendered[key] = saved
+        elif not active:
+            originals.setdefault(key, dict(sha256=current))
+            if data is not None and 'backup' not in originals[key]:
+                to_backup[key] = data
+        adopting = adopt and not active and key in entries
+        initial = current if adopting or not (active or pending) else previous.get(key, 'absent')
+        valid = allowed.setdefault(key, [initial])
+        if (not adopting and not (directory and key in removed)
+                and current not in valid and current != hashes.get(key)):
+            result['conflicts'].append(key)
         if desired not in valid:
             valid.append(desired)
         mode_changed = (key in entries and data is not None
@@ -170,9 +205,15 @@ def sync(repo: Repo, home: Path, state: Path, cfg: Path, adopt: bool = False,
         result['state'] = status
         if active.get('harness_pending') and not dry:
             try:
-                subprocess.run([script], check=True, timeout=55, capture_output=True)
-            except (OSError, subprocess.SubprocessError):
+                if script.is_file() and os.access(script, os.X_OK):
+                    subprocess.run([script], check=True, timeout=55,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError) as error:
                 result['harness_error'] = True
+                if isinstance(error, subprocess.CalledProcessError):
+                    result['harness_detail'] = error.returncode
+                elif isinstance(error, subprocess.TimeoutExpired):
+                    result['harness_detail'] = 'timeout'
             else:
                 del active['harness_pending']
                 files.atomic(record, json.dumps(active, sort_keys=True).encode())
@@ -185,20 +226,29 @@ def sync(repo: Repo, home: Path, state: Path, cfg: Path, adopt: bool = False,
     if not pending and not changed and not result['changes']:
         return finish('current')
 
-    backups = home/'.agents/backups'
     if (home/'.agents').is_symlink() or backups.is_symlink():
         raise ValueError('unsafe path')
     transaction = time.time_ns()
     update = dict(revision=revision, sha=sha, transaction=transaction)
-    files.atomic(journal, json.dumps(dict(update, files=allowed), sort_keys=True).encode())
     backup = backups/f'docs-{revision}-{transaction}'
-    if before:
+    to_backup.update(before)
+    if to_backup:
         _mkdir(backup, 0o700)
-        for key, data in before.items():
+        for key, data in to_backup.items():
             dest = backup/key
             _mkdir(dest.parent)
             files.atomic(dest, data)
-    for key in result['changes']:
+            if not active and _hash(data) == originals[key]['sha256']:
+                originals[key].setdefault('backup', backup.name)
+    transaction_data = dict(update, files=allowed)
+    if not active:
+        transaction_data['originals'] = originals
+    files.atomic(journal, json.dumps(transaction_data, sort_keys=True).encode())
+    # A skill file may need to give way to a directory, or vice versa.
+    changes = result['changes']
+    if any(key.startswith('agents/skills/') for key in removed):
+        changes = sorted(changes, key=rendered.__contains__)
+    for key in changes:
         if not _apply(key, home, paths[key], before.get(key), rendered.get(key)):
             result['conflicts'].append(key)
             return finish('held')
