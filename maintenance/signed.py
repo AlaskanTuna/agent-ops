@@ -6,8 +6,12 @@ import shlex
 import subprocess
 import tempfile
 
+from files import atomic
+
 
 class Repo:
+    """Private repository cache. Callers hold the maintenance flock."""
+
     def __init__(self, state: Path, cfg: Path):
         self.state = state
         self.cfg = cfg
@@ -27,6 +31,7 @@ class Repo:
     def fetch(self) -> None:
         if not (self.cache/'HEAD').exists():
             self._run('git', 'init', '--bare', self.cache)
+        (self.cache/'shallow.lock').unlink(missing_ok=True)
         url = (self.cfg/'origin').read_text().strip()
         if not (url.partition(':')[0].split('@') == ['git', 'github.com'] and url.endswith('.git')):
             raise ValueError('origin')
@@ -52,7 +57,9 @@ class Repo:
 
 
 def accept(new: dict, sha: str, active: dict) -> bool:
-    revision = new['revision']
+    revision = new.get('revision')
+    if type(revision) is not int or revision < 1:
+        raise ValueError('schema')
     if revision > active.get('revision', 0):
         return True
     if revision == active.get('revision') and sha == active['sha']:
@@ -63,4 +70,4 @@ def accept(new: dict, sha: str, active: dict) -> bool:
 def sign(path: Path, namespace: str, key: Path) -> None:
     result = subprocess.run(['ssh-keygen', '-Y', 'sign', '-f', key, '-n', namespace],
                             input=path.read_bytes(), capture_output=True, check=True, timeout=55)
-    Path(str(path) + '.sig').write_bytes(result.stdout)
+    atomic(Path(str(path) + '.sig'), result.stdout)

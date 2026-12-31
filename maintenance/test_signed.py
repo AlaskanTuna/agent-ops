@@ -52,3 +52,27 @@ class SignedTests(unittest.TestCase):
     def test_oversize_blob_is_rejected(self):
         with self.assertRaisesRegex(ValueError, 'oversize'):
             self.repo.blob('policy.json', limit=4)
+
+    def test_first_and_invalid_revisions(self):
+        self.assertIs(accept({'revision': 1}, 'a', {}), True)
+        for revision in (True, 1.5, '1', 0, -1, None):
+            with self.subTest(revision=revision), self.assertRaisesRegex(ValueError, 'schema'):
+                accept({'revision': revision}, 'a', {})
+
+    def test_sign_replaces_existing_signature_atomically(self):
+        cfg = self.repo.cfg
+        signature = cfg/'release.json.sig'
+        old = cfg/'old'
+        old.hardlink_to(signature)
+        old.write_bytes(b'previous')
+        sign(cfg/'release.json', 'agent-ops-docs', cfg/'test')
+        self.assertEqual(old.read_bytes(), b'previous')
+        self.assertNotEqual(signature.read_bytes(), b'previous')
+
+    def test_fetch_removes_stale_shallow_lock(self):
+        lock = self.repo.cache/'shallow.lock'
+        lock.touch()
+        (self.repo.cfg/'origin').write_text('invalid')
+        with self.assertRaisesRegex(ValueError, 'origin'):
+            self.repo.fetch()
+        self.assertFalse(lock.exists())
