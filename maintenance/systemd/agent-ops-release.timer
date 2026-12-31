@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Agent Ops docs every 30 minutes
+
+[Timer]
+OnCalendar=*-*-* *:15,45:00
+Persistent=true
+RandomizedDelaySec=3min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

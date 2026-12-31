@@ -5,21 +5,27 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import signal
-import shlex
 import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+if 'selftest' in sys.argv:
+    sys.dont_write_bytecode = True
+SOURCE = Path(__file__).resolve().parent
+sys.path.insert(0, str(SOURCE))
+import docs_sync
+import release_install
+from files import atomic, flush
 from inventory import collect
 from probes import tick
 from policy import render
+from signed import Repo
 
 HOME = Path.home()
 CFG = HOME / '.config/agent-ops/maintenance'
@@ -34,65 +40,62 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def atomic(path, data, mode=0o600):
-    fd, name = tempfile.mkstemp(dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as f:
-            os.fchmod(fd, mode)
-            f.write(data)
-            f.flush()
-            os.fsync(fd)
-        os.replace(name, path)
-        flush(path.parent)
-    finally:
-        Path(name).unlink(missing_ok=True)
+def workstations():
+    """Only the local operator can add an SSH target, never a policy download."""
+    path = CFG/'workstations'
+    if not path.exists():
+        return ()
+    require(not path.is_symlink() and path.is_file() and path.stat().st_uid == os.getuid()
+            and not path.stat().st_mode & 0o022, 'unsafe workstation list')
+    aliases = tuple(path.read_text().splitlines())
+    require(len(set(aliases)) == len(aliases) and all(
+        re.fullmatch(r'[a-z][a-z0-9-]{0,62}', alias) and alias not in HOSTS
+        for alias in aliases), 'invalid workstation name')
+    return aliases
 
 
-def flush(directory):
-    fd = os.open(directory, os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+def profile(host):
+    if host in HOSTS:
+        return host
+    require(host in workstations(), 'unregistered workstation')
+    return 'wsl2'
 
 
 def save(name, obj):
     atomic(STATE / name, json.dumps(obj, sort_keys=True).encode())
 
 
+# Reports that the next run writes again. Losing one must not stop a device.
+REPORTS = dict(health=dict, queue=dict, alerts=list, inventory=dict)
+
+
 def read(name):
     path = STATE / name
-    return json.loads(path.read_bytes()) if path.exists() else {}
+    if not path.exists():
+        return {}
+    try:
+        value = json.loads(path.read_bytes())
+        if value and not isinstance(value, REPORTS.get(name, object)):
+            raise ValueError('schema')
+        return value
+    except ValueError:
+        if name not in REPORTS:
+            raise
+        os.replace(path, STATE / (name + '.damaged'))
+        return {}
 
 
-def fetch(host):
-    env = dict(HOME=str(HOME), PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1',
-               GIT_CONFIG_GLOBAL='/dev/null', GIT_TERMINAL_PROMPT='0',
-               GIT_SSH_COMMAND='ssh -F /dev/null -o IdentitiesOnly=yes -o BatchMode=yes '
-               '-o StrictHostKeyChecking=yes -o ConnectTimeout=10 -i ' + shlex.quote(str(CFG/'reader')))
-    def run(*args, data=None):
-        return subprocess.run(args, input=data, env=env, cwd=STATE, timeout=55,
-                              check=True, capture_output=True).stdout
-    cache = str(STATE/'repo.git')
-    if not (Path(cache)/'HEAD').exists():
-        run('git', 'init', '--bare', cache)
-    def git(*args):
-        return run('git', '--git-dir', cache, *args)
-    url = (CFG/'origin').read_text().strip()
-    require(url.partition(':')[0].split('@') == ['git', 'github.com'] and url.endswith('.git'), 'origin')
-    git('fetch', '--no-tags', '--depth=1', url, 'refs/heads/main')
-    def blob(name):
-        ref = 'FETCH_HEAD:' + name
-        require(int(git('cat-file', '-s', ref)) < 262144, 'oversize')
-        return git('cat-file', 'blob', ref)
-    data = blob('policy.json')
-    atomic(STATE/'signature', blob('policy.json.sig'))
-    run('ssh-keygen', '-Y', 'verify', '-f', str(CFG/'signers'), '-I', 'release',
-        '-n', 'agent-ops', '-s', str(STATE/'signature'), data=data)
-    policy = json.loads(data)
+def fetch(host=None):
+    repo = Repo(STATE, CFG)
+    repo.fetch()
+    return repo if host is None else verified_policy(repo, host)
+
+
+def verified_policy(repo, host):
+    policy, sha = repo.verified('policy.json', 'agent-ops')
     require(policy['schema'] == 1 and type(policy['revision']) is int and
-            host in policy['devices'] and set(policy['devices']) <= set(HOSTS), 'schema')
-    return policy, digest(data)
+            profile(host) in policy['devices'] and set(policy['devices']) <= set(HOSTS), 'schema')
+    return policy, sha
 
 
 def snapshot():
@@ -196,7 +199,203 @@ def rollback():
     return dict(state='rolled back', revision=tx['revision'])
 
 
+def sync_docs(repo, health, now, adopt=False, dry=False):
+    try:
+        options = dict(adopt=True, dry=dry) if adopt else {}
+        result = dict(docs_sync.sync(repo, HOME, STATE, CFG, **options))
+        if (CFG/'device').read_text().strip() == 'wsl2':
+            result['revision'] = read('docs-published.json').get('revision', 0)
+        result['missing_skills'] = len(result.get('missing_skills', []))
+        if adopt:
+            backup = HOME/'.agents/backups'
+            if result['state'] == 'adopted':
+                active = read('docs-active.json')
+                backup /= f"docs-{active['revision']}-{active['transaction']}"
+            result['backup'] = str(backup)
+    except Exception as exc:
+        reason = str(exc) if type(exc) == ValueError and str(exc) in (
+            'unsafe path', 'hash mismatch', 'oversize', 'schema', 'stale revision', 'disk pressure'
+        ) else type(exc).__name__
+        result = dict(state='held', error=reason, revision=health.get('docs', {}).get('revision', 0))
+    if not dry:
+        health['docs'] = dict(result, attempt=now)
+    return result
+
+
+def refresh_units(release=None):
+    # Activation can replace the launcher while this process still runs the old code.
+    agent = HOME/'.local/bin/agent-ops'
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or HOME/'.config')
+    if agent.is_symlink() and (config/'systemd/user/agent-ops-maintain.timer').is_file():
+        script = agent.resolve().parent/'install/timer.sh'
+        result = subprocess.run(['bash', script, '--refresh'], env=dict(os.environ, HOME=str(HOME)),
+                                stdout=subprocess.DEVNULL, timeout=30)
+        if result.returncode == 3:
+            health = read('health')
+            target = health.setdefault('release', dict(state='none')) if release is None else release
+            # Never hide the reason of a real problem.
+            target['reason'] = target.get('reason') or 'unit has local edits'
+            if release is None:
+                save('health', health)
+        else:
+            result.check_returncode()
+            health = read('health')
+            if release is None and health.get('release', {}).get('reason') == 'unit has local edits':
+                del health['release']['reason']
+                save('health', health)
+
+
+BUGS = {'AttributeError', 'ImportError', 'IndexError', 'KeyError', 'ModuleNotFoundError', 'NameError',
+        'RecursionError', 'RuntimeError', 'TypeError', 'UnboundLocalError', 'ValueError'}
+
+
+def outcome(*reasons):
+    """True proves the running build, False blames it, None says nothing, such as an outage."""
+    errors = [reason.split()[-1] for reason in reasons if reason]
+    if BUGS.intersection(errors):
+        return False
+    # Every other error type starts with a capital. Expected reasons do not.
+    return None if any(error[0].isupper() for error in errors) else True
+
+
+def sync_updates(host, health, now, repo, paused, fetch_error=None):
+    if paused or repo is None:
+        docs = dict(state='paused' if paused else 'retry', attempt=now,
+                    revision=health.get('docs', {}).get('revision', 0))
+        if not paused:
+            docs['error'] = fetch_error
+        health['docs'] = docs
+    else:
+        sync_docs(repo, health, now)
+    save('health', health)
+    if host == 'wsl2':
+        return None if paused else outcome(health['docs'].get('error'))
+    broken = False
+    build = health.get('release', {}).get('build')
+    refresh = False
+    try:
+        if paused or repo is None:
+            builds = release_install._builds(STATE)
+            if 'pending' in builds or builds.get('restoring'):
+                refresh = True
+                build = release_install.recover(HOME, STATE) or build
+            result = dict(state='paused' if paused else 'retry', build=build)
+            if not paused:
+                result['reason'] = fetch_error
+        else:
+            refresh = True
+            result = release_install.sync(repo, HOME, STATE)
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, ValueError) and str(exc) in (
+            'hash mismatch', 'invalid build', 'schema', 'stale revision', 'oversize'
+        ) else type(exc).__name__
+        if isinstance(exc, release_install.Damaged):
+            reason = str(exc)
+            broken = True
+        result = dict(state='held', build=build, reason=reason)
+    # Recovery may have switched builds before a manifest check failed.
+    if refresh:
+        try:
+            refresh_units(result)
+        except (OSError, subprocess.SubprocessError):
+            broken = True
+            result = dict(result, state='held', reason='timer.sh failed')
+    health['release'] = dict(result, attempt=now)
+    save('health', health)
+    if broken:
+        return False
+    verdict = outcome(health['docs'].get('error'), result.get('reason'))
+    # Nothing could be read from an unverified manifest, so the release step is unproven.
+    if verdict and (paused or result.get('reason') in ('bad signature', 'schema')):
+        return None
+    return verdict
+
+
+def deferred_updates(host, health, now):
+    if read('pause'):
+        return sync_updates(host, health, now, None, True)
+    last = max(health.get('attempt', 0), health.get('docs', {}).get('attempt', 0))
+    if last <= now < last + 3600 and not (STATE/'docs-pending.json').exists():
+        try:
+            builds = release_install._read(STATE/'builds.json')
+        except (OSError, release_install.Damaged):
+            builds = dict(pending=True)
+        if 'pending' not in builds and not builds.get('restoring'):
+            return None
+    try:
+        repo = fetch()
+    except Exception as exc:
+        return sync_updates(host, health, now, None, False, type(exc).__name__)
+    else:
+        return sync_updates(host, health, now, repo, False)
+
+
+def finish_upkeep(args, result, complete):
+    if args.command != 'upkeep' or complete is None:
+        return result
+    if complete:
+        completed_upkeep()
+        return result
+    try:
+        probation = release_install._builds(STATE).get('probation', {})
+    except release_install.Damaged:
+        return result
+    # The failed exit starts recover-build from the previous build.
+    return dict(result, incomplete=True) if probation.get('build') == SOURCE.name else result
+
+
+def completed_upkeep():
+    try:
+        builds = release_install._builds(STATE)
+    except release_install.Damaged as error:
+        health = read('health')
+        if health.get('release', {}).get('state') != 'held':
+            health['release'] = dict(state='held', reason=str(error))
+            save('health', health)
+        return
+    if builds.get('probation', {}).get('build') == SOURCE.name:
+        del builds['probation']
+        save('builds.json', builds)
+    save('upkeep.json', dict(time=int(time.time()), build=SOURCE.name))
+
+
 def local(host, args):
+    if args.command == 'selftest':
+        from importlib import import_module
+        for module in Path(__file__).resolve().parent.glob('*.py'):
+            if module.stem != 'maintain' and not module.name.startswith('test_'):
+                import_module(module.stem)
+        repo = Repo(STATE, CFG)
+        head = repo.cache/'FETCH_HEAD'
+        if repo.cache.is_symlink() or head.is_symlink() or not head.is_file():
+            return dict(state='no policy', note='no regular cached policy')
+        try:
+            policy, sha = verified_policy(repo, host)
+        except subprocess.CalledProcessError as error:
+            if error.returncode < 0 or error.cmd[0] not in ('git', 'ssh-keygen'):
+                raise
+            return dict(state='no policy', note='cached policy unavailable')
+        except (ValueError, KeyError, TypeError):
+            return dict(state='no policy', note='unsupported cached policy')
+        try:
+            result = install(policy, sha, host, True)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            return dict(state='skipped', note=str(error) or 'unsupported local configuration')
+        if result.get('warnings'):
+            result['note'] = ', '.join(result['warnings'])
+        return result
+    if args.command == 'release':
+        import release_publish
+        if args.action in (None, 'status'):
+            candidate = release_publish.status(STATE)
+            return dict(candidate, state=candidate.get('status', 'current'))
+        run = release_publish.revert if args.action == 'revert' else release_publish.accept_main
+        result = run(HOME, CFG, STATE, int(time.time()))
+        if args.action == 'revert':
+            with (STATE/'lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                refresh_units()
+        return result
     if args.command == 'review':
         return read('inventory').get('updates', {})
     if args.command == 'devices':
@@ -221,23 +420,50 @@ def local(host, args):
         return dict(state='preview', revision=active.get('revision'), changes=list(active.get('files',{})))
     with (STATE/'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.command == 'recover-build':
+            if release_install._builds(STATE).get('probation'):
+                try:
+                    recover()
+                    fetch(host)
+                except Exception:
+                    # This older build cannot sync either, so the new one is not to blame.
+                    return dict(state='probation', reason='policy unavailable')
+            result = release_install.recover_build(HOME, STATE)
+            if result['state'] in ('rolled back', 'held', 'installed'):
+                health = read('health')
+                health['release'] = result
+                save('health', health)
+            return result
+        if args.command in ('pause','resume'):
+            paused = args.command == 'pause'
+            save('pause', paused)
+            return dict(paused=paused)
+        if args.command == 'adopt-docs':
+            if read('pause'):
+                return dict(state='paused')
+            if host == 'wsl2':
+                return dict(state='this device is the source')
+            health = read('health')
+            result = sync_docs(fetch(), health, int(time.time()), adopt=True, dry=args.dry_run)
+            if not args.dry_run:
+                save('health', health)
+            return result
         if args.dry_run:
             require(not read('pending'), 'recovery required')
             return install(*fetch(host), host, True)
         try:
             recover()
-        except (ValueError, KeyError, OSError):
+        except Exception:
             health = read('health')
             health.update(state='held', error='recovery conflict', recovery=True)
             save('health', health)
+            if args.command in ('sync', 'upkeep'):
+                deferred_updates(host, health, int(time.time()))
             return health
-        if args.command in ('pause','resume'):
-            paused = args.command == 'pause'
-            save('pause', paused)
-            return dict(paused=paused)
         if args.command == 'rollback':
             result = rollback()
-            save('health', result)
+            health = read('health')
+            save('health', dict(result, **{k:health[k] for k in ('docs', 'release') if k in health}))
             return result
         now = int(time.time())
         health = read('health')
@@ -249,10 +475,13 @@ def local(host, args):
         if alerts:
             save('alerts', (read('alerts') or [])[-90:] + alerts)
         if args.due and health.get('attempt', 0) <= now < health.get('next', 0) and now < health.get('scan', 0)+86400:
-            return dict(state='deferred', next=health['next'])
+            complete = None if host == 'wsl2' else deferred_updates(host, health, now)
+            return finish_upkeep(args, dict(state='deferred', next=health['next']), complete)
+        repo = None
+        paused = bool(read('pause'))
         try:
-            paused = bool(read('pause'))
-            result = install(*fetch(host), host, paused)
+            repo = fetch()
+            result = install(*verified_policy(repo, host), host, paused)
             if paused:
                 result['state'] = 'paused'
             health.update(result, failures=0, success=now, next=now+3600)
@@ -261,7 +490,8 @@ def local(host, args):
             failures = health.get('failures', 0)+1
             delay = (1800,7200,28800,86400)[min(3,failures-1)]
             reason = str(exc) if type(exc) == ValueError and str(exc) in (
-                'stale revision','local edit','concurrent edit','unsupported config','disk pressure'
+                'stale revision','local edit','concurrent edit','unsupported config','disk pressure',
+                'unsafe path','schema','oversize','verification','backup mismatch','recovery required','host'
             ) else type(exc).__name__
             health.update(state='held', error=reason, failures=failures, next=now+delay)
         incident = health.get('error')
@@ -272,13 +502,16 @@ def local(host, args):
             print('Maintenance event', *event, file=sys.stderr)
         health['attempt'] = now
         save('health', health)
+        complete = sync_updates(host, health, now, repo, paused, health.get('error'))
         if args.deep or now >= health.get('scan', 0)+86400:
             inventory = collect(HOME, True)
             save('inventory', inventory)
             updates = {k:v for k,v in inventory['updates'].items() if k != 'review'}
             health.update(scan=now, updates=updates, surfaces=len(inventory['harnesses']))
             save('health', health)
-        return health
+        if complete:
+            complete = outcome(health.get('error'))
+        return finish_upkeep(args, health, complete)
 
 
 def main():
@@ -290,50 +523,87 @@ def main():
     paths = [str(HOME / root / 'bin') for root in ('.local','.agents','.bun')]
     os.environ['PATH'] = os.pathsep.join(paths+['/usr/local/bin','/usr/bin','/bin'])
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=['pause','resume','skills','optimize','review','devices','doctor','sync','upkeep','rollback'])
-    parser.add_argument('--device', choices=HOSTS)
+    parser.add_argument('command', choices=['recover-build','release','adopt-docs','selftest','pause','resume','skills','optimize','review','devices','doctor','sync','upkeep','rollback'])
+    parser.add_argument('action', nargs='?', choices=['status', 'revert', 'accept-main'])
+    hosts = HOSTS + workstations()
+    parser.add_argument('--device', choices=hosts)
     for option in ('all','due','dry-run','deep','local','offline','json','check','report'):
         parser.add_argument('--'+option, action='store_true')
     args = parser.parse_args()
+    if args.action and args.command != 'release':
+        parser.error('only release takes an action')
+    device = CFG/'device'
+    host = device.read_text().strip() if device.is_file() else None
+    if args.command == 'release' and (args.all or args.device or host != 'wsl2'
+                                      or not (CFG/'publisher').is_file()):
+        parser.error('release requires the local wsl2 publisher with its publisher key')
+    if args.command == 'adopt-docs' and (args.device or args.all):
+        parser.error('adopt-docs runs locally only')
     if args.offline and (args.command!='doctor' or args.deep or args.device or args.all):
         parser.error('offline requires local doctor')
-    if args.dry_run and args.command not in ('sync','rollback'):
-        parser.error('preview supports sync or rollback')
-    host = (CFG/'device').read_text().strip()
-    require(host in HOSTS and socket.gethostname() == (CFG/'machine').read_text().strip(), 'host')
-    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if args.dry_run and args.command not in ('sync','rollback','adopt-docs'):
+        parser.error('preview supports sync, rollback or adopt-docs')
+    require(host in hosts and socket.gethostname() == (CFG/'machine').read_text().strip(), 'host')
+    if args.command == 'selftest':
+        if not args.local or args.all or args.device:
+            parser.error('selftest requires --local')
+    else:
+        STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     require(not (args.all and args.device) and not (args.command=='rollback' and args.all), 'one device')
     targets = [args.device or host]
     if host == 'wsl2' and (args.all or (args.command=='devices' and not args.local and not args.device)):
-        targets = HOSTS
+        targets = hosts
     failed = False
     for target in targets:
         try:
             if target == host:
                 result = local(host, args)
             else:
-                require(host=='wsl2' and target=='dev1', 'target')
+                require(host=='wsl2' and target in hosts[1:], 'target')
                 cmd = ['ssh','-oBatchMode=yes','-oForwardAgent=no','-oConnectTimeout=8',
-                       '-oStrictHostKeyChecking=yes','dev1','~/.local/bin/agent-ops',args.command,'--local']
+                       '-oStrictHostKeyChecking=yes',target,'~/.local/bin/agent-ops',args.command,'--local']
                 cmd.extend('--'+opt.replace('_','-') for opt in ('dry_run','deep','due','check') if getattr(args,opt))
-                response = subprocess.run(cmd, capture_output=True, timeout=120)
-                result = json.loads(response.stdout)['dev1']
+                response = subprocess.run(cmd, capture_output=True, timeout=600 if args.command == 'sync' else 120)
+                if response.returncode == 255:
+                    result = dict(state='unreachable', error='SSH')
+                else:
+                    result = json.loads(response.stdout)[target]
                 failed |= bool(response.returncode)
+        except release_install.Damaged as exc:
+            result = dict(state='held', reason=str(exc))
         except Exception as exc:
             result = dict(state='busy' if isinstance(exc, BlockingIOError) else 'failed',
                           error=type(exc).__name__)
         if args.command == 'devices' and not (args.json or args.local):
-            counts = result.get('updates', {}).get('counts', {})
+            updates = result.get('updates', {})
+            counts = updates.get('counts', {})
+            missing = 0 if updates.get('status') == 'checked' else '?'
             flags = [name for name in ('paused','stale','recovery') if result.get(name)]
             if result.get('error'):
                 flags.append(result['error'])
+            release = result.get('release')
+            if release:
+                flags.extend(['build', release.get('build') or '?', release.get('state', '?')])
+                if release.get('reason') and (release.get('state') != 'installed'
+                                              or release['reason'] == 'unit has local edits'):
+                    flags.append(release['reason'])
+            docs = result.get('docs')
+            if docs:
+                flags.extend(['docs', docs.get('revision', '?'), docs['state']])
+                if docs.get('error'):
+                    flags.append(docs['error'])
+                flags.extend(docs.get('conflicts', []))
+                if docs.get('missing_skills'):
+                    flags.append(f"{docs['missing_skills']} missing skills")
+                if docs.get('harness_error'):
+                    flags.append(f"harness error {docs.get('harness_detail', '')}".rstrip())
             print(target, 'revision', result.get('revision','?'), result.get('state','unknown'),
-                  *flags, '|', counts.get('outdated','?'), 'outdated,', counts.get('skipped','?'), 'skipped')
+                  *flags, '|', counts.get('outdated',missing), 'outdated,', counts.get('skipped',missing), 'skipped')
             for warning in result.get('warnings',[]):
                 print('  ',warning)
         else:
             print(json.dumps({target:result}), flush=True)
-        failed |= result.get('state') in ('held','failed') or (result.get('state')=='busy' and not args.due)
+        failed |= bool(result.get('incomplete')) or result.get('state') in ('held','failed') or (result.get('state')=='busy' and not args.due)
     return int(failed)
 
 

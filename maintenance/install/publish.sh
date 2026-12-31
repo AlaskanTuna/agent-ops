@@ -5,6 +5,7 @@ umask 077
 cfg="$HOME/.config/agent-ops/maintenance"
 [[ $(cat "$cfg/device") == wsl2 && $(git branch --show-current) == main ]]
 [[ $(git remote get-url origin) == "https://github.com/$(cut -d: -f2 "$cfg/origin")" ]]
+git -c credential.helper= -c 'credential.helper=!gh auth git-credential' pull --ff-only
 git diff --cached --quiet
 python3 - <<'PY'
 import json,subprocess

@@ -9,6 +9,7 @@ import { OpenRouterFanoutAdapter } from './openrouter-fanout'
 import { ModelScopeAdapter } from './modelscope'
 import { OpenCodeAdapter } from './opencode'
 import { OmpAdapter } from './omp'
+import { ClaudeAdapter } from './claude'
 import { Claude2Adapter } from './claude2'
 
 class UnwiredAdapter implements Adapter {
@@ -69,6 +70,9 @@ export function adapterFor(harness: string): Adapter {
   }
   if (harness === 'omp') {
     return new OmpAdapter()
+  }
+  if (harness === 'claude') {
+    return new ClaudeAdapter()
   }
   if (harness === 'claude2') {
     return new Claude2Adapter()

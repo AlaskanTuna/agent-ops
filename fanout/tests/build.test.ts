@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -112,6 +112,20 @@ test('the built copy runs without the checkout', () => {
   expect(pk.stdout.toString().split('\n')[0]).toBe(
     'PICK harness=agy model=gemini-3.8-flash tier=1 billing=subscription effort=low data=private'
   )
+  // An incident names the exact build, so one from an old build is not blamed on a new one.
+  const inc = Bun.spawnSync([join(copy, 'fanout'), 'incident', 'add', '--title', 't', '--what', 'w'], {
+    env,
+    stdout: 'pipe',
+    stderr: 'pipe'
+  })
+  expect(inc.exitCode).toBe(0)
+  const events = join(env.FANOUT_HOME!, 'events')
+  const rows = readdirSync(events).flatMap((f) => readFileSync(join(events, f), 'utf8').trim().split('\n'))
+  const row = rows.map((l) => JSON.parse(l)).find((e) => e.event === 'incident')
+  const id = /^id=(.+)$/m.exec(readFileSync(join(copy, 'BUILD'), 'utf8'))![1]
+  expect(row.fanout_build).toBe(id)
+  const shown = Bun.spawnSync([join(copy, 'fanout'), 'incident', 'show', row.id], { env, stdout: 'pipe' })
+  expect(shown.stdout.toString()).toContain(`fanout 0.1.0 build ${id}`)
 }, 120000)
 
 test('the built copy loads every upkeep step and the bundled data', () => {

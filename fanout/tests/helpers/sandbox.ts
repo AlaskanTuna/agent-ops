@@ -14,6 +14,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { X_OK } from 'node:constants'
+import { detectCaller } from '../../src/caller'
 
 export interface RunResult {
   code: number
@@ -98,6 +99,12 @@ export class Sandbox {
     if (existsSync(fixture)) writeFileSync(this.catalogFile, readFileSync(fixture, 'utf8'))
     else writeFileSync(this.catalogFile, 'harness,model\n')
     const inherited = { ...(process.env as Record<string, string>) }
+    // Probe each name alone so a higher-priority harness cannot hide another one.
+    for (const k of Object.keys(inherited)) {
+      if (detectCaller({ [k]: '1' }).caller !== 'unknown') delete inherited[k]
+    }
+    // Session IDs only apply alongside a caller. Each sandbox starts at depth zero.
+    for (const k of ['FANOUT_SESSION', 'CLAUDE_CODE_SESSION_ID', 'FANOUT_DEPTH']) delete inherited[k]
     // A test run inside a herdr terminal must not stamp that terminal on every event.
     for (const k of ['HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET', 'HC_SCOPE']) delete inherited[k]
     this.env = {

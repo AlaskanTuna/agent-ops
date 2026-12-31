@@ -26,3 +26,7 @@ omp,claude-opus-5-5,medium|high|xhigh,3,paid,4,0.20,20,,0,any,active,claude-opus
 omp,claude-fable-5-2,high|xhigh|max,3,paid,8,0.20,40,,0,any,active,claude-fable-5-2,fable,,,,Anthropic API via OMP
 claude2,claude-sonnet-5-5,high|medium|xhigh,3,subscription,,,,,0,any,active,claude-sonnet-5-5,,,claude-sonnet-5-5@xhigh|claude-opus-5-5@high,,second Claude account; escalation only
 claude2,claude-opus-5-5,high|xhigh|max,3,subscription,,,,,0,any,active,claude-opus-5-5,,,claude-opus-5-5@xhigh|claude-opus-5-5@max,,second Claude account; escalation only
+claude,claude-sonnet-5-6,high|medium|xhigh,3,subscription,,,,,0,any,active,claude-sonnet-5-6,,,claude-sonnet-5-6@xhigh|claude-opus-5-6@high,,main Claude account; last subscription reserve
+claude,claude-opus-5-6,high|xhigh|max,3,subscription,,,,,0,any,active,claude-opus-5-6,,,claude-opus-5-6@xhigh|claude-opus-5-6@max,,main Claude account; last subscription reserve
+claude,claude-sonnet-5-5,high|medium|xhigh,3,subscription,,,,,0,any,active,claude-sonnet-5-5,,,claude-sonnet-5-5@xhigh|claude-opus-5-5@high,,main Claude account; last subscription reserve
+claude,claude-opus-5-5,high|xhigh|max,3,subscription,,,,,0,any,active,claude-opus-5-5,,,claude-opus-5-5@xhigh|claude-opus-5-5@max,,main Claude account; last subscription reserve

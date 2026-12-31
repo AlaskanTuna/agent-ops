@@ -1,3 +1,4 @@
+import { SkipCandidate } from './adapters/types'
 import { VERSION } from './version'
 import { maybeLazyUpkeep } from './upkeep/lazy'
 
@@ -73,6 +74,10 @@ async function main(): Promise<number> {
 main().then(
   (code) => process.exit(code),
   async (err) => {
+    if (err instanceof SkipCandidate) {
+      console.error(err.message)
+      process.exit(1)
+    }
     console.error(err)
     // A crash inside fanout is itself an incident: record it for the post-mortem.
     try {

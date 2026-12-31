@@ -693,6 +693,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         })
       }
       const startTs = nowMs()
+      const startMono = performance.now()
       const ws = openWorkspace(dir, root, job, attempt, attachments)
       // An adapter can refuse a candidate before anything starts (brief too large for argv, missing key):
       // note it and move on without a job_start, so nothing is spent and nothing is reported as run.
@@ -807,6 +808,8 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         }
       }
       const endTs = nowMs()
+      const virtual = process.env.FANOUT_NOW
+      const durationS = Math.round(virtual ? endTs - startTs : performance.now() - startMono) / 1000
       if (signal) {
         const detail = `interrupted by ${signal}`
         finalOutcome = 'worker_error'
@@ -830,7 +833,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           outcome: 'worker_error',
           detail,
           exit: out.exit,
-          duration_s: Math.round(((endTs - startTs) / 1000) * 1000) / 1000,
+          duration_s: durationS,
           ...interruptCost.fields,
           caller,
           ...(session !== undefined ? { session } : {}),
@@ -888,7 +891,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         outcome,
         ...(noChange !== undefined ? { detail: `no_change_needed: ${noChange}` } : {}),
         exit: out.exit,
-        duration_s: Math.round(((endTs - startTs) / 1000) * 1000) / 1000,
+        duration_s: durationS,
         ...normalCost.fields,
         caller,
         ...(session !== undefined ? { session } : {}),

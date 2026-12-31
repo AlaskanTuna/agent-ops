@@ -7,14 +7,18 @@ Contents
 1.  [Scope and trust](#scope-and-trust)
 1.  [Prepare the policy repository](#prepare-the-policy-repository)
 1.  [Install each receiver](#install-each-receiver)
+1.  [Automatic releases](#automatic-releases)
+1.  [Sync instructions and docs](#sync-instructions-and-docs)
 1.  [Publish and inspect changes](#publish-and-inspect-changes)
 1.  [Recover from failures](#recover-from-failures)
 
 ## Scope and trust
 
-[The receiver](maintain.py) accepts two device labels, `wsl2` and `dev1`. Each fetches independently, so the server can update while the workstation is offline. Only the workstation can issue remote commands, using the SSH alias `dev1`. It needs a verified host key and noninteractive login for that connection.
+[The receiver](maintain.py) uses two signed policy profiles, `wsl2` and `dev1`. Each machine fetches independently, including when the publisher is offline. Only the primary `wsl2` host issues remote commands. Each remote needs a verified SSH host key and noninteractive login.
 
-The receiver fetches the tip of `main` into a local bare cache. It reads `policy.json` and `policy.json.sig`, verifies the detached OpenSSH signature against a locally trusted public key and checks the device list. It rejects older revisions and changed content under the same revision. The receiver runs locally installed code. Upgrading that code requires a separate installation.
+To add a workstation that follows the same `wsl2` policy, list its local SSH alias in `~/.config/agent-ops/maintenance/workstations` on both the publisher and the new machine. Use one lowercase alias per line, mode `0600`. Put that alias in the new machine's `device` file and its own hostname in `machine`. Give it its own read-only key. The alias selects the workstation profile and keeps a distinct receipt. The signed repository cannot add SSH targets. Remove the alias from the publisher to stop remote dispatch. Revoke that machine's deploy key to stop its independent fetches.
+
+The receiver fetches the tip of `main` into a local bare cache. It reads `policy.json` and `policy.json.sig`, verifies the detached OpenSSH signature against a locally trusted public key and checks the device list. It rejects older revisions and changed content under the same revision. The receiver checks separate signatures for settings, docs and releases.
 
 [The policy adapter](policy.py) edits existing files only.
 
@@ -24,7 +28,7 @@ The receiver fetches the tip of `main` into a local bare cache. It reads `policy
 
 ## Prepare the policy repository
 
-Use a private repository containing only portable preferences and their signature. Every reader can access the repository history. Keep credentials, signing keys, full configuration files and recovery data outside Git.
+Use a private repository for portable preferences, managed docs, release manifests and their signatures. Every reader can access the repository history. Keep credentials, signing keys, full configuration files and recovery data outside Git.
 
 1.  Create `~/.config/agent-ops/maintenance` on each receiver with mode `0700`. Give each device a separate OpenSSH private key named `reader` with mode `0600`. Register its public key as a read-only deploy key on the policy repository. Verify GitHub's SSH host key independently and put it in the user's `known_hosts`. Fetches bypass SSH config and cannot prompt.
 1.  In that directory, write the label to `device`, the exact hostname to `machine` and the repository SSH URL to `origin`. Use the SCP-style GitHub URL with SSH user `git` and a path ending in `.git`.
@@ -70,6 +74,38 @@ For WSL, run a Windows-local copy of [the task installer](/maintenance/install/w
 
 For daily skill checks, install a reviewed Vercel Skills CLI with Bun under `~/.local/lib/agent-ops/checker`. The receiver looks for `node_modules/.bin/skills` there and requires version 1.12.2 or newer. Use a compatible Node in the checker's `bin` directory or the service path. The interactive global CLI stays independent.
 
+## Automatic releases
+
+Run `bash install/release.sh` once and enable the timer as shown above. Later versions arrive automatically.
+
+If you see `unit <name> has local edits`, save the edited file from `~/.config/systemd/user/` elsewhere. Move your settings into a drop-in with `systemctl --user edit <name>`. Restore the original unit from the installed build under `~/.local/lib/agent-ops/maintenance/<build>/systemd/` or `~/.local/lib/agent-ops/fanout/current/systemd/`. Run `systemctl --user daemon-reload`. Automatic updates preserve disabled timers.
+
+1.  Merge a change to a watched path into `main`. The watched paths are `fanout/`, `maintenance/`, `package.json` and `bun.lock`. Every 30 minutes, the publisher on `wsl2` checks for changes. It runs the tests and sandbox verification. A test that fails twice or a failed verification holds the release.
+1.  The publisher builds one bundle. It waits for fanout to go idle, installs the bundle and starts the soak. Later merges wait until the soak ends.
+1.  Promotion requires 24 clean hours and 10 finished job attempts since the start. At least one job outside upkeep must succeed. After 72 hours, one successful job and 24 clean hours suffice.
+1.  The publisher uploads that same bundle and signs `release.json`. Each receiver checks the signature, size and SHA-256. It waits for idle fanout and updates only the components it already runs. If a local check fails, it keeps or restores the old build.
+
+An open fanout crash on the candidate or a new `fanout doctor` failure holds the release and restores the last public build. High-severity incidents and medium-severity tooling, dispatch or cost incidents restart the clock. So can three failed jobs on a previously working harness with no success during the soak. Provider outages alone do not count. Seven days without a clean 24 hours also triggers a hold and restore.
+
+Run these commands on `wsl2` with the publisher key.
+
+- Run `agent-ops release` or `agent-ops release status` to inspect the candidate and reason. Run `agent-ops devices` to check each receiver's build and state.
+- A new commit under any watched path clears a hold without an incident. If you resolved the reported incident, run `fanout incident resolve <id> --note "what changed"`. Once you resolve all blocking incidents, the publisher reinstalls the candidate and restarts the soak.
+- Run `agent-ops release revert` to sign the previous public bundle under a new revision. This requires two public releases. Receivers move back on their next sync. If a revert returns `waiting` while paused, it continues after `agent-ops resume`.
+- If the publisher reports `main was rewritten`, inspect the new history first. Run `agent-ops release accept-main` only if you trust the new tip.
+- Run `agent-ops pause` to hold settings, docs and releases on this device. Recovery still runs. You can still use `revert` and `accept-main`. Run `agent-ops resume` to continue.
+
+## Sync instructions and docs
+
+On `wsl2` with the signing key present, `bash install/timer.sh` also enables `agent-ops-release.timer`. It checks every 30 minutes and publishes signed docs to the private repository after 30 minutes without edits. The source files are `~/.agents/AGENTS.md`, `~/.agents/docs/*.md`, `~/.claude/CLAUDE.md` and `~/.claude/RTK.md`. List additional local skills by directory name, one per line, in `~/.config/agent-ops/maintenance/doc-skills` on the publisher. Receivers report the count of missing third-party skills and leave installation to you.
+
+1.  Compare each receiver's files with the source. Merge shared edits on the publisher. Put device-specific notes in `~/.config/agent-ops/maintenance/local.md` on the receiver. The receiver appends them to both instruction files and keeps them private.
+1.  On the receiver, run `agent-ops adopt-docs --dry-run`. Review each changed path and conflict. Adoption replaces existing managed files.
+1.  Run `agent-ops adopt-docs` locally. It fetches again and backs up existing files under `~/.agents/backups/` before replacement. An interrupted adoption resumes from its journal on the next timer run.
+1.  Check `agent-ops devices` for the docs revision and state. The hourly receiver uses the policy fetch and retries docs independently.
+
+For a `DOCS` hold in `fanout status --brief`, fix the reported source file or restore the missing tool on the publisher. Restore unintended deletions and remove at most three files per revision. For a `DEVICE` conflict, save local edits elsewhere and restore the last synced contents of each named file. If a file or folder blocks a managed path, move it out of the way. The next successful check clears the hold. The publisher refreshes device notices hourly.
+
 ## Publish and inspect changes
 
 The policy applies only to the interactive OMP profile. [Fanout routes](/fanout/README.md#omp-provider-routing) have their own catalog and provider checks. Adding a provider to the interactive profile does not create new fanout catalog rows.
@@ -91,7 +127,7 @@ A sync preview writes the fetch cache. The live apply also checks local edits an
 ## Recover from failures
 
 1.  Inspect `agent-ops devices` and the affected host's `journalctl --user -u agent-ops-maintain.service`. Failed syncs retry after 30 minutes, two hours, eight hours and then daily. A receipt older than 48 hours is stale.
-1.  Run `agent-ops pause --device dev1` to hold new settings writes while checks and recovery continue. Substitute `wsl2` for the workstation. Review any local edits before applying a replacement.
+1.  Run `agent-ops pause --device dev1` to hold settings, docs and releases while checks and recovery continue. Substitute `wsl2` for the workstation. Review any local edits before applying a replacement.
 1.  Run `agent-ops rollback --device dev1 --dry-run` to list paths from the active transaction. To restore those files, run the same command without `--dry-run`. Rollback checks the original backups and current files before writing. Unexpected edits can block it.
 1.  Keep `~/.local/state/agent-ops/maintenance` private and intact. It contains full settings backups and the pending journal. Each file replacement is atomic. A later locked run handles an interrupted transaction. Preserve the journal and compare local files with the backups if recovery reports a conflict.
 1.  Run `agent-ops resume --device dev1` after resolving the issue. A rolled-back policy remains held until a higher revision arrives. Rollback covers only the active settings transaction. Worker builds, catalogs, schedules and credentials have separate lifecycles.

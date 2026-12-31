@@ -57,23 +57,13 @@ backup_file() {
   fi
 }
 
-# 1. Atomically point current at this build, then prune to the newest 3.
+# 1. Atomically point current at this build, prune after comparing legacy units.
 say_link "$LIB/current" "$BUILD"
 if [ "$DRY" != 1 ]; then
   mkdir -p "$LIB"
   tmp_link="$LIB/.current-tmp-$$"
   ln -s "$BUILD" "$tmp_link"
   mv -Tf "$tmp_link" "$LIB/current"
-  target="$(readlink -f "$LIB/current")"
-  n=0
-  # Newest first; never delete the live target (a rollback re-install keeps all).
-  for d in $(ls -t "$LIB"); do
-    [ -d "$LIB/$d" ] || continue
-    [ "$d" = 'current' ] && continue
-    [ "${d#.current-tmp-}" != "$d" ] && continue
-    n=$((n + 1))
-    if [ "$n" -gt 3 ] && [ "$LIB/$d" != "$target" ]; then rm -rf "$LIB/$d"; fi
-  done
 fi
 
 # 2. Bin links (already on PATH everywhere).
@@ -153,25 +143,84 @@ fi
 # 6. Daily upkeep timer. Skipped whole when asked; a failing systemctl warns,
 # never fails the install (fail open: the timer is convenience, not the CLI).
 if [ "${FANOUT_INSTALL_NO_SYSTEMD:-0}" != 1 ]; then
-  make_dir "$HOME/.config/systemd/user" ""
-  if [ -f "$BUILD/systemd/fanout-upkeep.service" ]; then
-    say_edit "$HOME/.config/systemd/user/fanout-upkeep.service"
-    [ "$DRY" = 1 ] || cp "$BUILD/systemd/fanout-upkeep.service" "$HOME/.config/systemd/user/fanout-upkeep.service"
-  else
-    echo "WARN install: no systemd units in $BUILD; skipped" >&2
+  dest="$HOME/.config/systemd/user"
+  state="$HOME/.local/state/agent-ops/fanout/units"
+  make_dir "$dest" ""
+  make_dir "$state" 0700
+  hash() { sha256sum < "$1" | cut -d ' ' -f1; }
+  managed() {
+    local old
+    if [[ -f $state/$1.sha256 ]]; then
+      [[ -f $dest/$1 && $(<"$state/$1.sha256") == "$(hash "$dest/$1")" ]]
+      return
+    fi
+    for old in "$LIB"/*/systemd/"$1"; do
+      if cmp -s "$old" "$dest/$1"; then return 0; fi
+    done
+    return 1
+  }
+
+  enable=false
+  reload=false
+  for unit in fanout-upkeep.service fanout-upkeep.timer; do
+    src="$BUILD/systemd/$unit"
+    if [[ ! -f $src ]]; then
+      echo "WARN install: no $unit in $BUILD; skipped" >&2
+      continue
+    fi
+    if cmp -s "$src" "$dest/$unit"; then
+      if [ "$DRY" != 1 ]; then hash "$src" > "$state/$unit.sha256"; fi
+      continue
+    fi
+    if [ "$DRY" != 1 ]; then
+      tmp=$(mktemp "$dest/.$unit.XXXXXX")
+      install -m 0644 "$src" "$tmp"
+    fi
+    if [[ -e $dest/$unit || -L $dest/$unit ]]; then
+      if ! managed "$unit"; then
+        if [ "$DRY" != 1 ]; then rm -f "$tmp"; fi
+        echo "unit $unit has local edits" >&2
+        continue
+      fi
+    elif [[ $unit == fanout-upkeep.timer && ! -e $state/$unit.sha256 ]]; then
+      enable=true
+    fi
+    say_edit "$dest/$unit"
+    reload=true
+    if [ "$DRY" != 1 ]; then
+      touch "$state/reload-needed"
+      mv -Tf "$tmp" "$dest/$unit"
+      hash "$src" > "$state/$unit.sha256"
+    fi
+  done
+  if $reload || [[ -e $state/reload-needed ]]; then
+    if [ "$DRY" = 1 ]; then
+      echo "RUN systemctl --user daemon-reload"
+    elif systemctl --user daemon-reload; then
+      rm -f "$state/reload-needed"
+    else
+      echo "WARN install: systemctl --user daemon-reload failed; enable the timer by hand"
+    fi
   fi
-  if [ -f "$BUILD/systemd/fanout-upkeep.timer" ]; then
-    say_edit "$HOME/.config/systemd/user/fanout-upkeep.timer"
-    [ "$DRY" = 1 ] || cp "$BUILD/systemd/fanout-upkeep.timer" "$HOME/.config/systemd/user/fanout-upkeep.timer"
+  if $enable; then
+    if [ "$DRY" = 1 ]; then
+      echo "RUN systemctl --user enable --now fanout-upkeep.timer"
+    else
+      systemctl --user enable --now fanout-upkeep.timer ||
+        echo "WARN install: systemctl --user enable --now fanout-upkeep.timer failed; enable the timer by hand"
+    fi
   fi
-  if [ "$DRY" = 1 ]; then
-    echo "RUN systemctl --user daemon-reload"
-    echo "RUN systemctl --user enable --now fanout-upkeep.timer"
-  else
-  # shellcheck disable=SC2312
-  systemctl --user daemon-reload || echo "WARN install: systemctl --user daemon-reload failed; enable the timer by hand"
-  # shellcheck disable=SC2312
-  systemctl --user enable --now fanout-upkeep.timer ||
-    echo "WARN install: systemctl --user enable --now fanout-upkeep.timer failed; enable the timer by hand"
-  fi
+fi
+
+if [ "$DRY" != 1 ]; then
+  target="$(readlink -f "$LIB/current")"
+  n=0
+  # Newest first; never delete the live target (a rollback re-install keeps all).
+  for d in $(ls -t "$LIB"); do
+    [ -d "$LIB/$d" ] || continue
+    [ "$d" = 'current' ] && continue
+    [ "${d#.current-tmp-}" != "$d" ] && continue
+    n=$((n + 1))
+    if [ "$n" -gt 3 ] && [ "$LIB/$d" != "$target" ]; then rm -rf "$LIB/$d"; fi
+  done
 fi
