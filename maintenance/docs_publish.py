@@ -85,7 +85,7 @@ def collect(home: Path, skills: list[str]) -> dict[str, bytes]:
 def _links(data):
     lines = []
     fence = None
-    for line in os.fsdecode(data).splitlines():
+    for line in os.fsdecode(data).expandtabs(4).splitlines():
         if fence:
             if fence.fullmatch(line):
                 fence = None

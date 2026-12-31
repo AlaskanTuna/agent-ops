@@ -26,9 +26,13 @@ INVALID_WORKSTATIONS = 'workstations file is invalid'
 
 
 def conflict_names():
+    path = m.STATE/'docs-clone/docs.json'
     try:
-        manifest = json.loads((m.STATE/'docs-clone/docs.json').read_bytes())
-    except (OSError, ValueError, RecursionError):
+        if path.is_symlink():
+            return set()
+        docs_publish._verify(path, m.CFG)
+        manifest = json.loads(path.read_bytes())
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
         return set()
     if not isinstance(manifest, dict) or not isinstance(manifest.get('files'), dict):
         return set()
@@ -73,7 +77,7 @@ def problem(device, health):
             if type(detail) is not int and detail != 'timeout':
                 return UNKNOWN
             harness += f' {detail}'
-    if status == 'retry':
+    if status == 'retry' and not problems and not harness:
         return KEEP_NOTICE
     if status in ('held', 'failed'):
         names = docs.get('conflicts', [])

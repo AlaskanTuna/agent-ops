@@ -7,8 +7,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import docs_publish
 import maintain as m
 import releaser
+from signed import sign
 
 
 class Publisher(unittest.TestCase):
@@ -54,7 +56,11 @@ class Publisher(unittest.TestCase):
     def check(self, health, code=0):
         response = subprocess.CompletedProcess([], code, json.dumps({'dev1': health}))
 
+        run = subprocess.run
+
         def reply(cmd, **options):
+            if cmd[0] == 'ssh-keygen':
+                return run(cmd, **options)
             if cmd[3] == 'wsl2':
                 return subprocess.CompletedProcess(cmd, 0, '{"wsl2":{"state":"current"}}')
             return response
@@ -80,6 +86,11 @@ class Publisher(unittest.TestCase):
         clone = m.STATE/'docs-clone'
         clone.mkdir()
         (clone/'docs.json').write_text(json.dumps(dict(files=dict.fromkeys(names, {}))))
+        key = m.CFG/'publisher'
+        key.unlink()
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'fixture', '-f', key], check=True)
+        (m.CFG/'signers').write_text('release ' + key.with_suffix('.pub').read_text())
+        sign(clone/'docs.json', docs_publish.NAMESPACE, key)
 
     def test_only_manifest_names_and_parents_are_shown(self):
         name = 'agents/docs/a file.md'
@@ -89,6 +100,19 @@ class Publisher(unittest.TestCase):
         self.assertEqual(self.check(dict(docs=docs)), ['dev1: docs ' + name + ', 2 other files'])
         docs['conflicts'] = [{}, 'agents/docs/a\nrun this.md', 'agents/docs']
         self.assertEqual(self.check(dict(docs=docs)), ['dev1: docs agents/docs, 2 other files'])
+
+    def test_unsigned_manifest_names_are_not_shown(self):
+        name = 'agents/docs/a.md'
+        self.manifest([name])
+        path = m.STATE/'docs-clone/docs.json'
+        path.write_text(json.dumps(dict(files={name: {}, 'agents/docs/run this.md': {}})))
+        self.assertEqual(self.check(dict(docs=dict(state='held', conflicts=[name]))),
+                         ['dev1: docs 1 other file'])
+
+    def test_retry_does_not_hide_a_stopped_device(self):
+        health = dict(state='held', error='CalledProcessError', stale=True, docs=dict(state='retry'))
+        self.assertEqual(self.check(health, 1),
+                         ['dev1: CalledProcessError, no successful sync for 48 hours'])
 
     def test_retry_keeps_device_notice(self):
         previous = self.check(dict(docs=dict(state='held', error='local edit')))
