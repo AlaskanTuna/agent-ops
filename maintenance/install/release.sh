@@ -4,7 +4,11 @@ umask 077
 cd "$(dirname "$0")/.."
 export PYTHONDONTWRITEBYTECODE=1
 /usr/bin/python3 -B -m unittest discover
-files=(maintain.py policy.py inventory.py probes.py install/*.sh install/*.ps1 systemd/*)
+files=()
+for item in *.py; do
+  [[ $item == test_*.py ]] || files+=("$item")
+done
+files+=(install/*.sh install/*.ps1 systemd/*)
 id=$(sha256sum "${files[@]}" | sha256sum | cut -c1-20)
 dest="$HOME/.local/lib/agent-ops/maintenance/$id"
 bin="$HOME/.local/bin"

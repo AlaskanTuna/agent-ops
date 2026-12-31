@@ -8,7 +8,6 @@ import os
 import re
 from pathlib import Path
 import signal
-import shlex
 import shutil
 import socket
 import subprocess
@@ -21,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from inventory import collect
 from probes import tick
 from policy import render
+from signed import Repo
 
 HOME = Path.home()
 CFG = HOME / '.config/agent-ops/maintenance'
@@ -88,33 +88,12 @@ def read(name):
 
 
 def fetch(host):
-    env = dict(HOME=str(HOME), PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1',
-               GIT_CONFIG_GLOBAL='/dev/null', GIT_TERMINAL_PROMPT='0',
-               GIT_SSH_COMMAND='ssh -F /dev/null -o IdentitiesOnly=yes -o BatchMode=yes '
-               '-o StrictHostKeyChecking=yes -o ConnectTimeout=10 -i ' + shlex.quote(str(CFG/'reader')))
-    def run(*args, data=None):
-        return subprocess.run(args, input=data, env=env, cwd=STATE, timeout=55,
-                              check=True, capture_output=True).stdout
-    cache = str(STATE/'repo.git')
-    if not (Path(cache)/'HEAD').exists():
-        run('git', 'init', '--bare', cache)
-    def git(*args):
-        return run('git', '--git-dir', cache, *args)
-    url = (CFG/'origin').read_text().strip()
-    require(url.partition(':')[0].split('@') == ['git', 'github.com'] and url.endswith('.git'), 'origin')
-    git('fetch', '--no-tags', '--depth=1', url, 'refs/heads/main')
-    def blob(name):
-        ref = 'FETCH_HEAD:' + name
-        require(int(git('cat-file', '-s', ref)) < 262144, 'oversize')
-        return git('cat-file', 'blob', ref)
-    data = blob('policy.json')
-    atomic(STATE/'signature', blob('policy.json.sig'))
-    run('ssh-keygen', '-Y', 'verify', '-f', str(CFG/'signers'), '-I', 'release',
-        '-n', 'agent-ops', '-s', str(STATE/'signature'), data=data)
-    policy = json.loads(data)
+    repo = Repo(STATE, CFG)
+    repo.fetch()
+    policy, sha = repo.verified('policy.json', 'agent-ops')
     require(policy['schema'] == 1 and type(policy['revision']) is int and
             profile(host) in policy['devices'] and set(policy['devices']) <= set(HOSTS), 'schema')
-    return policy, digest(data)
+    return policy, sha
 
 
 def snapshot():
