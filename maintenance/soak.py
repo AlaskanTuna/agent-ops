@@ -61,7 +61,7 @@ def decide(candidate: dict, events: list[dict], now: datetime, doctor_new: list[
         finished += 1
         if event['outcome'] == 'ok':
             soak_ok.add(harness)
-            if event.get('caller') != 'upkeep':
+            if event.get('caller') and event['caller'] != 'upkeep':
                 non_upkeep_ok = True
         elif event['outcome'] not in PROVIDER_RESULTS:
             failures.setdefault(harness, []).append(ts)
@@ -76,8 +76,8 @@ def decide(candidate: dict, events: list[dict], now: datetime, doctor_new: list[
         elif event.get('severity') == 'high' or (
             event.get('severity') == 'medium' and event.get('kind') in ('tooling', 'dispatch', 'cost')
         ):
-            ts = _event_time(event)
-            if ts is not None and ts >= saved_clock:
+            ts = _event_time(event) or now
+            if ts >= saved_clock:
                 clock = max(clock, min(ts, now))
                 restarts.append(event.get('id', 'unknown'))
 

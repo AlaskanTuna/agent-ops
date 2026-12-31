@@ -20,7 +20,7 @@ def resolution(hours, incident_id):
 
 
 def job(hours, harness='regular', outcome='ok'):
-    return dict(event='job_end', ts=stamp(hours), harness=harness, outcome=outcome)
+    return dict(event='job_end', ts=stamp(hours), caller='agent', harness=harness, outcome=outcome)
 
 
 def incident(hours, severity='high', kind='other', source='agent', build='this'):
@@ -168,3 +168,15 @@ class SoakTest(unittest.TestCase):
         self.check(72, 1, 'wait', ok=0, extra=[job(-1)])
         self.check(72, 1, 'wait', high_at=49)
         self.check(72, 1, 'promote', high_at=48)
+
+    def test_missing_caller_is_not_a_real_job(self):
+        missing = job(10)
+        del missing['caller']
+        self.check(24, 9, 'wait', ok=0, extra=[missing])
+        self.check(72, 9, 'promote', ok=0, extra=[missing])
+
+    def test_unreadable_open_incident_restarts_at_now(self):
+        for event in (incident(1), incident(1, 'medium', 'dispatch')):
+            event['ts'] = 'bad'
+            self.check(24, 10, 'wait', clock=24, extra=[event])
+            self.check(24, 10, 'promote', extra=[event, resolution(2, '1')])
