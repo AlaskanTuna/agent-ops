@@ -6,7 +6,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
 import time
 
 import files
@@ -71,14 +70,17 @@ def _unchanged(key, home, before):
 def _apply(key, home, path, before, data, mode):
     if not _unchanged(key, home, before):
         return False
+    # A fixed name lets the next run remove what a killed run left behind.
+    temp = path.with_name(f'.{path.name}.agent-ops')
     if data is None:
+        temp.unlink(missing_ok=True)
         path.unlink()
         files.flush(path.parent)
         return True
 
     _mkdir(path.parent)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as staged:
-        temp = Path(staged.name)
+    temp.unlink(missing_ok=True)
+    with temp.open('xb') as staged:
         try:
             os.fchmod(staged.fileno(), mode)
             staged.write(data)

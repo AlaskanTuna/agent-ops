@@ -293,6 +293,31 @@ class DocsTests(unittest.TestCase):
         self.assertEqual((result['state'], result['conflicts']),
                          ('held', ['agents/docs/a.md', key]))
 
+    def test_killed_write_leaves_no_temporary_file(self):
+        self.sync(adopt=True)
+        for remove in (False, True):
+            with self.subTest(remove=remove):
+                self.release(2 if not remove else 4, both_changed=True)
+                pid = os.fork()
+                if not pid:
+                    def killed(source, dest):
+                        if Path(dest).suffix == '.md' and 'backups' not in Path(dest).parts:
+                            os._exit(0)
+                        os.rename(source, dest)
+                    with patch('os.replace', killed):
+                        self.sync()
+                    os._exit(1)
+                self.assertEqual(os.waitpid(pid, 0)[1], 0)
+                left = lambda: list((self.home/'.agents').rglob('.*.agent-ops'))
+                self.assertTrue(left())
+                if remove:
+                    self.release(5, remove=True)
+                self.assertEqual(self.sync()['state'], 'applied')
+                self.assertEqual(left(), [])
+                if not remove:
+                    self.release(3)
+                    self.sync()
+
     def test_file_deleted_here_and_upstream_applies(self):
         self.sync(adopt=True)
         target('agents/docs/a.md', self.home).unlink()

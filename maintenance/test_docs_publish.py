@@ -254,7 +254,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.read('files/agents/docs/a.md'), b'line\r\n')
 
     def change_remote(self, name, data):
-        work = self.home/'work'
+        work = Path(tempfile.mkdtemp(dir=self.home))
         self.run_cmd('git', 'clone', self.remote, work)
         path = work/name
         if data is None:
@@ -268,10 +268,12 @@ class PublishTests(unittest.TestCase):
 
     def test_attributes_rewrite(self):
         self.change_remote('.gitattributes', '*.md text eol=lf\n')
-        self.edit('line\r\n')
-        self.held('a.md', 'hash')
-        self.assertEqual(self.run_cmd('git', '--git-dir', self.remote, 'ls-tree',
-                                      'main', 'docs.json'), b'')
+        self.doc.write_bytes(b'line\r\n')
+        os.utime(self.doc, (self.now, self.now))
+        self.assertEqual(self.publish()['state'], 'published')
+        self.assertEqual(self.read('files/agents/docs/a.md'), b'line\r\n')
+        self.change_remote('.gitattributes', '*.md text eol=crlf\n')
+        self.assertEqual(self.publish()['state'], 'current')
 
     def test_bad_remote_signature(self):
         self.assertEqual(self.publish()['state'], 'published')
@@ -448,6 +450,25 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.publish(90000)['state'], 'current')
         self.remote.rename(offline)
         self.assertEqual(self.publish(90001), first)
+
+    def test_only_backup_names_are_skipped(self):
+        docs = self.doc.parent
+        for name in ('notes.bakery.md', 'old.bak.md', 'old.bak2.md', 'old.bak-20270101.md'):
+            (docs/name).write_text('text')
+        names = {key.rpartition('/')[2] for key in collect(self.home, [])}
+        self.assertEqual({name for name in names if 'bak' in name}, {'notes.bakery.md'})
+
+    def test_only_the_whole_home_path_is_replaced(self):
+        home = str(self.home)
+        self.edit(f'{home}/x {home}2/y {home}-old {home}.old /mnt{home}/z file://{home}/f in {home}.')
+        self.assertEqual(collect(self.home, [])['agents/docs/a.md'].decode(),
+                         f'@HOME@/x {home}2/y {home}-old {home}.old /mnt{home}/z file://@HOME@/f in @HOME@.')
+
+    def test_folder_in_place_of_a_doc_is_held(self):
+        self.assertEqual(self.publish()['state'], 'published')
+        self.doc.unlink()
+        self.doc.mkdir()
+        self.held('folder in place of', 'a.md')
 
     def test_sample_fence_inside_markdown(self):
         for indent in ('    ', '\t'):

@@ -68,17 +68,21 @@ def collect(home: Path, skills: list[str]) -> dict[str, bytes]:
             keys.extend(str((Path(directory)/part).relative_to(home))[1:]
                         for part in names if not part.startswith('.') and not part.endswith('.pyc'))
     files = {}
+    # Leave longer paths alone, such as a sibling folder with the same prefix.
+    whole_home = re.compile(rb'(?<![\w.-])' + re.escape(os.fsencode(home)) + rb'(?![\w-]|\.\w)')
     for key in sorted(keys):
-        if '.bak' in key:
+        if re.search(r'\.bak(?![A-Za-z])', key):
             continue
         path = _source(home, key)
+        if path.is_dir():
+            raise InvalidDoc(f'folder in place of {key}')
         if path.is_file():
             if path.stat().st_size > 200 * 1024:
                 raise InvalidDoc(f'file too large: {key}')
             data = path.read_bytes()
             if b'@HOME@' in data:
                 raise InvalidDoc(f'literal @HOME@ in {key}')
-            files[key] = data.replace(os.fsencode(home), b'@HOME@')
+            files[key] = whole_home.sub(b'@HOME@', data)
     return files
 
 
@@ -178,11 +182,18 @@ def _git(cwd, *args):
                           cwd=cwd, check=True, capture_output=True, timeout=55, env=env).stdout
 
 
+def _exact(clone):
+    # This file outranks a tracked .gitattributes, so git stores and checks out exact bytes.
+    (clone/'.git/info').mkdir(exist_ok=True)
+    (clone/'.git/info/attributes').write_text('* -text -eol -ident -filter -working-tree-encoding\n')
+
+
 def push(clone: Path, files: dict[str, bytes | None], message: str,
          verify: Callable[[], None] | None = None) -> None:
     files = {name: data for name, data in files.items()
              if data is not None or _git(clone, 'ls-files', '--', name)
              or _git(clone, 'ls-tree', 'HEAD', '--', name)}
+    _exact(clone)
     if files:
         _git(clone, 'add', '-f', '--', *files)
     if files and _git(clone, 'diff', '--cached', '--name-only', '--', *files):
@@ -246,13 +257,14 @@ def _publish(home, cfg, clone, now, record, saved):
     # Only remote main counts. A failed push or crash leaves no local revision to reuse.
     try:
         _git(clone, 'clone', '--quiet', '--depth', '1', '--no-single-branch',
-             '--no-local', '--', origin, '.')
+             '--no-local', '--no-checkout', '--', origin, '.')
     except subprocess.SubprocessError:
         return _retry(record, saved, 'clone_since', now, 'could not clone docs remote')
     if saved.pop('clone_since', None) is not None:
         atomic(record, json.dumps(saved).encode())
     if _git(clone, 'branch', '--remotes'):
-        _git(clone, 'switch', 'main')
+        _exact(clone)
+        _git(clone, 'checkout', '--quiet', '--force', 'main')
     manifest = _safe(clone, 'docs.json')
     _safe(clone, 'docs.json.sig')
     previous = {'revision': 0, 'files': {}}
