@@ -106,6 +106,11 @@ def decide(candidate: dict, events: list[dict], now: datetime, doctor_new: list[
                 clock = max(clock, latest)
                 restarting.append(harness)
 
+    if candidate.get('now') and clock == started and not restarts:
+        # An operator skipped the wait. The crash, doctor and maintenance checks still apply.
+        if non_upkeep_ok:
+            return Decision('promote', 'soak skipped by operator', clock, [])
+        return Decision('wait', 'waiting for a successful job', clock, [])
     if now - clock < timedelta(hours=24):
         detail = ' after failures on ' + ', '.join(restarting) if restarting else ''
         if now - started >= WEEK:

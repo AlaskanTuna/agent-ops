@@ -289,7 +289,7 @@ class Publisher:
             if not ids or not set(ids) <= resolved:
                 return False
             self.save('install', status='waiting', reason='', incidents=[], baseline=None,
-                      started=None, clock=None)
+                      started=None, clock=None, now=False)
             return True
         self.c = dict(commit=head, status='testing', build='', sha256='', started=None,
                       clock=None, baseline=None, incidents=[], reason='')
@@ -638,6 +638,25 @@ class Publisher:
         self.path.unlink()
         self.c = {}
 
+    def hurry(self):
+        """Pick the newest commit and skip its soak. Return a result when there is nothing to hurry."""
+        if 'source' in self.c and self.c.get('status') not in ('public', 'held'):
+            return self.result()
+        if self.c.get('phase') in ('checkout', 'fanout', 'maintenance', 'verify', 'bundle', 'install', 'soak'):
+            if _changed(self.clone, self.c['commit'], self.fetch()):
+                if self.c['phase'] in ('install', 'soak'):
+                    self.save('rollback', reason='replaced by a newer commit', incidents=[])
+                    self.rollback()
+                    if self.c['reason'].endswith('still live'):
+                        return self.result()
+                self.path.unlink()
+                self.c = {}
+        if self.c.get('status') in (None, 'public', 'held'):
+            if not self.select(False):
+                return self.result()
+            self.resume = None
+        self.save(self.c['phase'], now=True)
+
     def prune(self):
         releases = (self.c, self.saved.get('public'), self.saved.get('previous'))
         keep = {f"agent-ops-{item['build']}.tar.gz" for item in releases if item and item.get('build')}
@@ -646,8 +665,10 @@ class Publisher:
                     and re.fullmatch(r'agent-ops-[a-zA-Z0-9][a-zA-Z0-9._-]*\.tar\.gz', path.name)):
                 path.unlink()
 
-    def run(self, reverting, accept=False):
+    def run(self, reverting, accept=False, hurry=False):
         try:
+            if hurry and (result := self.hurry()):
+                return result
             if accept:
                 live = self.drop_discarded(self.fetch(accept=True))
                 return self.result() if live else self.result('accepted', '')
@@ -667,14 +688,14 @@ class Publisher:
         return result
 
 
-def _run_locked(home, cfg, state, now, reverting, accept=False, clock=None):
+def _run_locked(home, cfg, state, now, reverting, accept=False, clock=None, hurry=False):
     try:
-        return _locked(home, cfg, state, now, reverting, accept, clock)
+        return _locked(home, cfg, state, now, reverting, accept, clock, hurry)
     except release_install.Damaged as error:
         return dict(state='held', reason=str(error), notice=str(error))
 
 
-def _locked(home, cfg, state, now, reverting, accept, clock):
+def _locked(home, cfg, state, now, reverting, accept, clock, hurry):
     root = state.parent/'release'
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -683,7 +704,7 @@ def _locked(home, cfg, state, now, reverting, accept, clock):
         with _lock(root):
             _read(busy)
             busy.unlink(missing_ok=True)
-            return Publisher(home, cfg, state, now, clock).run(reverting, accept)
+            return Publisher(home, cfg, state, now, clock).run(reverting, accept, hurry)
     except Busy:
         # The lock owner alone may write published.json.
         since = _read(root/'published.json').get('retry_since', _read(busy).get('since', now))
@@ -698,6 +719,10 @@ def tick(home, cfg, state, now, *, clock=None):
 
 def revert(home, cfg, state, now, *, clock=None):
     return _run_locked(home, cfg, state, now, True, clock=clock)
+
+
+def hurry(home, cfg, state, now, *, clock=None):
+    return _run_locked(home, cfg, state, now, False, clock=clock, hurry=True)
 
 
 def accept_main(home, cfg, state, now):

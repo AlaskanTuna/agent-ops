@@ -314,6 +314,58 @@ cp maintenance/maintain.py "$dest/install.sh" """)
         self.tick()
         self.assertEqual(self.candidate()['commit'], second)
 
+    def hurry(self):
+        return self.publisher.hurry(self.home, self.cfg, self.state, self.now, clock=self.clock)
+
+    def test_now_skips_the_wait_but_not_the_proof(self):
+        self.tick()
+        self.assertEqual(self.hurry()['reason'], 'maintenance has not completed')
+        self.now += 60
+        self.upkeep()
+        self.assertEqual(self.tick()['reason'], 'waiting for a successful job')
+        self.event('job_end', caller='upkeep', harness='fake', outcome='ok')
+        self.assertEqual(self.tick()['state'], 'soaking')
+        self.event('job_end', caller='agent', harness='fake', outcome='ok')
+        self.assertEqual(self.tick()['state'], 'public')
+        self.assertEqual(self.manifest()['commit'], self.first)
+        # The next release soaks as usual.
+        self.commit('two')
+        self.tick()
+        self.assertNotIn('now', self.candidate())
+
+    def test_now_replaces_an_older_soaking_commit(self):
+        self.tick()
+        second = self.commit('two')
+        self.assertEqual(self.hurry()['state'], 'soaking')
+        self.assertEqual(self.candidate()['commit'], second)
+        self.assertTrue(self.candidate()['now'])
+        self.assertEqual(self.current.resolve().name, self.candidate()['build'])
+
+    def test_now_still_holds_on_a_crash(self):
+        self.tick()
+        self.hurry()
+        self.crash()
+        self.assertEqual(self.hurry()['state'], 'held')
+        self.now += 1
+        self.event('incident_resolved', incident='crash1')
+        self.assertEqual(self.tick()['state'], 'soaking')
+        self.assertFalse(self.candidate()['now'])
+
+    def test_now_waits_after_a_serious_incident(self):
+        self.tick()
+        self.hurry()
+        self.now += 60
+        self.upkeep()
+        self.event('incident', id='bad', source='agent', severity='high', fanout_build=self.candidate()['build'])
+        self.event('job_end', caller='agent', harness='fake', outcome='ok')
+        self.assertIn('24 clean hours', self.tick()['reason'])
+
+    def test_now_with_nothing_new(self):
+        self.publish()
+        public = self.manifest()
+        self.assertEqual(self.hurry()['state'], 'public')
+        self.assertEqual(self.manifest(), public)
+
     def test_commit_after_hold_replaces_it(self):
         self.tick()
         self.crash()

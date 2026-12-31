@@ -91,6 +91,7 @@ Run these commands on `wsl2` with the publisher key.
 
 - Run `agent-ops release` or `agent-ops release status` to inspect the candidate and reason. Run `agent-ops devices` to check each receiver's build and state.
 - A new commit under any watched path clears a hold without an incident. If you resolved the reported incident, run `fanout incident resolve <id> --note "what changed"`. Once you resolve all blocking incidents, the publisher reinstalls the candidate and restarts the soak.
+- Run `agent-ops release now` to skip the wait for an urgent or already proven change. It switches to the newest commit on `main` and drops the 24 hours and the job count for that build only. The tests, its own maintenance run, one successful job outside upkeep, the crash check and the doctor check still apply. A serious incident brings the 24 hours back.
 - Run `agent-ops release revert` to sign the previous public bundle under a new revision. This requires two public releases. Receivers move back on their next sync. If a revert returns `waiting` while paused, it continues after `agent-ops resume`.
 - If the publisher reports `main was rewritten`, inspect the new history first. Run `agent-ops release accept-main` only if you trust the new tip.
 - Run `agent-ops pause` to hold settings, docs and releases on this device. Recovery still runs. You can still use `revert` and `accept-main`. Run `agent-ops resume` to continue.
