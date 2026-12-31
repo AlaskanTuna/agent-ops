@@ -1,0 +1,100 @@
+# Automatic release and docs sync
+
+A merge to `main` reaches every machine without a second approval. The publishing workstation runs each build first. It promotes the build only after a clean soak. Agent instructions and docs follow a shorter path of their own.
+
+Contents
+
+1.  [Goals](#goals)
+1.  [Trust and storage](#trust-and-storage)
+1.  [Release path](#release-path)
+1.  [Soak rules](#soak-rules)
+1.  [Docs path](#docs-path)
+1.  [Failures and notices](#failures-and-notices)
+1.  [Out of scope](#out-of-scope)
+
+## Goals
+
+- Merging a pull request is the only routine manual step.
+- Every device gets the exact bundle that soaked. Nothing is rebuilt after the soak.
+- A bad build never reaches a second device automatically. A device that fails its own check returns to its old build.
+- No cloud service. The job ledger, crash records and signing key are all on the publisher, so the publisher decides.
+
+## Trust and storage
+
+The publisher is the device labelled `wsl2`. It alone holds the signing key at `~/.config/agent-ops/maintenance/publisher`.
+
+| Item                               | Where it lives                                       | Signature namespace    |
+| ---------------------------------- | ---------------------------------------------------- | ---------------------- |
+| `policy.json`                      | Private policy repository                            | `agent-ops`            |
+| `release.json`                     | Private policy repository                            | `agent-ops-release`    |
+| `docs.json` and the files it lists | Private policy repository, files under `files/`      | `agent-ops-docs`       |
+| `agent-ops-<build>.tar.gz`         | Release asset `r<revision>` on the public repository | Hash in `release.json` |
+
+Separate namespaces stop one signed file from being served as another. Each file has its own `revision`. A receiver rejects a lower revision, and rejects changed content under the same revision.
+
+Agent instructions and docs never enter the public repository.
+
+## Release path
+
+1.  Every 30 minutes the publisher fetches `main` into its own clone. A commit counts only if it changes `fanout/` or `maintenance/` since the last public build.
+1.  It runs the full test suite in four parallel parts. A test file that fails runs once more alone. A second failure holds the release.
+1.  It runs `fanout/install/verify.sh` in sandbox mode, which uses fake workers and spends nothing.
+1.  It builds one bundle, records the failing `fanout doctor` checks as a baseline, waits until no fanout job is running, and installs the bundle on itself.
+1.  The soak runs under the rules below.
+1.  It uploads the bundle, then signs and pushes `release.json`. Each step can be repeated after a crash.
+1.  Each receiver verifies the signature, downloads the bundle, checks size and SHA-256, waits for idle fanout, installs, and checks itself.
+
+A receiver installs only the parts it already has. A device without fanout gets the maintenance part only.
+
+Merges during a soak wait. A commit newer than a held release replaces it at once.
+
+## Soak rules
+
+An incident counts only if its `fanout_build` equals the candidate's build ID and it is unresolved.
+
+| Signal during the soak                                                                                 | Result                                          |
+| ------------------------------------------------------------------------------------------------------ | ----------------------------------------------- |
+| Incident with `source=fanout`                                                                          | Hold, reinstall the last public build           |
+| `fanout doctor` check fails that passed at baseline                                                    | Hold, reinstall the last public build           |
+| Other incident: `high`, or `medium` with kind `tooling`, `dispatch` or `cost`                          | Restart the 24 h clock from the incident        |
+| Harness with 3 or more finished jobs and none `ok`, that had an `ok` job in the 7 days before the soak | Restart the 24 h clock from its last failed job |
+| 7 days since the start and the clock is still less than 24 h old                                       | Hold, reinstall the last public build           |
+| 24 h on the clock, and 10 finished jobs since the start                                                | Promote                                         |
+| 24 h on the clock, 72 h since the start, and at least one `ok` job                                     | Promote                                         |
+
+Jobs that end `rate_limited`, `quota_exhausted`, `credits_exhausted` or `auth_error` do not count towards the harness rule. Provider results never hold a release by themselves, because provider outages are common and say nothing about the build.
+
+A missing login is a setup message. It is not a crash and records no incident.
+
+A replay over the ledger from 19 November to 24 December 2026, with 141 start times, promoted 97% without help. The median was 38 h, the 90th percentile 68 h and the longest 93 h. The replay cannot cover failed tests or doctor checks.
+
+## Docs path
+
+The publisher owns these files. Other devices receive them.
+
+- `~/.agents/AGENTS.md` and `~/.agents/docs/*.md`
+- `~/.claude/CLAUDE.md` and `~/.claude/RTK.md`
+- Skills named in `~/.config/agent-ops/maintenance/doc-skills`, one per line
+
+Rules:
+
+- Publish automatically once every changed file has been still for 30 minutes.
+- Hold instead if gitleaks finds a secret or is missing, a local link is broken, a file is empty or over 200 KB, or more than 3 files disappear at once.
+- Replace the publisher's home directory with `@HOME@` in stored files. Each receiver writes its own home directory.
+- A receiver appends its own `~/.config/agent-ops/maintenance/local.md`, if present, to `AGENTS.md` and `CLAUDE.md`. Machine-specific notes live there and are never published.
+- A device takes part only after one `agent-ops adopt-docs`, which backs up the current files first.
+- After that, a managed file edited on the device stops the whole docs update and is reported. Nothing is overwritten. Files that the manifest does not list are never touched.
+
+## Failures and notices
+
+- Holds and failed devices appear as `RELEASE`, `DOCS` and `DEVICE` lines at the start of the next Claude Code session on the publisher.
+- To clear a held release, merge a fix, or run `fanout incident resolve` on the incident that caused it. Resolving reinstalls the candidate and restarts the clock.
+- `agent-ops release revert` signs the previous public bundle under a new revision. Devices then move back on their normal timer.
+- `systemctl --user stop agent-ops-release.timer` pauses new releases.
+- Policy, docs and release run separately on a receiver. A failure in one does not block the others.
+
+## Out of scope
+
+- Installing third-party skills on other devices. Their content is not signed. `agent-ops devices` reports the names that are missing.
+- `settings.json`, credentials, MCP servers, hooks and proxy routes.
+- Promotion while the publisher is off.
