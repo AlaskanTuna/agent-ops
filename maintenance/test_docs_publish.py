@@ -388,6 +388,41 @@ class PublishTests(unittest.TestCase):
                 self.edit(text)
                 self.held('a.md', 'missing.md')
 
+    def test_indented_fence_is_code(self):
+        self.edit('1. Step\n\n    ```js\n    a = 1\n\n    handlers[name](event)\n    ```\n')
+        self.assertEqual(self.publish()['state'], 'published')
+        self.edit('    ```\n    code\n    ```\n[x](missing.md)')
+        self.held('a.md', 'missing.md')
+
+    def test_secret_in_link_is_not_printed(self):
+        secret = 'gh' + 'p_' + string.ascii_letters[::2] + string.digits
+        self.edit(f'[x]({secret})')
+        result = self.publish()
+        self.assertEqual(result, {'state': 'held', 'reason': 'secret in agents/docs/a.md'})
+
+    def test_push_same_files_twice(self):
+        clone = self.home/'again'
+        self.assertEqual(self.publish()['state'], 'published')
+        self.run_cmd('git', 'clone', '-q', self.remote, clone)
+        for _ in range(2):
+            (clone/'release.json').write_bytes(b'one')
+            push(clone, {'release.json': b'one'}, 'Release')
+        self.assertEqual(self.read('release.json'), b'one')
+
+    def test_rejected_push_is_held_despite_edits(self):
+        self.assertEqual(self.publish()['state'], 'published')
+        hook = self.remote/'hooks/pre-receive'
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text('#!/bin/sh\nexit 1\n')
+        hook.chmod(0o755)
+        self.edit()
+        self.assertEqual(self.publish(2000)['state'], 'retry')
+        later = self.now + 2000 + 23 * 3600
+        self.doc.write_text('edited again')
+        os.utime(self.doc, (later, later))
+        self.assertEqual(self.publish(2000 + 23 * 3600)['state'], 'waiting')
+        self.assertEqual(self.publish(2000 + 86400)['state'], 'held')
+
     def test_future_mtime_still_checks_ctime(self):
         self.assertEqual(self.publish()['state'], 'published')
         self.edit()

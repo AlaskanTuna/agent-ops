@@ -87,10 +87,10 @@ def _links(data):
     fence = None
     for line in os.fsdecode(data).splitlines():
         if fence:
-            if re.fullmatch(r' {0,3}' + fence[0] + '{%d,}' % len(fence) + r'\s*', line):
+            if re.fullmatch(r'\s*' + fence[0] + '{%d,}' % len(fence) + r'\s*', line):
                 fence = None
             continue
-        start = re.match(r' {0,3}(`{3,}|~{3,})', line)
+        start = re.match(r'\s*(`{3,}|~{3,})', line)
         if start and (start[1][0] == '~' or '`' not in line[start.end():]):
             fence = start[1]
         else:
@@ -133,15 +133,10 @@ def check(files: dict[str, bytes], previous: dict, home: Path, third_party=()) -
     if removed > MAX_REMOVALS:
         return f'{removed} files removed'
     for key, data in files.items():
-        path = _source(home, key)
         if not data.strip():
             return f'empty file {key}'
         if len(data) > 200 * 1024:
             return f'file too large: {key}'
-        if key.endswith('.md'):
-            broken = _broken_link(data, path, home, files, third_party)
-            if broken:
-                return f'broken link in {key}: {broken}'
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         for key, data in files.items():
@@ -162,6 +157,12 @@ def check(files: dict[str, bytes], previous: dict, home: Path, third_party=()) -
                     return f'secret in {key}'
         if scan.returncode:
             return 'gitleaks failed for docs.json'
+    # A link reason quotes the doc, so it must follow the secret scan.
+    for key, data in files.items():
+        if key.endswith('.md'):
+            broken = _broken_link(data, _source(home, key), home, files, third_party)
+            if broken:
+                return f'broken link in {key}: {broken}'
     return None
 
 
@@ -180,8 +181,9 @@ def _git(cwd, *args):
 def push(clone: Path, files: dict[str, bytes | None], message: str,
          verify: Callable[[], None] | None = None) -> None:
     _git(clone, 'add', '-f', '--', *files)
-    _git(clone, '-c', 'user.name=Maintenance', '-c', 'user.email=maintenance',
-         'commit', '-m', message, '--', *files)
+    if _git(clone, 'diff', '--cached', '--name-only', '--', *files):
+        _git(clone, '-c', 'user.name=Maintenance', '-c', 'user.email=maintenance',
+             'commit', '-m', message, '--', *files)
     for name, intended in files.items():
         if intended is None:
             if _git(clone, 'ls-tree', 'HEAD', '--', name):
@@ -351,7 +353,8 @@ def tick(home: Path, cfg: Path, state: Path, now: float) -> dict:
                 atomic(record, json.dumps(saved).encode())
             if now - saved['retry_since'] >= 86400:
                 result['state'] = 'held'
-        elif result['state'] in ('current', 'waiting') and 'retry_since' in saved:
+        # Waiting proves the clone works, not the push.
+        elif result['state'] == 'current' and 'retry_since' in saved:
             del saved['retry_since']
             atomic(record, json.dumps(saved).encode())
         return result
