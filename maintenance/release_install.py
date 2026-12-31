@@ -73,11 +73,13 @@ def _run(home, *args, restoring=False):
                           start_new_session=True) as child:
         try:
             out, err = child.communicate(timeout=min(limit, timeout) if remaining else limit)
-        except BaseException:
+        except BaseException as error:
             try:
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            if isinstance(error, subprocess.TimeoutExpired) and remaining and timeout < limit:
+                raise _DeadlineExpired('install deadline') from error
             raise
         if child.returncode < 0:
             raise InterruptedError('child killed by signal')
@@ -207,12 +209,12 @@ def _restore(home, state, builds):
     agent, fanout = _targets(home, entry)
     attempts = builds.get('restoring', 0)
     exhausted = attempts >= 3
-    if not exhausted:
-        attempts += 1
-        builds['restoring'] = attempts
-        _save(path, builds)
     failure = InterruptedError('restore interrupted') if exhausted else None
     try:
+        if not exhausted:
+            builds['restoring'] = attempts + 1
+            _save(path, builds)
+            attempts += 1
         if not exhausted or not agent.parent.is_dir() or (fanout and not fanout.is_dir()):
             _extract(state/entry['archive'], lib, entry, restoring=True)
         if not exhausted and fanout and (fanout/'install.sh').exists():
@@ -224,27 +226,38 @@ def _restore(home, state, builds):
             _link(lib/'fanout/current', fanout)
         if agent.parent.is_dir():
             _link(home/'.local/bin/agent-ops', agent)
-    if (not agent.parent.is_dir() or (fanout and not fanout.is_dir())
-            or _links(home) != _resolved_targets(home, entry)):
+    actual, current = _links(home)
+    if (not agent.parent.is_dir() or actual != agent.resolve()
+            or (fanout and (not fanout.is_dir() or current != fanout.resolve()))):
         raise OSError('restore links incomplete')
+    result = release = None
     if failure:
+        if isinstance(failure, _DeadlineExpired) and not exhausted:
+            builds['restoring'] -= 1
+            _save(path, builds)
+            raise failure
         if attempts < 3:
             raise failure
-        release = _read(state/'release.json')
-        if release and release.get('build') == builds.get('pending', {}).get('build'):
-            release.update(state='rolled back', reason='restore ' + type(failure).__name__,
-                           attempts=attempts)
+        result = dict(state='rolled back', build=builds.get('pending', {}).get('build'),
+                      reason='restore ' + type(failure).__name__)
+        active = _read(state/'release.json')
+        if active and active.get('build') == result['build']:
+            # Preserve the limit across a crash between the two state writes.
+            release = dict(active, state='retry', attempts=attempts, reason=result['reason'])
             _save(state/'release.json', release)
     builds.pop('restoring', None)
     builds.pop('pending', None)
     _save(path, builds)
+    if release:
+        _save(state/'release.json', dict(release, **result))
+    return result
 
 
 def _rollback(home, state, leaving=None):
     builds = _builds(state)
     pending = builds.get('pending')
     if 'live' not in builds:
-        return None, False
+        return None, None
     live = builds['live']
     agent, current = _links(home)
     allowed = [_resolved_targets(home, live)]
@@ -254,26 +267,25 @@ def _rollback(home, state, leaving=None):
         actual = _snapshot(agent.parent, current, state)
         kept = dict(live=actual)
         if 'previous' in builds or pending:
-            kept['previous'] = builds.get('previous', live)
+            kept['previous'] = live if pending else builds['previous']
         _save(state/'builds.json', kept)
-        for key in ('live', 'pending'):
+        for key in ('previous', 'live', 'pending'):
             if key in builds and builds[key]['archive'] != kept.get('previous', {}).get('archive'):
                 (state/builds[key]['archive']).unlink(missing_ok=True)
-        return actual['build'], True
+        return actual['build'], dict(state='installed', build=actual['build'], reason='hand install kept')
 
     if not pending and leaving is None and not builds.get('restoring'):
-        return None, False
+        return None, None
     source = pending or live
     if leaving is not None and leaving not in (source['id'], source['build']):
-        return live['build'], False
+        return live['build'], None
     if not pending and not builds.get('restoring'):
         previous = builds.get('previous')
         if not previous or previous['id'] == live['id']:
-            return live['build'], False
+            return live['build'], None
         # Consume the previous entry. Repeating rollback cannot swap it back.
         builds = dict(live=previous, pending=live)
-    _restore(home, state, builds)
-    return builds['live']['build'], False
+    return builds['live']['build'], _restore(home, state, builds)
 
 
 def rollback(home: Path, state: Path, leaving: str) -> str:
@@ -284,14 +296,14 @@ def recover(home: Path, state: Path) -> str | None:
     return _rollback(home, state)[0]
 
 
-def _resume(home, state):
+def _resume(home, state, requested=None):
     _cleanup(home, state)
     try:
-        build, kept = _rollback(home, state)
+        _, result = _rollback(home, state)
     except Exception as error:
         return dict(state='retry', reason='restore ' + type(error).__name__)
-    if kept:
-        return dict(state='installed', build=build, reason='hand install kept')
+    if result and (result['state'] == 'installed' or (requested is not None and result['build'] == requested)):
+        return result
 
 
 def _validate_build(build):
@@ -330,7 +342,7 @@ def _failure(error):
 def install(archive: Path, build: str, home: Path, state: Path) -> dict:
     try:
         with _deadline():
-            return _resume(home, state) or _install(archive, build, home, state)
+            return _resume(home, state, build) or _install(archive, build, home, state)
     except BaseException as error:
         return dict(_failure(error), build=build)
 
@@ -417,18 +429,20 @@ def _activate(home, state, archive, builds, candidate):
 def _activation_failure(home, state, candidate, step, error, activating):
     build = candidate['build']
     reason = step + ' failed'
+    count = not isinstance(error, _DeadlineExpired) and (
+        activating or (step != 'baseline' and isinstance(error, subprocess.TimeoutExpired)))
     if activating:
         try:
-            actual, kept = _rollback(home, state, candidate['id'])
-            if kept and isinstance(error, Exception):
-                return dict(state='installed', build=actual, reason='hand install kept')
+            _, result = _rollback(home, state, candidate['id'])
+            if result and isinstance(error, Exception):
+                return result
         except Exception as failure:
             if isinstance(error, (SystemExit, KeyboardInterrupt)):
                 raise error from failure
-            return dict(state='retry', build=build, reason='restore ' + type(failure).__name__)
+            return dict(state='retry', build=build, reason='restore ' + type(failure).__name__,
+                        count=count)
     if isinstance(error, subprocess.CalledProcessError) and error.returncode > 0 or isinstance(error, ValueError):
         return dict(state='rolled back', build=build, reason=reason)
-    count = activating or (step != 'baseline' and isinstance(error, subprocess.TimeoutExpired))
     return dict(_failure(error), build=build, count=count)
 
 
@@ -497,6 +511,11 @@ def _sync(repo, home, state):
     if not fresh and active['state'] not in ('waiting', 'retry'):
         return active
     attempts = 0 if fresh else active.get('attempts', 0)
+    if attempts >= 3:
+        # Recovery has now cleared the pending activation.
+        active['state'] = 'rolled back'
+        _save(path, active)
+        return active
     build = manifest['build']
     revision = manifest['revision']
     name = 'agent-ops-' + build + '.tar.gz'
@@ -520,7 +539,7 @@ def _sync(repo, home, state):
         result = dict(_failure(error), build=build)
     if result.pop('count', False) and result['state'] == 'retry':
         attempts += 1
-        if attempts >= 3:
+        if attempts >= 3 and 'pending' not in _builds(state):
             result['state'] = 'rolled back'
     result.update(revision=revision, sha=sha, attempts=attempts)
     _save(path, result)

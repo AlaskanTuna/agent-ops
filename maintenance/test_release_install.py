@@ -736,6 +736,119 @@ truncate -s 20971521 "$2" """)
         self.assertEqual(release.rollback(self.home, self.state, 'next'), 'old')
         self.assert_old()
 
+    def test_install_stops_after_three_failed_restores(self):
+        script(self.current/'install.sh', 'exit 1')
+        script(self.src/'fanout/install.sh', 'exit 1')
+        self.bundle()
+        self.assertEqual(self.install(), 'retry')
+        self.assertEqual(self.install(), 'retry')
+        result = release.install(self.archive, 'new', self.home, self.state)
+        self.assertEqual(result['state'], 'rolled back')
+        self.assertIn('restore', result['reason'])
+        self.assert_old()
+        self.assertIsNone(release.recover(self.home, self.state))
+        script(self.src/'fanout/install.sh', 'exit 0')
+        self.bundle()
+        self.assertEqual(release.install(self.archive, 'next', self.home, self.state)['state'], 'installed')
+        self.assertEqual(self.current.resolve().name, 'next')
+
+    def test_restore_count_save_failure_moves_links(self):
+        path = self.pending()
+        with patch.object(release, '_save', side_effect=OSError('full')):
+            self.assertEqual(self.install(), 'retry')
+        self.assert_old()
+        self.assertIn('pending', json.loads(path.read_bytes()))
+
+    def test_failed_first_restore_counts_once_per_activation(self):
+        script(self.src/'fanout/install.sh', 'exit 1')
+        self.bundle()
+        repo = self.repo()
+        original = release._extract
+        def extract(*args, **kwargs):
+            if kwargs.get('restoring'):
+                raise OSError('full')
+            return original(*args, **kwargs)
+        path = self.state/'builds.json'
+        for attempt in range(1, 4):
+            if attempt > 1:
+                self.assertEqual(release.recover(self.home, self.state), 'old')
+            with patch.object(release, '_extract', extract):
+                result = release.sync(repo, self.home, self.state)
+            self.assertEqual(result['state'], 'retry')
+            self.assertEqual(result['attempts'], attempt)
+            self.assertIn('pending', json.loads(path.read_bytes()))
+        result = release.sync(repo, self.home, self.state)
+        self.assertEqual(result['state'], 'rolled back')
+        self.assertNotIn('pending', json.loads(path.read_bytes()))
+        self.assert_old()
+        self.assertEqual(self.download.call_count, 3)
+
+    def test_restore_maintenance_only_keeps_added_fanout(self):
+        self.device('later', fanout=False)
+        self.assertEqual(self.install(), 'installed')
+        script(self.lib/'fanout/manual/fanout', 'exit 0')
+        self.current.symlink_to(self.lib/'fanout/manual')
+        self.assertEqual(release.recover(self.home, self.state), 'manual')
+        self.assertEqual(release.rollback(self.home, self.state, 'manual'), 'initial')
+        self.assertEqual(self.agent.resolve(), self.old)
+        self.assertEqual(self.current.resolve().name, 'manual')
+        self.assertNotIn('pending', json.loads((self.state/'builds.json').read_bytes()))
+
+    def test_hand_install_keeps_last_live_while_pending(self):
+        self.assertEqual(self.install(), 'installed')
+        path = self.state/'builds.json'
+        builds = json.loads(path.read_bytes())
+        self.assertEqual(release.install(self.archive, 'next', self.home, self.state)['state'], 'installed')
+        builds['pending'] = json.loads(path.read_bytes())['live']
+        path.write_text(json.dumps(builds))
+        self.manual()
+        self.assertEqual(release.recover(self.home, self.state), 'manual')
+        self.assertEqual(json.loads(path.read_bytes())['previous'], builds['live'])
+        self.assertEqual(release.rollback(self.home, self.state, 'manual'), 'new')
+        self.assertEqual(self.current.resolve().name, 'new')
+
+    def test_shortened_step_timeout_does_not_count(self):
+        for step in ('maintenance/maintain.py', 'fanout/install.sh'):
+            with self.subTest(step=step):
+                self.device(Path(step).name)
+                command = self.src/step
+                original = command.read_text()
+                script(command, 'sleep 5')
+                self.bundle()
+                command.write_text(original)
+                with patch('signal.getitimer', return_value=(20.1, 0)):
+                    result = release.sync(self.repo(), self.home, self.state)
+                self.assertEqual(result['state'], 'retry')
+                self.assertEqual(result['attempts'], 0)
+                self.assert_old()
+
+    def test_shortened_restore_timeout_does_not_count(self):
+        script(self.current/'install.sh', 'sleep 5')
+        path = self.pending()
+        with patch('signal.getitimer', return_value=(0.1, 0)):
+            self.assertEqual(self.install(), 'retry')
+        self.assert_old()
+        self.assertEqual(json.loads(path.read_bytes()).get('restoring', 0), 0)
+
+    def test_restore_must_clear_pending_before_recording_rollback(self):
+        script(self.current/'install.sh', 'exit 1')
+        script(self.src/'fanout/install.sh', 'exit 1')
+        self.bundle()
+        repo = self.repo()
+        for _ in range(2):
+            self.assertEqual(release.sync(repo, self.home, self.state)['state'], 'retry')
+        save = release._save
+        def fail_clear(path, data):
+            if path.name == 'builds.json' and 'pending' not in data:
+                raise OSError('full')
+            save(path, data)
+        with patch.object(release, '_save', fail_clear):
+            self.assertEqual(release.sync(repo, self.home, self.state)['state'], 'retry')
+        self.assertIn('pending', json.loads((self.state/'builds.json').read_bytes()))
+        self.assertEqual(json.loads((self.state/'release.json').read_bytes())['state'], 'retry')
+        self.assertEqual(release.sync(repo, self.home, self.state)['state'], 'rolled back')
+        self.assert_old()
+
     def test_completed_restore_failure_is_final(self):
         script(self.current/'install.sh', 'exit 2')
         repo = self.repo()
