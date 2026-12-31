@@ -11,12 +11,20 @@ def at(hours):
     return datetime(2026, 11, 19, tzinfo=timezone.utc) + timedelta(hours=hours)
 
 
+def stamp(hours):
+    return at(hours).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+
+
+def resolution(hours, incident_id):
+    return dict(event='incident_resolved', ts=stamp(hours), incident=incident_id)
+
+
 def job(hours, harness='regular', outcome='ok'):
-    return dict(event='job_end', ts=at(hours).isoformat(), harness=harness, outcome=outcome)
+    return dict(event='job_end', ts=stamp(hours), harness=harness, outcome=outcome)
 
 
 def incident(hours, severity='high', kind='other', source='agent', build='this'):
-    return dict(event='incident', ts=at(hours).isoformat(), id=str(hours),
+    return dict(event='incident', ts=stamp(hours), id=str(hours),
                 fanout_build=build, severity=severity, kind=kind, source=source)
 
 
@@ -32,7 +40,7 @@ class SoakTest(unittest.TestCase):
         if crash_build:
             events.append(incident(12, source='fanout', build=crash_build))
             if resolved:
-                events.append(dict(event='incident_resolved', ts=at(13).isoformat(), incident='12'))
+                events.append(resolution(13, '12'))
         if high_at is not None:
             events.append(incident(high_at))
         if failed_harness:
@@ -44,6 +52,53 @@ class SoakTest(unittest.TestCase):
         if clock is not None:
             self.assertEqual(result.clock, at(clock))
         return result
+
+    def test_ledger_timestamp(self):
+        self.assertEqual(job(0)['ts'], '2026-11-19T00:00:00.000Z')
+        self.assertEqual(incident(0)['ts'], '2026-11-19T00:00:00.000Z')
+
+    def test_crashes_ignore_job_dates(self):
+        old = incident(-3, source='fanout')
+        future = incident(25, source='fanout')
+        for events, kind, ids in (
+            ([old], 'hold', ['-3']),
+            ([old, resolution(-2, '-3')], 'promote', []),
+            ([old, future, resolution(-2, '-3')], 'hold', ['25']),
+            ([future], 'hold', ['25']),
+            ([old, resolution(26, '-3')], 'promote', []),
+        ):
+            with self.subTest(events=events):
+                self.assertEqual(self.check(24, 10, kind, extra=events).incidents, ids)
+
+    def test_incident_clock_bounds(self):
+        self.assertEqual(self.check(24, 10, 'wait', previous=12, high_at=3, clock=12).incidents, [])
+
+    def test_future_incident_caps_at_now(self):
+        self.check(24, 10, 'wait', high_at=25, clock=24)
+
+    def test_malformed_jobs_and_resolutions(self):
+        crash = incident(2, source='fanout')
+        for event, fields in ((job(1), ('ts', 'harness', 'outcome')),
+                              (resolution(3, '2'), ('ts', 'incident'))):
+            for field in fields:
+                broken = event.copy()
+                del broken[field]
+                with self.subTest(event=event, field=field):
+                    if event['event'] == 'job_end':
+                        self.check(24, 9, 'wait', extra=[broken])
+                    else:
+                        self.check(24, 10, 'hold', extra=[crash, broken])
+        self.check(24, 9, 'wait', extra=[dict(job(1), ts='bad')])
+        self.check(24, 10, 'hold', extra=[crash, dict(resolution(3, '2'), ts='bad')])
+
+    def test_malformed_crash_still_holds(self):
+        self.check(24, 10, 'hold', extra=[dict(incident(2, source='fanout'), ts='bad')])
+
+    def test_harness_named_on_restart_and_hold(self):
+        for now, kind in ((24, 'wait'), (168, 'hold')):
+            with self.subTest(now=now):
+                result = self.check(now, 10, kind, failed_harness=3, failed_at=now - 1)
+                self.assertIn('failed', result.reason)
 
     def test_boundaries(self):
         self.check(now=23.9, jobs=10, kind='wait')
@@ -100,8 +155,14 @@ class SoakTest(unittest.TestCase):
         self.check(168, 10, 'promote', previous=144)
 
     def test_ten_finished_since_start(self):
-        self.check(24, 9, 'wait', extra=[job(-1), job(25), dict(event='job_start', ts=at(1).isoformat())])
-        self.check(24, 10, 'promote', ok=0)
+        self.check(24, 9, 'wait', extra=[job(-1), job(25), dict(event='job_start', ts=stamp(1))])
+        self.check(24, 10, 'wait', ok=0, extra=[job(-1, 'other'), job(25)])
+        self.check(24, 10, 'promote', ok=1)
+
+    def test_upkeep_success_only_counts_for_the_72_hour_route(self):
+        upkeep = dict(job(10), caller='upkeep')
+        self.check(24, 9, 'wait', ok=0, extra=[upkeep])
+        self.check(72, 9, 'promote', ok=0, extra=[upkeep])
 
     def test_low_volume_needs_success_and_clean_clock(self):
         self.check(72, 1, 'wait', ok=0, extra=[job(-1)])

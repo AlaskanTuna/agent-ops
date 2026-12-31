@@ -59,7 +59,7 @@ An incident counts only if its `fanout_build` equals the candidate's build ID an
 | Other incident: `high`, or `medium` with kind `tooling`, `dispatch` or `cost`                          | Restart the 24 h clock from the incident        |
 | Harness with 3 or more finished jobs and none `ok`, that had an `ok` job in the 7 days before the soak | Restart the 24 h clock from its last failed job |
 | 7 days since the start and the clock is still less than 24 h old                                       | Hold, reinstall the last public build           |
-| 24 h on the clock, and 10 finished jobs since the start                                                | Promote                                         |
+| 24 h on the clock, 10 jobs finished since start, at least one `ok` with `caller` other than `upkeep`   | Promote                                         |
 | 24 h on the clock, 72 h since the start, and at least one `ok` job                                     | Promote                                         |
 
 Jobs that end `rate_limited`, `quota_exhausted`, `credits_exhausted` or `auth_error` do not count towards the harness rule. Provider results never hold a release by themselves, because provider outages are common and say nothing about the build.

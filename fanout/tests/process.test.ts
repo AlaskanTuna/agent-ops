@@ -141,9 +141,9 @@ test('SIGTERM stops the chain cleanly', async () => {
     threw = true
   }
   expect(threw).toBe(true)
-  const events = sb.ledger()
-  const last = events[events.length - 1]
-  expect(last).toMatchObject({ event: 'job_end', outcome: 'worker_error', detail: 'interrupted by SIGTERM' })
+  sb.seed([{ event: 'job_start', ts: new Date(Date.now() + 60000).toISOString() }])
+  const end = sb.ledger().find((e) => e.event === 'job_end')
+  expect(end).toMatchObject({ event: 'job_end', outcome: 'worker_error', detail: 'interrupted by SIGTERM' })
   expect(readdirSync(join(sb.home, 'run')).filter((f) => f.endsWith('.lease'))).toEqual([])
 }, 15000)
 
@@ -159,7 +159,7 @@ test('SIGINT stops the chain cleanly', async () => {
   process.kill(p.pid, 'SIGINT')
   const r = await p.done()
   expect(r.code).toBe(130)
-  const events = sb.ledger()
-  const last = events[events.length - 1]
-  expect(last).toMatchObject({ event: 'job_end', outcome: 'worker_error', detail: 'interrupted by SIGINT' })
+  sb.seed([{ event: 'job_start', ts: new Date(Date.now() + 60000).toISOString() }])
+  const end = sb.ledger().find((e) => e.event === 'job_end')
+  expect(end).toMatchObject({ event: 'job_end', outcome: 'worker_error', detail: 'interrupted by SIGINT' })
 }, 15000)

@@ -808,7 +808,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         }
       }
       const endTs = nowMs()
-      const virtual = process.env.FANOUT_NOW || (waited && process.env.FANOUT_NO_SLEEP === '1')
+      const virtual = process.env.FANOUT_NOW
       const durationS = Math.round(virtual ? endTs - startTs : performance.now() - startMono) / 1000
       if (signal) {
         const detail = `interrupted by ${signal}`
