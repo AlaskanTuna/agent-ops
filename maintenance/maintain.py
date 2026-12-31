@@ -389,9 +389,10 @@ def local(host, args):
         if args.action in (None, 'status'):
             candidate = release_publish.status(STATE)
             return dict(candidate, state=candidate.get('status', 'current'))
-        run = release_publish.revert if args.action == 'revert' else release_publish.accept_main
+        run = {'revert': release_publish.revert, 'now': release_publish.hurry,
+               'accept-main': release_publish.accept_main}[args.action]
         result = run(HOME, CFG, STATE, int(time.time()))
-        if args.action == 'revert':
+        if args.action in ('revert', 'now'):
             with (STATE/'lock').open('a') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 refresh_units()
@@ -524,7 +525,7 @@ def main():
     os.environ['PATH'] = os.pathsep.join(paths+['/usr/local/bin','/usr/bin','/bin'])
     parser = argparse.ArgumentParser()
     parser.add_argument('command', choices=['recover-build','release','adopt-docs','selftest','pause','resume','skills','optimize','review','devices','doctor','sync','upkeep','rollback'])
-    parser.add_argument('action', nargs='?', choices=['status', 'revert', 'accept-main'])
+    parser.add_argument('action', nargs='?', choices=['status', 'now', 'revert', 'accept-main'])
     hosts = HOSTS + workstations()
     parser.add_argument('--device', choices=hosts)
     for option in ('all','due','dry-run','deep','local','offline','json','check','report'):

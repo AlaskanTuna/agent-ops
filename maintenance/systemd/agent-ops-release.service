@@ -8,6 +8,10 @@ Environment=PATH=%h/.local/bin:%h/.agents/bin:%h/.bun/bin:/usr/local/bin:/usr/bi
 WorkingDirectory=%h
 UMask=0077
 Nice=10
+# A runaway test is killed alone and fails. It cannot use up the workstation's memory.
+MemoryMax=5G
+MemorySwapMax=1G
+OOMPolicy=continue
 TimeoutStartSec=20min
 TimeoutStopSec=15s
 ExecStart=/bin/sh -c 'exec /usr/bin/python3 -IB "$(dirname "$(readlink -f "%h/.local/bin/agent-ops")")/releaser.py" tick'
