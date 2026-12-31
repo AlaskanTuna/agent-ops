@@ -117,3 +117,13 @@ export function readEvents(sinceMs: number): FanoutEvent[] {
   }
   return out
 }
+
+/**
+ * Order one chain's starts. The attempt number leads, because the wall clock can
+ * step back between attempts (WSL does this) and would then swap them.
+ */
+export function byAttempt(a: FanoutEvent, b: FanoutEvent): number {
+  if (typeof a.attempt === 'number' && typeof b.attempt === 'number' && a.attempt !== b.attempt)
+    return a.attempt - b.attempt
+  return String(a.ts).localeCompare(String(b.ts)) || String(a.id).localeCompare(String(b.id))
+}

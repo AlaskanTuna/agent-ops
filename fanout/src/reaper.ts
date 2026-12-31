@@ -4,7 +4,7 @@ import { adapterFor } from './adapters'
 import { billableCostAsync, type Estimate } from './cost'
 import { loadCatalog } from './catalog'
 import { LEDGER_WINDOW_MS, nowIso, nowMs } from './clock'
-import { appendEvent, readEvents } from './events'
+import { appendEvent, byAttempt, readEvents } from './events'
 import { killGroup, readStartTicks } from './exec'
 import { type LeaseData } from './lease'
 import { dataDir, runDir } from './paths'
@@ -57,9 +57,7 @@ function isStale(data: LeaseData): boolean {
 async function closeOrphan(root: string): Promise<string | undefined> {
   const now = nowMs()
   const events = readEvents(now - LEDGER_WINDOW_MS)
-  const starts = events
-    .filter((e) => e.event === 'job_start' && String(e.root ?? e.job) === root)
-    .sort((a, b) => String(a.ts).localeCompare(String(b.ts)) || String(a.id).localeCompare(String(b.id)))
+  const starts = events.filter((e) => e.event === 'job_start' && String(e.root ?? e.job) === root).sort(byAttempt)
   if (starts.length === 0) return undefined
   const last = starts[starts.length - 1]
   const lastJob = String(last.job)

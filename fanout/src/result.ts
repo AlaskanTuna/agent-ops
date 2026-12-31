@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { formatUsd, type CostLine } from './cost'
 import { loadCatalog } from './catalog'
 import { LEDGER_WINDOW_MS, nowMs } from './clock'
-import { readEvents, type FanoutEvent } from './events'
+import { byAttempt, readEvents, type FanoutEvent } from './events'
 import { dataDir } from './paths'
 
 export { type CostLine }
@@ -135,9 +135,7 @@ export function renderBlock(arg: string | LiveBlockInput, extra?: RenderExtra): 
  */
 function renderLedgerBlock(root: string, extra?: RenderExtra): string | undefined {
   const events = readEvents(nowMs() - LEDGER_WINDOW_MS)
-  const starts = events
-    .filter((e) => e.event === 'job_start' && String(e.root ?? e.job) === root)
-    .sort((a, b) => String(a.ts).localeCompare(String(b.ts)) || String(a.id).localeCompare(String(b.id)))
+  const starts = events.filter((e) => e.event === 'job_start' && String(e.root ?? e.job) === root).sort(byAttempt)
   if (starts.length === 0) {
     const live = extra?.live
     if (!live) return undefined
