@@ -1,14 +1,19 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from docs_sync import render, sync, target
 
 
 class DocsTests(unittest.TestCase):
     def setUp(self):
+        self.new_device()
+
+    def new_device(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
@@ -141,3 +146,144 @@ class DocsTests(unittest.TestCase):
         path.chmod(0o600)
         self.sync(adopt=True)
         self.assertEqual(path.stat().st_mode & 0o777, 420)
+
+    def test_interrupted_sync(self):
+        for operation in ('replace', 'unlink', 'adopt'):
+            for retry in ('same', 'newer', 'edit'):
+                with self.subTest(operation=operation, retry=retry):
+                    self.new_device()
+                    adopt = operation == 'adopt'
+                    if not adopt:
+                        self.sync(adopt=True)
+                        self.release(2, both_changed=True, remove=operation == 'unlink')
+                    key = 'agents/AGENTS.md' if adopt else 'agents/docs/a.md'
+                    path = target(key, self.home)
+                    replace, unlink = os.replace, Path.unlink
+
+                    def interrupt_replace(src, dest):
+                        replace(src, dest)
+                        if dest == path:
+                            raise InterruptedError
+
+                    def interrupt_unlink(dest, **kwargs):
+                        unlink(dest, **kwargs)
+                        if dest == path:
+                            raise InterruptedError
+
+                    with patch('os.replace', interrupt_replace), patch.object(Path, 'unlink', interrupt_unlink):
+                        with self.assertRaises(InterruptedError):
+                            self.sync(adopt=adopt)
+                    if retry == 'edit':
+                        self.edit(key, 'mine')
+                        result = self.sync()
+                        self.assertEqual((result['state'], result['conflicts']), ('held', [key]))
+                        self.assertEqual(self.read(key), 'mine')
+                        continue
+                    if retry == 'newer':
+                        self.release(3, both_changed=adopt)
+                        (self.cfg/'local.md').write_bytes(b'new note')
+                    self.assertEqual(self.sync()['state'], 'adopted' if adopt else 'applied')
+                    self.assertEqual(self.sync()['state'], 'current')
+                    self.assertEqual(path.exists(), key in self.data)
+                    for name, data in self.data.items():
+                        expected = render(name, data, self.home, (self.cfg/'local.md').read_bytes())
+                        self.assertEqual(target(name, self.home).read_bytes(), expected)
+                    if key in self.data:
+                        self.edit(key, 'mine')
+                        self.assertEqual(self.sync()['state'], 'held')
+
+    def test_new_file_collision_and_deleted_managed_file_hold(self):
+        self.release(1, remove=True)
+        self.sync(adopt=True)
+        self.release(2)
+        self.edit('agents/docs/a.md', 'mine')
+        target('agents/docs/b.md', self.home).unlink()
+        result = self.sync()
+        self.assertEqual(result['state'], 'held')
+        self.assertEqual(result['conflicts'], ['agents/docs/a.md', 'agents/docs/b.md'])
+        self.assertEqual(self.read('agents/docs/a.md'), 'mine')
+
+    def test_already_rendered_update_is_current_on_disk(self):
+        self.sync(adopt=True)
+        self.release(2, both_changed=True)
+        self.edit('agents/docs/a.md', 'a2')
+        result = self.sync()
+        self.assertEqual((result['state'], result['changes']), ('applied', ['agents/docs/b.md']))
+
+    def test_edit_during_apply_stops_replace_and_unlink(self):
+        for remove in (False, True):
+            with self.subTest(remove=remove):
+                self.new_device()
+                self.sync(adopt=True)
+                self.release(2, both_changed=True, remove=remove)
+                (self.cfg/'local.md').write_bytes(b'changed')
+                key = 'agents/docs/a.md'
+                replace = os.replace
+
+                def edit_after_first_write(src, dest):
+                    replace(src, dest)
+                    if dest == self.agents:
+                        self.edit(key, 'mine')
+
+                with patch('os.replace', edit_after_first_write):
+                    result = self.sync()
+                self.assertEqual((result['state'], result['conflicts']), ('held', [key]))
+                self.assertEqual(self.read(key), 'mine')
+                self.assertEqual(self.read('agents/docs/b.md'), 'b1')
+                self.assertEqual(self.sync()['state'], 'held')
+                self.edit(key, 'a1')
+                self.assertEqual(self.sync()['state'], 'applied')
+
+    def test_failed_harness_retries_until_success(self):
+        script = self.home/'.agents/bin/sync-harnesses.sh'
+        script.parent.mkdir()
+        script.write_text('#!/bin/sh\necho run >> "$0.log"\necho output\necho error >&2\nexit 1\n')
+        script.chmod(0o700)
+        result = self.sync(adopt=True)
+        self.assertEqual((result['state'], result['harness_error']), ('adopted', True))
+        self.assertTrue(self.sync()['harness_error'])
+        script.write_text('#!/bin/sh\necho success >> "$0.log"\n')
+        result = self.sync()
+        self.assertEqual(result['state'], 'current')
+        self.assertNotIn('harness_error', result)
+        self.sync()
+        self.assertEqual(script.with_suffix('.sh.log').read_text(), 'run\nrun\nsuccess\n')
+
+    def test_whole_skill_paths(self):
+        key = 'agents/skills/demo.v2/assets/sample file.json'
+        path = self.home/('.' + key)
+        self.assertEqual(target(key, self.home), path)
+        path.mkdir(parents=True)
+        for invalid in ('demo.v2/assets/sample file.json', 'demo/.hidden', '.demo/file', 'demo/.dir/file', 'demo//file',
+                        'demo/../file', 'demo/file\\name', 'demo/'):
+            with self.assertRaisesRegex(ValueError, 'unsafe path'):
+                target('agents/skills/' + invalid, self.home)
+
+    def test_third_party_names_are_paths_only(self):
+        self.manifest['third_party'] = ['vendor:demo.v2', 'other.skill']
+        self.assertEqual(self.sync(dry=True)['missing_skills'], ['other.skill', 'vendor:demo.v2'])
+        for name in ('', '.', '..', '../bad', '/bad', 'a/../bad', 'a\\bad', 'a\x00bad'):
+            self.manifest['third_party'] = [name]
+            with self.assertRaisesRegex(ValueError, 'schema'):
+                self.sync(dry=True)
+
+    def test_disk_pressure_before_adoption(self):
+        with patch('shutil.disk_usage') as usage:
+            usage.return_value.free = 32 * 1024**2 - 1
+            with self.assertRaisesRegex(ValueError, '^disk pressure$'):
+                self.sync(adopt=True)
+            self.assertFalse(any(self.state.iterdir()))
+            self.assertEqual(self.agents.read_text(), 'old\n')
+            usage.return_value.free += 1
+            self.assertEqual(self.sync(adopt=True)['state'], 'adopted')
+
+    def test_created_directories_and_unlinks_flush_parents(self):
+        with patch('files.flush') as flush:
+            self.sync(adopt=True)
+            flush.assert_any_call(self.agents.parent)
+            flush.assert_any_call(self.agents.parent/'backups')
+            flush.reset_mock()
+            self.release(2, remove=True)
+            self.sync()
+            flush.assert_any_call(self.agents.parent/'docs')
+            flush.assert_any_call(self.state)
