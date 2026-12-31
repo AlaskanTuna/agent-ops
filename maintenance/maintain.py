@@ -12,11 +12,11 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from files import atomic, flush
 from inventory import collect
 from probes import tick
 from policy import render
@@ -54,28 +54,6 @@ def profile(host):
         return host
     require(host in workstations(), 'unregistered workstation')
     return 'wsl2'
-
-
-def atomic(path, data, mode=0o600):
-    fd, name = tempfile.mkstemp(dir=path.parent)
-    try:
-        with os.fdopen(fd, 'wb') as f:
-            os.fchmod(fd, mode)
-            f.write(data)
-            f.flush()
-            os.fsync(fd)
-        os.replace(name, path)
-        flush(path.parent)
-    finally:
-        Path(name).unlink(missing_ok=True)
-
-
-def flush(directory):
-    fd = os.open(directory, os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def save(name, obj):
