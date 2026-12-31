@@ -27,6 +27,15 @@ def _event_time(event):
     return ts if ts.tzinfo else None
 
 
+def maintenance(candidate, upkeep, now):
+    stamp = upkeep.get('time', 0)
+    if (upkeep.get('build') == candidate['build']
+            and _time(candidate['started']).timestamp() < stamp
+            and 0 <= now - stamp <= 3*3600):
+        return None
+    return candidate.get('missing_since') or now
+
+
 def decide(candidate: dict, events: list[dict], now: datetime, doctor_new: list[str]) -> Decision:
     started = _time(candidate['started'])
     saved_clock = clock = _time(candidate['clock'])

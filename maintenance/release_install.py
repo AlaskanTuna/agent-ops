@@ -11,6 +11,7 @@ import signal
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.request
 import uuid
 from urllib.parse import urlsplit
@@ -160,8 +161,30 @@ def _extract(archive, lib, entry, restoring=False):
                 flush(dest.parent)
 
 
+class Damaged(Exception):
+    pass
+
+
 def _read(path):
-    return json.loads(path.read_bytes()) if path.exists() else {}
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_bytes())
+        if not isinstance(data, dict):
+            raise ValueError
+        if path.name == 'upkeep.json' and not {'build', 'time'} <= data.keys():
+            raise ValueError
+        if path.name == 'candidate.json' and not isinstance(data.get('status'), str):
+            raise ValueError
+        if path.name == 'published.json' and any(not isinstance(data.get(k, {}), dict)
+                                                 for k in ('public', 'previous')):
+            raise ValueError
+        for key in ('revision', 'attempts', 'retry_since', 'restoring', 'time', 'since', 'highest', 'reserved'):
+            if key in data and type(data[key]) not in (float, int):
+                raise ValueError
+        return data
+    except (ValueError, RecursionError) as error:
+        raise Damaged('damaged ' + path.name) from error
 
 
 def _save(path, data):
@@ -184,8 +207,16 @@ def _snapshot(maintenance, fanout, state):
 def _builds(state):
     builds = _read(state/'builds.json')
     for key in ('live', 'previous', 'pending'):
+        if key in builds and (not isinstance(builds[key], dict)
+                              or not {'maintenance', 'fanout', 'archive', 'build'} <= builds[key].keys()):
+            raise Damaged('damaged builds.json')
         if key in builds and 'id' not in builds[key]:
             builds[key]['id'] = uuid.uuid4().hex
+    if 'probation' in builds:
+        probation = builds['probation']
+        if (not isinstance(probation, dict) or type(probation.get('failures', 0)) is not int
+                or not {'build', 'previous'} <= probation.keys()):
+            raise Damaged('damaged builds.json')
     return builds
 
 
@@ -254,6 +285,7 @@ def _restore(home, state, builds):
     builds.pop('pending', None)
     _save(path, builds)
     if release:
+        release.pop('retry_since', None)
         _save(state/'release.json', dict(release, **result))
     return result
 
@@ -301,10 +333,31 @@ def recover(home: Path, state: Path) -> str | None:
     return _rollback(home, state)[0]
 
 
+def recover_build(home, state):
+    builds = _builds(state)
+    probation = builds.get('probation')
+    if not probation:
+        return dict(state='current')
+    probation['failures'] = probation.get('failures', 0) + 1
+    _save(state/'builds.json', builds)
+    if probation['failures'] < 3:
+        return dict(state='probation')
+    active = _read(state/'release.json')
+    _, kept = _rollback(home, state, probation['build'])
+    if kept and kept['state'] == 'installed':
+        return kept
+    result = dict(active, state='rolled back', build=probation['build'], reason='upkeep failed')
+    result.pop('retry_since', None)
+    _save(state/'release.json', result)
+    return result
+
+
 def _resume(home, state, requested=None):
     _cleanup(home, state)
     try:
         _, result = _rollback(home, state)
+    except Damaged:
+        raise
     except Exception as error:
         return dict(state='retry', reason='restore ' + type(error).__name__)
     if result and (result['state'] == 'installed' or (requested is not None and result['build'] == requested)):
@@ -334,7 +387,13 @@ def _remove_dirs(parent, pattern):
             shutil.rmtree(stray)
 
 
+class ActivationTerminated(SystemExit):
+    pass
+
+
 def _failure(error):
+    if isinstance(error, Damaged):
+        return dict(state='held', reason=str(error))
     if isinstance(error, (SystemExit, KeyboardInterrupt)):
         raise error
     if isinstance(error, _DeadlineExpired):
@@ -382,9 +441,9 @@ def _install(archive, build, home, state):
     result = _activate(home, state, archive, builds, candidate)
     if result:
         return result
-    for old in builds.values():
-        if old['archive'] not in (name, live['archive']):
-            (state/old['archive']).unlink(missing_ok=True)
+    old = builds.get('previous')
+    if old and old['archive'] not in (name, live['archive']):
+        (state/old['archive']).unlink(missing_ok=True)
     return dict(state='installed', build=build)
 
 
@@ -428,8 +487,11 @@ def _activate(home, state, archive, builds, candidate):
             step = 'doctor'
             if doctor_failures(home) - baseline:
                 raise ValueError('doctor regression')
+        previous = builds['live']
+        _link(lib/'previous', lib/'maintenance'/previous['maintenance'])
         _link(home/'.local/bin/agent-ops', maintain)
-        _save(path, dict(previous=builds['live'], live=candidate))
+        probation = dict(build=build, previous=previous['maintenance'])
+        _save(path, dict(previous=previous, live=candidate, probation=probation))
     except BaseException as error:
         result = _activation_failure(home, state, candidate, step, error, activating)
         if result['state'] == 'rolled back' and candidate['archive'] != builds.get('previous', {}).get('archive'):
@@ -443,6 +505,8 @@ def _activation_failure(home, state, candidate, step, error, activating):
     count = not isinstance(error, _DeadlineExpired) and (
         activating or (step != 'baseline' and isinstance(error, subprocess.TimeoutExpired)))
     if activating:
+        if isinstance(error, SystemExit) and error.code == 128 + signal.SIGTERM:
+            error = ActivationTerminated(error.code)
         try:
             _, result = _rollback(home, state, candidate['id'])
             if result and isinstance(error, Exception):
@@ -491,6 +555,7 @@ def sync(repo, home, state) -> dict:
             if result and result.get('reason') == 'hand install kept':
                 path = state/'release.json'
                 result = dict(_read(path), **result)
+                result.pop('retry_since', None)
                 _save(path, result)
             return result or _sync(repo, home, state)
     except _Rejected as rejected:
@@ -520,16 +585,25 @@ def _manifest(repo, active):
 def _sync(repo, home, state):
     path = state/'release.json'
     active = _read(path)
+    if 'revision' in active and not {'sha', 'state'} <= active.keys():
+        raise Damaged('damaged release.json')
     try:
         manifest, sha, fresh = _manifest(repo, active)
     except (ValueError, subprocess.CalledProcessError) as error:
-        raise _Rejected from error
+        if active.pop('retry_since', None) is not None:
+            _save(path, active)
+        if isinstance(error, ValueError):
+            raise _Rejected from error
+        if 'cat-file' in error.cmd and not repo._git('ls-tree', 'FETCH_HEAD', '--', 'release.json'):
+            return dict(state='none')
+        return dict(state='held', reason='bad signature')
     if not fresh and active['state'] not in ('waiting', 'retry'):
         return active
     attempts = 0 if fresh else active.get('attempts', 0)
     if attempts >= 3:
         # Recovery has now cleared the pending activation.
         active['state'] = 'rolled back'
+        active.pop('retry_since', None)
         _save(path, active)
         return active
     build = manifest['build']
@@ -537,6 +611,7 @@ def _sync(repo, home, state):
     name = 'agent-ops-' + build + '.tar.gz'
     url = f'https://github.com/AlaskanTuna/agent-ops/releases/download/r{revision}/{name}'
     state.mkdir(parents=True, exist_ok=True)
+    terminated = None
     try:
         if _busy(home):
             result = dict(state='waiting', build=build, reason='fanout busy')
@@ -551,6 +626,9 @@ def _sync(repo, home, state):
                 result = _install(archive, build, home, state)
     except _HashMismatch:
         raise
+    except ActivationTerminated as error:
+        terminated = error
+        result = dict(state='retry', build=build, reason='SIGTERM', count=True)
     except BaseException as error:
         result = dict(_failure(error), build=build)
     if result.pop('count', False) and result['state'] == 'retry':
@@ -558,5 +636,10 @@ def _sync(repo, home, state):
         if attempts >= 3 and 'pending' not in _builds(state):
             result['state'] = 'rolled back'
     result.update(revision=revision, sha=sha, attempts=attempts)
+    if result['state'] in ('retry', 'waiting'):
+        since = None if fresh else active.get('retry_since')
+        result['retry_since'] = int(time.time()) if since is None else since
     _save(path, result)
+    if terminated:
+        raise terminated
     return result

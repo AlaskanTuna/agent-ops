@@ -44,8 +44,7 @@ def _lock(directory):
         yield
 
 
-def _read(path):
-    return json.loads(path.read_bytes()) if path.exists() else {}
+_read = release_install._read
 
 
 def _save(path, data):
@@ -387,15 +386,12 @@ class Publisher:
         self.check_archive()
         self.save('install')
 
-    def doctor(self, baseline=False):
+    def doctor(self):
         try:
             command = self.home/'.local/lib/agent-ops/fanout/current/fanout'
             if not command.exists():
                 return None
             return release_install.doctor_failures(self.home)
-        except subprocess.TimeoutExpired:
-            if baseline:
-                raise
         except (OSError, subprocess.CalledProcessError, UnicodeError):
             return None
 
@@ -403,11 +399,16 @@ class Publisher:
         self.check_archive()
         with _lock(self.state):
             if self.c['baseline'] is None:
-                failures = self.doctor(baseline=True)
+                failures = self.doctor()
                 self.save('install', baseline=sorted(failures or []), doctor_available=failures is not None)
-            result = release_install.install(self.archive, self.c['build'], self.home, self.state)
+            try:
+                result = release_install.install(self.archive, self.c['build'], self.home, self.state)
+            except release_install.ActivationTerminated:
+                tries = self.c.get('tries', 0) + 1
+                self.save('rollback' if tries >= 3 else 'install', tries=tries, reason='SIGTERM')
+                raise
         reason = result.get('reason', '')
-        if reason == 'hand install kept' or result['state'] == 'rolled back':
+        if reason == 'hand install kept' or result['state'] in ('held', 'rolled back'):
             raise Hold(reason)
         if result['state'] != 'installed':
             tries = self.c.get('tries', 0) + int(result.get('count', False))
@@ -419,11 +420,16 @@ class Publisher:
         self.now = self.clock()
         stamp = datetime.fromtimestamp(self.now, timezone.utc).isoformat()
         self.save('revision' if 'source' in self.c else 'soak', status='soaking',
-                  started=stamp, clock=stamp, reason='', tries=0)
+                  started=stamp, clock=stamp, reason='', tries=0, missing_since=None, doctor_timeout=False)
+
+    def live_links(self):
+        lib = self.home/'.local/lib/agent-ops'
+        build = self.c['build']
+        return ((lib/'fanout/current').resolve() == lib/'fanout'/build,
+                (self.home/'.local/bin/agent-ops').resolve() == lib/'maintenance'/build/'maintain.py')
 
     def live(self):
-        current = self.home/'.local/lib/agent-ops/fanout/current'
-        if current.resolve() != current.parent/self.c['build']:
+        if not all(self.live_links()):
             raise Hold('hand install kept')
 
     def soak(self, promote='revision'):
@@ -432,13 +438,26 @@ class Publisher:
         now = datetime.fromtimestamp(self.now, timezone.utc)
         decision = soak.decide(self.c, events, now, [])
         if decision.kind != 'hold':
-            failures = self.doctor()
-            if failures is None:
-                new = {'doctor'} if self.c.get('doctor_available', True) else set()
+            try:
+                failures = self.doctor()
+            except subprocess.TimeoutExpired:
+                if not self.c.get('doctor_timeout'):
+                    self.save('soak', doctor_timeout=True, clock=decision.clock.isoformat())
+                    return self.result()
+                new = {'doctor'}
             else:
-                new = failures - set(self.c['baseline'])
+                self.c['doctor_timeout'] = False
+                new = failures - set(self.c['baseline']) if failures is not None else set()
+                if failures is None and self.c.get('doctor_available', True):
+                    new = {'doctor'}
             if new:
                 decision = soak.decide(self.c, events, now, sorted(new))
+        if decision.kind != 'hold':
+            missing = soak.maintenance(self.c, _read(self.state/'upkeep.json'), self.now)
+            self.c['missing_since'] = missing
+            if missing is not None:
+                kind = 'hold' if self.now - missing >= 86400 else 'wait'
+                decision = soak.Decision(kind, 'maintenance has not completed', decision.clock, [])
         reason = decision.reason
         if decision.incidents:
             reason += ': ' + ', '.join(decision.incidents)
@@ -450,6 +469,8 @@ class Publisher:
     def rollback(self):
         with _lock(self.state):
             release_install.rollback(self.home, self.state, self.c['build'])
+            if any(self.live_links()):
+                self.c['reason'] = 'hand install kept, candidate still live'
         self.save('held', status='held')
 
     def revision(self):
@@ -523,6 +544,10 @@ class Publisher:
                     result = self.soak(promote='push')
                     if self.c['phase'] != 'push' or time.monotonic() >= self.deadline:
                         return result
+                if 'source' not in self.c:
+                    self.now = self.clock()
+                    if soak.maintenance(self.c, _read(self.state/'upkeep.json'), self.now) is not None:
+                        return self.soak(promote='push')
                 self.sign_push(clone, manifest)
                 self.remember(manifest)
         self.save('public', status='public', reason='')
@@ -610,7 +635,7 @@ class Publisher:
                 self.prune()
         except Busy:
             return self.result('waiting', 'maintenance busy')
-        except (Hold, docs_publish.InvalidDoc) as error:
+        except (Hold, docs_publish.InvalidDoc, release_install.Damaged) as error:
             return self.result('held', str(error))
         except Exception:
             if self.c.get('status') in ('public', 'held'):
@@ -622,12 +647,20 @@ class Publisher:
 
 
 def _run_locked(home, cfg, state, now, reverting, accept=False, clock=None):
+    try:
+        return _locked(home, cfg, state, now, reverting, accept, clock)
+    except release_install.Damaged as error:
+        return dict(state='held', reason=str(error), notice=str(error))
+
+
+def _locked(home, cfg, state, now, reverting, accept, clock):
     root = state.parent/'release'
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     busy = root/'busy.json'
     try:
         with _lock(root):
+            _read(busy)
             busy.unlink(missing_ok=True)
             return Publisher(home, cfg, state, now, clock).run(reverting, accept)
     except Busy:
@@ -651,4 +684,7 @@ def accept_main(home, cfg, state, now):
 
 
 def status(state):
-    return _read(state.parent/'release/candidate.json')
+    try:
+        return _read(state.parent/'release/candidate.json')
+    except release_install.Damaged as error:
+        return dict(status='held', reason=str(error))

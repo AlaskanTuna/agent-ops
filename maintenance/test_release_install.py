@@ -72,6 +72,31 @@ mv -Tf "$dir/../.next" "$dir/../current"
         self.assertEqual(self.agent.resolve(), self.old)
         self.assertTrue((self.current/'fanout').is_file())
 
+    def test_previous_recovers_broken_launcher_after_three_failures(self):
+        import socket
+        self.state = self.home/'.local/state/agent-ops/maintenance'
+        cfg = self.home/'.config/agent-ops/maintenance'
+        cfg.mkdir(parents=True)
+        (cfg/'device').write_text('dev1')
+        (cfg/'machine').write_text(socket.gethostname())
+        for path in Path(__file__).parent.glob('*.py'):
+            if not path.name.startswith('test_'):
+                shutil.copy(path, self.old.parent/path.name)
+        repo = self.repo()
+        self.assertEqual(release.sync(repo, self.home, self.state)['state'], 'installed')
+        self.agent.resolve().write_text('import broken_updater')
+        shutil.rmtree(self.lib/'fanout/old')
+        previous = self.lib/'previous'
+        self.assertEqual(previous.resolve(), self.old.parent)
+        for attempt in range(4):
+            subprocess.run([previous/'maintain.py', 'recover-build'], check=True,
+                           env=dict(os.environ, HOME=str(self.home)), capture_output=True)
+            if attempt < 2:
+                self.assertEqual(self.agent.resolve().parent.name, 'new')
+        self.assert_old()
+        result = release.sync(repo, self.home, self.state)
+        self.assertEqual((result['state'], result['reason']), ('rolled back', 'upkeep failed'))
+
     def test_live_lease_waits(self):
         self.lease(os.getpid())
         self.assertEqual(self.install(), 'waiting')
@@ -695,6 +720,60 @@ truncate -s 20971521 "$2" """)
         self.assertTrue(self.agent.read_text().endswith('exit 9\n'))
         self.assertIn('reason', result)
 
+    def test_retry_since_follows_revision(self):
+        repo = self.repo()
+        with patch('time.time', return_value=100.5), patch.object(release, '_busy', return_value=True):
+            first = release.sync(repo, self.home, self.state)
+        self.assertEqual(first['retry_since'], 100)
+        with patch('time.time', return_value=200), patch.object(release, '_download', side_effect=OSError):
+            self.assertEqual(release.sync(repo, self.home, self.state)['retry_since'], 100)
+            repo = self.repo(revision=8)
+            self.assertEqual(release.sync(repo, self.home, self.state)['retry_since'], 200)
+        self.assertNotIn('retry_since', release.sync(repo, self.home, self.state))
+        self.assertNotIn('retry_since', json.loads((self.state/'release.json').read_bytes()))
+
+    def test_signature_hold_ends_retry_period(self):
+        repo = self.repo()
+        with patch.object(release, '_busy', return_value=True):
+            release.sync(repo, self.home, self.state)
+        repo.verified.side_effect = subprocess.CalledProcessError(1, 'verify')
+        self.assertEqual(release.sync(repo, self.home, self.state)['state'], 'held')
+        self.assertNotIn('retry_since', json.loads((self.state/'release.json').read_bytes()))
+        repo.verified.side_effect = None
+        self.assertEqual(release.sync(repo, self.home, self.state)['state'], 'installed')
+
+    def test_sigterm_during_activation_counts(self):
+        repo = self.repo()
+        original = release._run
+        def interrupt(home, *args, **kwargs):
+            if not kwargs.get('restoring') and args[0].name == 'install.sh':
+                raise SystemExit(143)
+            return original(home, *args, **kwargs)
+        for attempt in range(1, 4):
+            with patch.object(release, '_run', interrupt), self.assertRaises(SystemExit):
+                release.sync(repo, self.home, self.state)
+            self.assertEqual(json.loads((self.state/'release.json').read_bytes())['attempts'], attempt)
+            self.assert_old()
+        self.assertEqual(release.sync(repo, self.home, self.state)['state'], 'rolled back')
+
+    def test_damaged_release_fields(self):
+        self.state.mkdir()
+        (self.state/'release.json').write_text('{"revision": 7}')
+        result = release.sync(self.repo(), self.home, self.state)
+        self.assertEqual(result['state'], 'held')
+        self.assertIn('release.json', result['reason'])
+
+    def test_damaged_receiver_state(self):
+        self.state.mkdir()
+        for name in ('builds.json', 'release.json'):
+            path = self.state/name
+            for data in ('{', 'null', '[]'):
+                path.write_text(data)
+                result = release.sync(self.repo(), self.home, self.state)
+                self.assertEqual(result['state'], 'held')
+                self.assertIn(name, result['reason'])
+            path.unlink()
+
     def test_third_activation_retry_stops_per_revision(self):
         script(self.src/'fanout/install.sh', 'kill -TERM $$')
         self.bundle()
@@ -722,8 +801,8 @@ truncate -s 20971521 "$2" """)
                     self.assertNotEqual(result['state'], 'installed')
         repo = self.repo()
         repo.verified.side_effect = subprocess.CalledProcessError(1, 'verify')
-        with self.assertRaises(subprocess.CalledProcessError):
-            release.sync(repo, self.home, self.state)
+        self.assertEqual(release.sync(repo, self.home, self.state),
+                         dict(state='held', reason='bad signature'))
 
     def test_hanging_installers_stop_after_three_restores(self):
         script(self.current/'install.sh', 'exit 0')

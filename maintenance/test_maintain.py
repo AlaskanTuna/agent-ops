@@ -272,6 +272,64 @@ class Docs(unittest.TestCase):
         self.repo.verified.return_value = (dict(schema=1, devices=['dev1'], revision=1), 'one')
         self.args = Namespace(command='upkeep', dry_run=False, due=True, deep=False)
 
+    def test_only_complete_upkeep_counts(self):
+        self.repo.fetch.side_effect = OSError
+        m.local('dev1', self.args)
+        self.assertFalse(m.read('upkeep.json'))
+        self.now += 1
+        self.assertEqual(m.local('dev1', self.args)['state'], 'deferred')
+        self.assertEqual(m.read('upkeep.json'), dict(time=self.now, build=Path(m.__file__).parent.name))
+        self.now += 5000
+        self.repo.fetch.side_effect = None
+        self.args.deep = True
+        with patch.object(m, 'collect', side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            m.local('dev1', self.args)
+        self.assertLess(m.read('upkeep.json')['time'], self.now)
+
+    def test_sync_all_timeout(self):
+        import sys
+        (m.CFG/'device').write_text('wsl2')
+        (m.CFG/'machine').write_text(socket.gethostname())
+        with patch.dict(os.environ), patch('signal.signal'), patch('os.umask'), patch.object(
+                sys, 'argv', ['agent-ops', 'sync', '--all']), patch.object(m, 'local', return_value={}), \
+                patch('subprocess.run') as ssh:
+            ssh.return_value = subprocess.CompletedProcess([], 0, b'{"dev1": {}}')
+            self.assertEqual(m.main(), 0)
+            self.assertEqual(ssh.call_args.kwargs['timeout'], 600)
+
+    def test_paused_damaged_builds(self):
+        m.save('pause', True)
+        (m.STATE/'builds.json').write_text('{')
+        result = m.local('dev1', self.args)['release']
+        self.assertEqual(result['state'], 'held')
+        self.assertIn('builds.json', result['reason'])
+
+    def test_real_refresh_exit_three(self):
+        agent = m.HOME/'.local/bin/agent-ops'
+        agent.parent.mkdir(parents=True)
+        agent.symlink_to(m.HOME/'maintain.py')
+        (m.HOME/'install').mkdir()
+        (m.HOME/'install/timer.sh').write_text('exit 3')
+        units = m.HOME/'.config/systemd/user'
+        units.mkdir(parents=True)
+        (units/'agent-ops-maintain.timer').touch()
+        m.save('health', dict(release=dict(state='installed')))
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(m.HOME/'.config')):
+            m.refresh_units()
+        self.assertEqual(m.read('health')['release'], dict(state='installed', reason='unit has local edits'))
+
+    def test_unit_edits_keep_release_state(self):
+        self.pending_activation()
+        units = m.HOME/'.config/systemd/user'
+        units.mkdir(parents=True)
+        (units/'agent-ops-maintain.timer').touch()
+        script = (m.HOME/'.local/bin/agent-ops').resolve().parent/'install/timer.sh'
+        script.write_text('exit 3')
+        with patch('release_install.sync', return_value=dict(state='installed')):
+            m.local('dev1', self.args)
+        result = m.read('health')['release']
+        self.assertEqual((result['state'], result['reason']), ('installed', 'unit has local edits'))
+
     def test_release_after_failures_under_lock(self):
         def interrupted(repo, home, state):
             with (state/'lock').open('a') as other, self.assertRaises(BlockingIOError):
@@ -376,7 +434,11 @@ class Docs(unittest.TestCase):
         for action in ('revert', 'accept-main'):
             with patch('release_publish.' + action.replace('-', '_'),
                        return_value=dict(state='waiting', reason='release busy')) as run:
-                code, text = command(action)
+                def refresh():
+                    with (m.STATE/'lock').open('a') as lock, self.assertRaises(BlockingIOError):
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with patch.object(m, 'refresh_units', refresh):
+                    code, text = command(action)
                 self.assertEqual(code, 0)
                 self.assertIn('waiting', text)
                 self.assertIn('release busy', text)
@@ -505,6 +567,8 @@ class Docs(unittest.TestCase):
             self.assertEqual(json.loads(devices('--json').stdout)['dev1']['release'], release)
             self.assertIn(b'docs 2 held agents/docs/a.md', devices().stdout)
             self.assertEqual(json.loads(devices('--json').stdout)['dev1']['docs'], docs)
+            m.save('health', dict(release=dict(state='waiting', reason='fanout busy')))
+            self.assertIn(b'waiting fanout busy', devices().stdout)
 
     def test_failed_fetch_does_not_repeat_on_deferred_tick(self):
         m.save('health', dict(scan=self.now, failures=1, docs=dict(attempt=self.now-3600)))

@@ -46,9 +46,19 @@ Agent instructions and docs never enter the public repository.
 
 A receiver installs only the parts it already has. A device without fanout gets the maintenance part only.
 
+CI and the release gate run `test_rehearsal.py` with the maintenance tests. In under 40 seconds it builds two bundles, signs policy and release files in a local repository and runs the installed `agent-ops upkeep` twice in a temporary home. Build one installs build two, then build two installs build three. Only systemctl, loginctl and the asset download are stubbed.
+
+Activation points `~/.local/lib/agent-ops/previous` at the previous maintenance directory. Cleanup preserves that directory independently of fanout pruning. The `probation` entry in `builds.json` names the new `build` and its `previous` maintenance build. Only a complete upkeep by the new build ends probation. The maintain unit's `OnFailure=` runs the previous build's `maintain.py recover-build` under the maintenance lock. It does nothing outside probation. On the third failure it restores both parts from the saved rollback data and records `rolled back` with reason `upkeep failed`.
+
 Merges during a soak wait. A commit newer than a held release replaces it at once.
 
 ## Soak rules
+
+At the end of an upkeep that completed every step without an exception, maintenance writes the completion time and its own directory name to `upkeep.json` as `time` and `build`. A deferred timer run counts if it reaches the end. A run that switches the launcher still credits the build that ran it.
+
+Both promotion rules below require the candidate's own upkeep after `started` and within the last 3 hours. Without it, the soak waits with reason `maintenance has not completed`. After 24 hours of continuous waiting for upkeep, the publisher holds and rolls back with that reason. A doctor timeout delays the decision until the next tick. Two consecutive timeouts count as a new failure named `doctor`.
+
+The publisher checks both the fanout and maintenance links. It keeps a hand install of either part. After rollback it checks both links again. If a hand install left either candidate part live, the hold and notice say `hand install kept, candidate still live`.
 
 An incident counts only if its `fanout_build` equals the candidate's build ID and it is unresolved.
 
@@ -86,6 +96,12 @@ Rules:
 - After that, a managed file edited on the device stops the whole docs update and is reported. Nothing is overwritten. Files that the manifest does not list are never touched.
 
 ## Failures and notices
+
+On a receiver, a missing policy repository `release.json` means `none`. A missing or invalid signature on an existing manifest means `held` with reason `bad signature`. Damaged release state reports `held` and names the file.
+
+The receiver's local `release.json` keeps `retry_since` in integer seconds from the first `retry` or `waiting` for a revision until the revision or state leaves that retry period. SIGTERM during activation counts as one try. `agent-ops devices` shows reasons for every release state except `installed`. `sync --all` allows 600 seconds per SSH device.
+
+Maintenance runs `timer.sh --refresh` under the maintenance lock. Exit code 3 sets the release reason in health to `unit has local edits` and preserves the release state.
 
 - Holds and failed devices appear as `RELEASE`, `DOCS` and `DEVICE` lines at the start of the next Claude Code session on the publisher.
 - To clear a held release, merge a fix, or run `fanout incident resolve` on the incident that caused it. Resolving reinstalls the candidate and restarts the clock.

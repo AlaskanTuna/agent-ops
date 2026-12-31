@@ -193,9 +193,83 @@ cp maintenance/maintain.py "$dest/install.sh" """)
         with self.events.open('a') as stream:
             print(json.dumps(dict(event=name, ts=ts, **fields)), file=stream)
 
+    def upkeep(self, age=0, build=None):
+        (self.state/'upkeep.json').write_text(json.dumps(
+            dict(build=build or self.candidate()['build'], time=self.now-age)))
+
+    def test_damaged_publisher_state(self):
+        self.tick()
+        for path in (self.release/'candidate.json', self.release/'published.json', self.state/'upkeep.json'):
+            saved = path.read_bytes() if path.exists() else None
+            for data in ('{', 'null', '[]'):
+                path.write_text(data)
+                result = self.tick()
+                self.assertEqual(result['state'], 'held')
+                self.assertIn(path.name, result['notice'])
+            if saved:
+                path.write_bytes(saved)
+            else:
+                path.unlink()
+
+    def test_upkeep_required(self):
+        self.tick()
+        self.now += 1
+        self.upkeep()
+        self.tick()
+        self.event('job_end', caller='agent', harness='fake', outcome='ok')
+        self.now += 72*3600
+        reason = 'maintenance has not completed'
+        for age, build in [(0, 'manual'), (72*3600, None), (10801, None), (-1, None)]:
+            self.upkeep(age, build)
+            result = self.tick()
+            self.assertEqual((result['state'], result['reason']), ('soaking', reason))
+        self.upkeep(10800)
+        self.assertEqual(self.tick()['state'], 'public')
+
+    def test_upkeep_expires_during_upload(self):
+        self.tick()
+        upload = self.publisher.Publisher.upload
+        def slow_upload(publisher):
+            upload(publisher)
+            self.now += 10801
+        with patch.object(self.publisher.Publisher, 'upload', slow_upload):
+            result = self.promote()
+        self.assertEqual(result['reason'], 'maintenance has not completed')
+        self.assertFalse(self.run_cmd('git', '-C', self.policy, 'branch'))
+
+    def test_damaged_busy_record(self):
+        self.release.mkdir()
+        (self.release/'busy.json').write_text('{')
+        self.assertIn('busy.json', self.tick()['notice'])
+
+    def test_upkeep_missing_for_a_day(self):
+        self.tick()
+        self.assertEqual(self.tick()['reason'], 'maintenance has not completed')
+        self.now += 86400
+        self.assertEqual(self.tick()['notice'], 'maintenance has not completed')
+        self.assertEqual(self.current.resolve().name, 'manual')
+
+    def test_maintenance_hand_install(self):
+        self.tick()
+        agent = self.home/'.local/bin/agent-ops'
+        agent.unlink()
+        agent.symlink_to(self.current.parent.parent/'maintenance/manual/maintain.py')
+        self.assertEqual(self.tick()['reason'], 'hand install kept')
+
+    def test_hand_install_during_rollback(self):
+        self.tick()
+        with (self.state/'lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.event('incident', id='bad', source='fanout', fanout_build=self.candidate()['build'])
+            self.tick()
+        self.current.unlink()
+        self.current.symlink_to(self.current.parent/'manual')
+        self.assertEqual(self.tick()['notice'], 'hand install kept, candidate still live')
+
     def promote(self):
         self.event('job_end', caller='agent', harness='fake', outcome='ok')
         self.now += 72*3600
+        self.upkeep()
         return self.tick()
 
     def publish(self):
@@ -332,6 +406,7 @@ cp maintenance/maintain.py "$dest/install.sh" """)
         (self.home/'offline').touch()
         self.assertFalse(self.promote()['notice'])
         self.now += 86400
+        self.upkeep()
         self.assertTrue(self.tick()['notice'])
 
     def test_rewritten_main_during_soak_blocks_upload(self):
@@ -734,10 +809,24 @@ class Flake(unittest.TestCase):
         self.assertEqual(self.tick()['state'], 'held')
         self.assertEqual(self.current.resolve().name, 'manual')
 
+    def test_sigterm_during_publisher_activation(self):
+        installer = self.publisher.release_install
+        original = installer._run
+        def interrupt(home, *args, **kwargs):
+            if args[0].name == 'install.sh' and not kwargs.get('restoring'):
+                raise SystemExit(143)
+            return original(home, *args, **kwargs)
+        for attempt in range(1, 4):
+            with patch.object(installer, '_run', interrupt), self.assertRaises(SystemExit):
+                self.tick()
+            self.assertEqual(self.candidate()['tries'], attempt)
+        self.assertEqual(self.tick()['state'], 'held')
+
     def test_live_doctor_timeout(self):
         self.tick()
         with patch.object(self.publisher.release_install, 'doctor_failures',
                           side_effect=subprocess.TimeoutExpired('doctor', 45)):
+            self.assertEqual(self.tick()['state'], 'soaking')
             self.assertEqual(self.tick()['notice'], 'new doctor failures: doctor')
         self.assertEqual(self.current.resolve().name, 'manual')
 
