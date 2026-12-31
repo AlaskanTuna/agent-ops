@@ -112,8 +112,9 @@ def _run(cwd, *args, timeout=600):
 
 def _rerun(files, failed, total, run):
     explained = failed and len(failed) == total and set(failed) <= set(files)
+    # An unattributed part failure gives no evidence against a particular file.
     broken = [name for name in sorted(set(failed) if explained else files)
-              if run(name).returncode]
+              if run(name).returncode and (name in failed or run(name).returncode)]
     if broken:
         raise Hold('failed twice: ' + ', '.join(broken))
 
@@ -131,14 +132,21 @@ def _fanout(clone):
             continue
         failed = []
         current = None
+        errors = pending_error = False
         output = result.stdout.decode(errors='replace')
         for line in output.splitlines():
             if line.endswith('.test.ts:'):
+                errors |= pending_error
+                pending_error = False
                 current = line[:-1].removeprefix('./')
             elif '(fail)' in line:
                 failed.append(current)
+                pending_error = False
+            elif line.lstrip().lower().startswith('error:'):
+                pending_error = True
         counts = re.findall(r'^\s*(\d+) fail\s*$', output, re.M)
-        errors = re.search(r'^\s*(?:[1-9]\d* errors?\b|error:|.*Unhandled error)', output, re.M | re.I)
+        errors = errors or pending_error or re.search(
+            r'^\s*(?:[1-9]\d* errors?\b|.*Unhandled error)', output, re.M | re.I)
         total = int(counts[0]) if len(counts) == 1 and not errors else None
         _rerun(part, failed, total, lambda name: _run(clone, 'bun', 'test', name, timeout=180))
 
@@ -259,6 +267,11 @@ class Publisher:
         with self.policy() as (_, public):
             if reverting:
                 return self.start_revert(public)
+        if self.c.get('status') == 'held' and 'source' in self.c:
+            if public.get('revision', 0) <= self.c.get('base_revision', self.saved.get('highest', 0)):
+                return False
+            self.path.unlink()
+            self.c = {}
         head = self.fetch()
         base = public.get('commit')
         if not _changed(self.clone, base, head):
@@ -285,15 +298,21 @@ class Publisher:
     def start_revert(self, public):
         history = [self.saved.get('previous'), *self.saved.get('older', [])]
         skipped = self.saved['skipped'].copy()
-        for commit in (public.get('commit'), self.c.get('commit')):
+        held = self.c.get('status') == 'held' and 'source' not in self.c
+        for commit in (public.get('commit'), self.c.get('commit') if held else None):
             if commit and commit not in skipped:
                 skipped.append(commit)
         previous = next((r for r in history if r and r['commit'] not in skipped), None)
         if not previous:
             raise Hold('no previous public release')
+        if (self.c.get('status') == 'soaking' or self.c.get('phase') == 'install') and (
+                self.c['build'] != public['build']):
+            with _lock(self.state):
+                release_install.rollback(self.home, self.state, self.c['build'])
         self.c = {key: previous[key] for key in FIELDS}
         self.save('download', status='waiting', reason='', incidents=[], baseline=None,
-                  started=None, clock=None, source=previous['revision'], skipped=skipped)
+                  started=None, clock=None, source=previous['revision'], skipped=skipped,
+                  base_revision=public['revision'])
         return True
 
     def checkout(self):
@@ -393,7 +412,8 @@ class Publisher:
         if result['state'] != 'installed':
             tries = self.c.get('tries', 0) + int(result.get('count', False))
             if tries >= 3:
-                raise Hold(reason)
+                self.save('rollback', reason=reason, incidents=[], tries=tries)
+                return
             self.save('install', reason=reason, baseline=None, tries=tries)
             return self.result(result['state'], reason)
         self.now = self.clock()
@@ -522,16 +542,20 @@ class Publisher:
         if self.c.get('phase') == 'rollback':
             reason = self.c['reason']
             return dict(state=state, reason=reason, notice=reason)
-        if state == 'retry':
+        if state in ('retry', 'waiting'):
             self.saved.setdefault('retry_since', self.now)
             _save(self.record, self.saved)
-        notify = state == 'held' or (state == 'retry' and
-                                    self.now - self.saved.get('retry_since', self.now) >= 86400)
-        return dict(state=state, reason=reason, notice=reason if notify else '')
+        notify = state == 'held' or (state in ('retry', 'waiting') and
+                                     self.now - self.saved['retry_since'] >= 86400)
+        notice = reason if notify else ''
+        if state == 'retry' and self.c.get('status') == 'held':
+            notice = self.c['reason'] + (' — ' + notice if notice else '')
+        return dict(state=state, reason=reason, notice=notice)
 
     def advance(self, reverting):
-        pending = self.c.get('phase') == 'rollback' or (
-            'source' in self.c and self.c.get('status') not in ('public', 'held'))
+        if reverting and self.c.get('phase') == 'rollback':
+            self.rollback()
+        pending = 'source' in self.c and self.c.get('status') not in ('public', 'held')
         if (reverting and not pending) or self.c.get('status') in (None, 'public', 'held'):
             if not self.select(reverting):
                 return self.result()
@@ -590,9 +614,9 @@ class Publisher:
             return self.result('held', str(error))
         except Exception:
             if self.c.get('status') in ('public', 'held'):
-                return self.result('held', 'could not check release or main')
+                return self.result('retry', 'could not check release or main')
             return self.result('retry', 'could not complete release ' + self.c.get('phase', 'fetch'))
-        if result['state'] != 'retry' and self.saved.pop('retry_since', None) is not None:
+        if result['state'] not in ('retry', 'waiting') and self.saved.pop('retry_since', None) is not None:
             _save(self.record, self.saved)
         return result
 
@@ -601,11 +625,17 @@ def _run_locked(home, cfg, state, now, reverting, accept=False, clock=None):
     root = state.parent/'release'
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    busy = root/'busy.json'
     try:
         with _lock(root):
+            busy.unlink(missing_ok=True)
             return Publisher(home, cfg, state, now, clock).run(reverting, accept)
     except Busy:
-        return dict(state='waiting', reason='release busy', notice='')
+        # The lock owner alone may write published.json.
+        since = _read(root/'published.json').get('retry_since', _read(busy).get('since', now))
+        _save(busy, dict(since=since))
+        return dict(state='waiting', reason='release busy',
+                    notice='release busy' if now - since >= 86400 else '')
 
 
 def tick(home, cfg, state, now, *, clock=None):

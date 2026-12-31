@@ -118,6 +118,13 @@ if [ "$1" = install ]; then test ! -f "$root/deps"; test "$2" = --frozen-lockfil
 test "$1" = test
 case "$*" in
   *e.test.ts*)
+    if [ "$#" = 2 ] && [ -f "$root/flake" ]; then
+      rm "$root/flake"
+      exit 1
+    fi
+    if [ "$#" != 2 ] && [ -f "$root/outside" ]; then
+      echo "error: outside test"
+    fi
     if [ -f "$root/import" ]; then
       echo "error: Cannot find module"
       echo "1 error"
@@ -130,6 +137,7 @@ case "$*" in
     if [ -f "$root/once" ] || [ -f "$root/twice" ]; then
       rm -f "$root/once"
       echo 'fanout/tests/a.test.ts:' >&2
+      echo 'error: expect(received).toBe(expected)' >&2
       echo '(fail) example' >&2
       echo ' 1 fail' >&2
       exit 1
@@ -435,6 +443,144 @@ class FailingTest(unittest.TestCase):
     def saved(self):
         return json.loads((self.release/'published.json').read_bytes())
 
+    def two_public(self):
+        good = self.publish()
+        self.commit('two')
+        self.publish()
+        return good
+
+    def test_replace_held_revert_reuses_good_bundle(self):
+        good = self.two_public()
+        (self.home/'bad').touch()
+        self.assertEqual(self.revert()['state'], 'held')
+        (self.home/'bad').unlink()
+        self.assertEqual(self.revert()['state'], 'public')
+        self.assertEqual(self.current.resolve().name, good['build'])
+        self.assertEqual(self.manifest()['sha256'], good['sha256'])
+
+    def test_replace_testing_candidate(self):
+        self.two_public()
+        head = self.commit('three')
+        (self.home/'kill').touch()
+        self.assertEqual(self.tick()['state'], 'retry')
+        self.assertEqual(self.candidate()['status'], 'testing')
+        (self.home/'kill').unlink()
+        self.assertEqual(self.revert()['state'], 'public')
+        self.assertEqual(self.tick()['state'], 'soaking')
+        self.assertEqual(self.candidate()['commit'], head)
+
+    def test_replace_soaking_candidate(self):
+        self.two_public()
+        head = self.commit('three')
+        self.assertEqual(self.tick()['state'], 'soaking')
+        self.assertEqual(self.revert()['state'], 'public')
+        self.assertEqual(self.tick()['state'], 'soaking')
+        self.assertEqual(self.candidate()['commit'], head)
+
+    def test_held_revert_keeps_notice_for_two_ticks(self):
+        self.two_public()
+        (self.home/'bad').touch()
+        held = self.revert()
+        self.assertEqual(held['state'], 'held')
+        self.assertTrue(held['notice'])
+        for _ in range(2):
+            self.assertEqual(self.tick(), held)
+        candidate = self.candidate()
+        (self.home/'bad').unlink()
+        self.assertEqual(self.revert()['state'], 'public')
+        (self.release/'candidate.json').write_text(json.dumps(candidate))
+        self.assertFalse(self.tick()['notice'])
+
+    def test_revert_finishes_pending_rollback(self):
+        good = self.two_public()
+        self.commit('three')
+        self.tick()
+        self.event('incident', id='crash1', source='fanout', fanout_build=self.candidate()['build'])
+        with patch.object(self.publisher.release_install, 'rollback', side_effect=OSError):
+            self.assertEqual(self.tick()['state'], 'retry')
+        self.assertEqual(self.candidate()['phase'], 'rollback')
+        self.assertEqual(self.revert()['state'], 'public')
+        self.assertEqual(self.manifest()['commit'], good['commit'])
+
+    def test_revert_hold_restores_public_after_soak_started(self):
+        self.two_public()
+        public = self.manifest()
+        self.commit('three')
+        self.assertEqual(self.tick()['state'], 'soaking')
+        (self.home/'bad').touch()
+        self.assertEqual(self.revert()['state'], 'held')
+        self.assertEqual(self.current.resolve().name, public['build'])
+
+    def test_revert_hold_restores_public_after_install_response_lost(self):
+        self.two_public()
+        public = self.manifest()
+        self.commit('three')
+        installer = self.publisher.release_install
+        install = installer.install
+
+        def lost(*args):
+            install(*args)
+            raise OSError
+
+        with patch.object(installer, 'install', lost):
+            self.assertEqual(self.tick()['state'], 'retry')
+        self.assertEqual(self.current.resolve().name, self.candidate()['build'])
+        (self.home/'bad').touch()
+        self.assertEqual(self.revert()['state'], 'held')
+        self.assertEqual(self.current.resolve().name, public['build'])
+
+    def test_busy_locks_notice_after_a_day(self):
+        self.release.mkdir()
+        for directory in (self.release, self.state):
+            with self.subTest(directory=directory.name), (directory/'lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.assertFalse(self.tick()['notice'])
+                self.now += 86400
+                result = self.tick()
+                self.assertEqual(result['state'], 'waiting')
+                self.assertEqual(result['notice'], directory.name + ' busy')
+
+    def test_busy_fanout_preserves_retry_since(self):
+        (self.home/'deps').touch()
+        self.assertEqual(self.tick()['state'], 'retry')
+        (self.home/'deps').unlink()
+        with patch.object(self.publisher.release_install, '_busy', return_value=True):
+            self.now += 3600
+            self.assertFalse(self.tick()['notice'])
+            self.now += 23*3600
+            self.assertEqual(self.tick()['notice'], 'fanout busy')
+        self.assertEqual(self.tick()['state'], 'soaking')
+        self.assertNotIn('retry_since', self.saved())
+
+    def test_unexplained_part_does_not_hold_a_new_flake(self):
+        (self.home/'once').touch()
+        (self.home/'outside').touch()
+        (self.home/'flake').touch()
+        self.assertEqual(self.tick()['state'], 'soaking')
+        self.assertFalse((self.home/'flake').exists())
+
+    def test_public_network_failure_retries_for_a_day(self):
+        self.publish()
+        self.public.rename(self.home/'unavailable')
+        result = self.tick()
+        self.assertEqual(result['state'], 'retry')
+        self.assertFalse(result['notice'])
+        self.now += 86400
+        self.assertEqual(self.tick()['notice'], result['reason'])
+
+    def test_held_network_failure_keeps_hold_notice(self):
+        self.tick()
+        self.crash()
+        reason = self.candidate()['reason']
+        self.policy.rename(self.home/'unavailable')
+        result = self.tick()
+        self.assertEqual(result['state'], 'retry')
+        self.assertEqual(result['notice'], reason)
+        self.now += 86400
+        notice = self.tick()['notice']
+        self.assertIn(reason, notice)
+        self.assertIn(result['reason'], notice)
+
     def test_revert_lost_push_response(self):
         good = self.publish()
         bad = self.commit('two')
@@ -604,13 +750,16 @@ class Flake(unittest.TestCase):
 
     def test_live_counted_install_retries(self):
         retry = dict(state='retry', count=True, reason='install deadline')
-        with patch.object(self.publisher.release_install, 'install', return_value=retry):
+        installer = self.publisher.release_install
+        with patch.object(installer, 'install', return_value=retry), \
+                patch.object(installer, 'rollback', wraps=installer.rollback) as rollback:
             self.assertFalse(self.tick()['notice'])
             self.now += 86400
             self.assertEqual(self.tick()['notice'], retry['reason'])
             result = self.tick()
             self.assertEqual(result['state'], 'held')
             self.assertEqual(result['notice'], retry['reason'])
+            rollback.assert_called_once_with(self.home, self.state, self.candidate()['build'])
 
     def test_live_corrupt_archive_retry(self):
         import tarfile
