@@ -350,7 +350,10 @@ def recover_build(home, state):
         return dict(state='probation')
     if builds.get('pending') or builds.get('restoring'):
         # Undo an unfinished activation first. It hides the build on probation.
-        _rollback(home, state)
+        _, kept = _rollback(home, state)
+        if kept and kept['state'] == 'installed':
+            _save(state/'release.json', dict(_read(state/'release.json'), **kept))
+            return kept
     active = _read(state/'release.json')
     result = dict(active, state='rolled back', build=probation['build'], reason='upkeep failed')
     result.pop('retry_since', None)

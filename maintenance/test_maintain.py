@@ -305,6 +305,12 @@ class Docs(unittest.TestCase):
                 self.assertEqual('probation' not in m.read('builds.json'), proven)
                 self.assertNotIn('incomplete', m.read('health'))
 
+    def test_docs_crash_is_blamed_despite_a_bad_release_signature(self):
+        m.save('builds.json', dict(probation=dict(build=Path(m.__file__).parent.name, previous='old')))
+        with patch.object(m.release_install, 'sync', return_value=dict(state='held', reason='bad signature')):
+            with patch.object(docs_sync, 'sync', side_effect=KeyError):
+                self.assertTrue(m.local('dev1', self.args)['incomplete'])
+
     def test_unit_edits_do_not_hide_a_broken_build(self):
         def edited(release):
             release['reason'] = release.get('reason') or 'unit has local edits'
@@ -328,6 +334,17 @@ class Docs(unittest.TestCase):
             result = m.local('wsl2', self.args)
         self.assertEqual(result.get('error'), 'unsafe path')
         self.assertTrue(m.read('upkeep.json'))
+
+    def test_damaged_report_files_do_not_stop_a_device(self):
+        for name in ('health', 'queue', 'alerts'):
+            for text in ('{broken', '[1]' if name != 'alerts' else '{"a": 1}'):
+                with self.subTest(name=name, text=text):
+                    (m.STATE/name).write_text(text)
+                    self.now += 5000
+                    result = m.local('dev1', self.args)
+                    self.assertIn(result['state'], ('applied', 'current'), result)
+                    self.assertFalse(m.read(name) if name == 'alerts' else None)
+                    self.assertEqual((m.STATE/(name + '.damaged')).read_text(), text)
 
     def test_policy_hold_still_proves_the_build(self):
         with patch.object(m, 'install', side_effect=ValueError('local edit')):

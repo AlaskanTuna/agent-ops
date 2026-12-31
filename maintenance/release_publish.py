@@ -457,7 +457,8 @@ class Publisher:
             missing = soak.maintenance(self.c, _read(self.state/'upkeep.json'), self.now)
             self.c.update(missing_since=missing, checked=self.now)
             if missing is not None:
-                kind = 'hold' if self.now - missing >= 86400 else 'wait'
+                # A lasting policy hold makes upkeep daily, so allow more than a day.
+                kind = 'hold' if self.now - missing >= 30*3600 else 'wait'
                 decision = soak.Decision(kind, 'maintenance has not completed', decision.clock, [])
         reason = decision.reason
         if decision.incidents:
@@ -631,7 +632,7 @@ class Publisher:
             self.save('rollback', reason='commit is no longer on main', incidents=[])
             self.rollback()
             if self.c['reason'].endswith('still live'):
-                return
+                return True
         self.path.unlink()
         self.c = {}
 
@@ -646,8 +647,8 @@ class Publisher:
     def run(self, reverting, accept=False):
         try:
             if accept:
-                self.drop_discarded(self.fetch(accept=True))
-                return self.result() if self.c.get('status') == 'held' else self.result('accepted', '')
+                live = self.drop_discarded(self.fetch(accept=True))
+                return self.result() if live else self.result('accepted', '')
             result = self.advance(reverting)
             if time.monotonic() < self.deadline:
                 self.prune()

@@ -248,8 +248,9 @@ cp maintenance/maintain.py "$dest/install.sh" """)
         # The time a publisher was off or paused does not count.
         self.now += 3*86400
         self.assertEqual(self.tick()['state'], 'soaking')
-        for _ in range(11):
-            self.now += 7200
+        # Nights off pause the count. They do not restart it.
+        for hours in [2]*7 + [10] + [2]*7:
+            self.now += hours*3600
             self.assertEqual(self.tick()['state'], 'soaking')
         self.now += 7200
         self.assertEqual(self.tick()['notice'], 'maintenance has not completed')
@@ -760,6 +761,16 @@ class FailingTest(unittest.TestCase):
         self.now += 80*3600
         self.tick()
         self.assertEqual(self.manifest(), public)
+
+    def test_accept_main_after_a_hold_is_accepted(self):
+        self.publish()
+        self.commit('two')
+        self.tick()
+        self.crash()
+        self.assertEqual(self.candidate()['status'], 'held')
+        self.run_cmd('git', '-C', self.public, 'update-ref', 'refs/heads/main', self.first)
+        result = self.publisher.accept_main(self.home, self.cfg, self.state, self.now)
+        self.assertEqual((result['state'], result['notice']), ('accepted', ''))
 
     def test_accept_main_reports_a_candidate_that_stays_live(self):
         self.publish()

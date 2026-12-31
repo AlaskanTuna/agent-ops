@@ -33,10 +33,10 @@ def maintenance(candidate, upkeep, now):
             and _time(candidate['started']).timestamp() < stamp
             and 0 <= now - stamp <= 3*3600):
         return None
+    since = candidate.get('missing_since') or now
     # Time without soak checks, such as a publisher that was off or paused, does not count.
-    if now - candidate.get('checked', now) > 2*3600:
-        return now
-    return candidate.get('missing_since') or now
+    gap = now - candidate.get('checked', now)
+    return min(now, since + gap) if gap > 2*3600 else since
 
 
 def decide(candidate: dict, events: list[dict], now: datetime, doctor_new: list[str]) -> Decision:

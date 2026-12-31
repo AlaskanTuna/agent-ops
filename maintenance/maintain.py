@@ -65,9 +65,24 @@ def save(name, obj):
     atomic(STATE / name, json.dumps(obj, sort_keys=True).encode())
 
 
+# Reports that the next run writes again. Losing one must not stop a device.
+REPORTS = dict(health=dict, queue=dict, alerts=list, inventory=dict)
+
+
 def read(name):
     path = STATE / name
-    return json.loads(path.read_bytes()) if path.exists() else {}
+    if not path.exists():
+        return {}
+    try:
+        value = json.loads(path.read_bytes())
+        if value and not isinstance(value, REPORTS.get(name, object)):
+            raise ValueError('schema')
+        return value
+    except ValueError:
+        if name not in REPORTS:
+            raise
+        os.replace(path, STATE / (name + '.damaged'))
+        return {}
 
 
 def fetch(host=None):
@@ -224,6 +239,10 @@ def refresh_units(release=None):
                 save('health', health)
         else:
             result.check_returncode()
+            health = read('health')
+            if release is None and health.get('release', {}).get('reason') == 'unit has local edits':
+                del health['release']['reason']
+                save('health', health)
 
 
 BUGS = {'AttributeError', 'ImportError', 'IndexError', 'KeyError', 'ModuleNotFoundError', 'NameError',
@@ -285,10 +304,11 @@ def sync_updates(host, health, now, repo, paused, fetch_error=None):
     save('health', health)
     if broken:
         return False
+    verdict = outcome(health['docs'].get('error'), result.get('reason'))
     # Nothing could be read from an unverified manifest, so the release step is unproven.
-    if paused or result.get('reason') in ('bad signature', 'schema'):
+    if verdict and (paused or result.get('reason') in ('bad signature', 'schema')):
         return None
-    return outcome(health['docs'].get('error'), result.get('reason'))
+    return verdict
 
 
 def deferred_updates(host, health, now):
@@ -409,7 +429,7 @@ def local(host, args):
                     # This older build cannot sync either, so the new one is not to blame.
                     return dict(state='probation', reason='policy unavailable')
             result = release_install.recover_build(HOME, STATE)
-            if result['state'] == 'rolled back':
+            if result['state'] in ('rolled back', 'held', 'installed'):
                 health = read('health')
                 health['release'] = result
                 save('health', health)
