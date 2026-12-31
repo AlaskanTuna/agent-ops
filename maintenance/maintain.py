@@ -205,14 +205,24 @@ def sync_docs(repo, health, now, adopt=False, dry=False):
     return result
 
 
+def pause_docs(health, now):
+    health['docs'] = dict(state='paused', revision=health.get('docs', {}).get('revision', 0),
+                          attempt=now)
+    save('health', health)
+
+
 def docs_only(health, now):
+    if read('pause'):
+        pause_docs(health, now)
+        return
     last = max(health.get('attempt', 0), health.get('docs', {}).get('attempt', 0))
     if last <= now < last + 3600 and not (STATE/'docs-pending.json').exists():
         return
     try:
         repo = fetch()
-    except Exception:
-        health.setdefault('docs', dict(state='retry', revision=0))['attempt'] = now
+    except Exception as exc:
+        health['docs'] = dict(state='retry', error=type(exc).__name__, attempt=now,
+                              revision=health.get('docs', {}).get('revision', 0))
     else:
         sync_docs(repo, health, now)
     save('health', health)
@@ -268,6 +278,8 @@ def local(host, args):
     with (STATE/'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.command == 'adopt-docs':
+            if read('pause'):
+                return dict(state='paused')
             if host == 'wsl2':
                 return dict(state='this device is the source')
             health = read('health')
@@ -310,8 +322,8 @@ def local(host, args):
                 docs_only(health, now)
             return dict(state='deferred', next=health['next'])
         repo = None
+        paused = bool(read('pause'))
         try:
-            paused = bool(read('pause'))
             repo = fetch()
             result = install(*verified_policy(repo, host), host, paused)
             if paused:
@@ -325,8 +337,6 @@ def local(host, args):
                 'stale revision','local edit','concurrent edit','unsupported config','disk pressure'
             ) else type(exc).__name__
             health.update(state='held', error=reason, failures=failures, next=now+delay)
-        if repo is not None:
-            sync_docs(repo, health, now)
         incident = health.get('error')
         if incident != health.get('incident'):
             event = [now, incident or 'recovered']
@@ -335,6 +345,11 @@ def local(host, args):
             print('Maintenance event', *event, file=sys.stderr)
         health['attempt'] = now
         save('health', health)
+        if paused:
+            pause_docs(health, now)
+        elif repo is not None:
+            sync_docs(repo, health, now)
+            save('health', health)
         if args.deep or now >= health.get('scan', 0)+86400:
             inventory = collect(HOME, True)
             save('inventory', inventory)

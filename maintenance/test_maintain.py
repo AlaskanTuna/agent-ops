@@ -269,6 +269,33 @@ class Docs(unittest.TestCase):
         self.repo.verified.return_value = (dict(schema=1, devices=['dev1'], revision=1), 'one')
         self.args = Namespace(command='upkeep', dry_run=False, due=True, deep=False)
 
+    def test_pause_holds_docs_even_during_recovery(self):
+        m.save('pause', True)
+        with patch.object(docs_sync, 'sync', return_value=dict(state='applied')) as sync:
+            self.assertEqual(m.local('dev1', self.args)['docs']['state'], 'paused')
+            m.save('docs-pending.json', dict(revision=3))
+            self.now += 10
+            m.local('dev1', self.args)
+            self.assertEqual(m.read('health')['docs']['state'], 'paused')
+            self.args.command = 'adopt-docs'
+            self.assertEqual(m.local('dev1', self.args)['state'], 'paused')
+            sync.assert_not_called()
+            self.assertTrue(m.read('docs-pending.json'))
+
+    def test_policy_saved_before_interrupted_docs(self):
+        with patch.object(docs_sync, 'sync', side_effect=SystemExit), self.assertRaises(SystemExit):
+            m.local('dev1', self.args)
+        self.assertEqual(m.read('health')['state'], 'applied')
+        self.assertEqual(m.read('health')['attempt'], self.now)
+
+    def test_docs_only_fetch_failure_replaces_old_success(self):
+        m.save('health', dict(attempt=self.now-3600, next=self.now+60, scan=self.now,
+                              docs=dict(state='current', revision=3)))
+        self.repo.fetch.side_effect = OSError('private details')
+        m.local('dev1', self.args)
+        self.assertEqual(m.read('health')['docs'],
+                         dict(state='retry', error='OSError', attempt=self.now, revision=3))
+
     def test_docs_exception_leaves_policy_applied(self):
         with patch.object(docs_sync, 'sync', side_effect=ValueError('hash mismatch')) as sync:
             health = m.local('dev1', self.args)
@@ -320,34 +347,6 @@ class Docs(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b'new')
         self.assertEqual((Path(result['backup'])/key).read_bytes(), b'old')
         self.assertEqual(self.repo.fetch.call_count, 2)
-
-    def test_publisher_notices(self):
-        import releaser
-        notice = m.STATE.parent/'release/notice.json'
-        with patch('docs_publish.tick') as publish, patch.object(subprocess, 'run') as devices:
-            (m.CFG/'publisher').touch()
-            releaser.tick()
-            (m.CFG/'device').write_text('wsl2')
-            with (m.STATE/'lock').open('a') as owner:
-                fcntl.flock(owner, fcntl.LOCK_EX)
-                releaser.tick()
-            publish.assert_not_called()
-            devices.return_value.stdout = '{"dev1":{"docs":{"state":"held","conflicts":["a.md"]}}}\n{"other":{"state":"unreachable"}}'
-            publish.return_value = dict(state='held', reason='secret in agents/docs/a.md')
-            releaser.tick()
-            data = json.loads(notice.read_bytes())
-            self.assertEqual(data['docs'], 'held: secret in agents/docs/a.md')
-            self.assertEqual(len(data['devices']), 1)
-            self.assertIn('a.md', data['devices'][0])
-            for state in ('waiting', 'retry'):
-                publish.return_value = dict(state=state, reason='later')
-                releaser.tick()
-                self.assertEqual(json.loads(notice.read_bytes())['docs'], '')
-            devices.assert_called_once()
-            self.now += 3600
-            devices.return_value.stdout = '{"dev1":{"docs":{"state":"current"}}}'
-            releaser.tick()
-            self.assertEqual(json.loads(notice.read_bytes()), dict(release='', docs='', devices=[]))
 
     def test_docs_during_policy_recovery_conflict(self):
         with patch.object(m, 'recover', side_effect=ValueError):

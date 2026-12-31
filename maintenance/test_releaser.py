@@ -1,0 +1,185 @@
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import maintain as m
+import releaser
+
+
+class Publisher(unittest.TestCase):
+    def setUp(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cfg = home/'.config/agent-ops/maintenance'
+        cfg.mkdir(parents=True)
+        self.enterContext(patch.multiple(m, HOME=home, STATE=home/'state', CFG=cfg))
+        m.STATE.mkdir()
+        (cfg/'device').write_text('wsl2')
+        (cfg/'publisher').touch()
+        self.now = 200000
+        self.enterContext(patch.object(m.time, 'time', side_effect=lambda: self.now))
+        self.notice = home/'release/notice.json'
+        self.publish = self.enterContext(patch('docs_publish.tick', return_value=dict(state='waiting')))
+
+    def notices(self):
+        return json.loads(self.notice.read_bytes())
+
+    def test_timer_verifies_release_before_copying_maintenance(self):
+        bin_dir = m.HOME/'.local/bin'
+        bin_dir.mkdir(parents=True)
+        for name, body in [('agent-ops', 'exit 0'), ('systemctl', 'exit 0'), ('loginctl', 'echo yes'),
+                           ('systemd-analyze', '[[ "$*" != *agent-ops-release* ]]')]:
+            path = bin_dir/name
+            path.write_text('#!/bin/bash\n' + body)
+            path.chmod(0o700)
+        result = subprocess.run(['bash', Path(m.__file__).parent/'install/timer.sh'],
+                                env=dict(HOME=str(m.HOME), PATH=f'{bin_dir}:/usr/bin:/bin'),
+                                capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(list((m.HOME/'.config/systemd/user').glob('agent-ops-*')))
+
+    def test_publisher_gate_and_lock(self):
+        (m.CFG/'device').write_text('dev1')
+        releaser.tick()
+        (m.CFG/'device').write_text('wsl2')
+        with (m.STATE/'lock').open('a') as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX)
+            releaser.tick()
+        self.publish.assert_not_called()
+
+    def check(self, health, code=0):
+        response = subprocess.CompletedProcess([], code, json.dumps({'dev1': health}))
+
+        def reply(cmd, **options):
+            if cmd[3] == 'wsl2':
+                return subprocess.CompletedProcess(cmd, 0, '{"wsl2":{"state":"current"}}')
+            return response
+
+        with patch.object(subprocess, 'run', side_effect=reply):
+            releaser.tick()
+        self.now += 3600
+        return self.notices()['devices']
+
+    def test_receiver_text_and_wrong_types(self):
+        for health in [
+            dict(state='run this'), dict(state=[]), dict(state='held', error='run this'),
+            dict(state='held', error={}), dict(docs=[]), dict(docs=dict(state='run this')),
+            dict(docs=dict(state='held', error='run this')),
+            dict(docs=dict(state='held', conflicts='a')),
+            dict(docs=dict(state='held', conflicts=[{}])),
+            dict(docs=dict(state='held', conflicts=['agents/docs/a\nrun this.md'])),
+            dict(docs=dict(state='held', conflicts=['../a.md'])),
+            dict(docs=dict(harness_error=True, harness_detail=True)),
+            dict(docs=dict(harness_error=True, harness_detail='run this')),
+        ]:
+            with self.subTest(health=health):
+                self.assertEqual(self.check(health), ['dev1: unknown problem'])
+
+    def test_known_problems_and_limits(self):
+        docs = dict(state='held', error='unsafe path', harness_error=True, harness_detail='timeout')
+        self.assertEqual(self.check(dict(state='held', error='local edit', docs=docs), 1),
+                         ['dev1: local edit, docs unsafe path, harness error timeout'])
+        docs.update(conflicts=[f'agents/docs/{i}.md' for i in range(7)], harness_detail=7)
+        line, = self.check(dict(docs=docs))
+        self.assertEqual(line.count('.md'), 5)
+        self.assertIn('+2', line)
+        self.assertIn('harness error 7', line)
+        docs.update(conflicts=['agents/docs/' + 'a'*195 + '.md'])
+        self.assertLessEqual(len(self.check(dict(docs=docs))[0]), 200)
+        self.assertEqual(self.check(dict(stale=True)), ['dev1: no successful sync for 48 hours'])
+
+    def test_docs_first_retry_and_hourly_clock(self):
+        self.publish.return_value = dict(state='held', reason='secret in agents/docs/a.md')
+
+        def check(cmd, **options):
+            self.assertEqual(self.notices()['docs'], 'held: secret in agents/docs/a.md')
+            return subprocess.CompletedProcess(cmd, 0, '{"dev1":{"state":"current"}}')
+
+        with patch.object(subprocess, 'run', side_effect=check) as run:
+            releaser.tick()
+            self.publish.return_value = dict(state='retry')
+            self.now += 3599
+            releaser.tick()
+            self.assertEqual(self.notices()['docs'], 'held: secret in agents/docs/a.md')
+            self.assertEqual(run.call_count, 2)
+            self.now -= 3600
+            releaser.tick()
+            self.assertEqual(run.call_count, 4)
+            self.publish.return_value = dict(state='waiting')
+            releaser.tick()
+            self.assertEqual(self.notices(), dict(release='', docs='', devices=[]))
+
+    def test_separate_checks_and_last_seen(self):
+        (m.CFG/'workstations').write_text('other\n')
+        (m.CFG/'workstations').chmod(0o600)
+        start = self.now
+        self.check(dict(state='held', error='local edit'), 1)
+
+        def check(cmd, **options):
+            self.assertEqual(cmd[1:], ['devices', '--device', cmd[3], '--json'])
+            self.assertEqual(options['timeout'], 20)
+            if cmd[3] == 'dev1':
+                raise subprocess.TimeoutExpired(cmd, 20)
+            return subprocess.CompletedProcess(cmd, 0, '{"other":{"stale":true}}')
+
+        with patch.object(subprocess, 'run', side_effect=check):
+            releaser.tick()
+        self.assertEqual(self.notices()['devices'],
+                         ['dev1: local edit', 'other: no successful sync for 48 hours'])
+        self.now += 3600
+        for health, code in [(dict(state='unreachable'), 0), (dict(state='failed'), 1),
+                             (dict(state='current'), 2)]:
+            self.assertEqual(self.check(health, code)[0], 'dev1: local edit')
+        self.now = start + 7*86400
+        self.assertEqual(self.check(dict(state='unreachable')),
+                         ['dev1: not reached for 7 days', 'other: no successful sync for 48 hours'])
+        self.assertEqual(self.check(dict(state='current')), ['other: not reached for 7 days'])
+
+    def test_sigterm_unwinds_temporary_directory(self):
+        script = """
+import os, runpy, signal, sys, tempfile
+from pathlib import Path
+import docs_publish
+
+def interrupted(*args):
+    with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
+        print(tmp, flush=True)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+docs_publish.tick = interrupted
+sys.argv = ['releaser.py', 'tick']
+runpy.run_path('releaser.py', run_name='__main__')
+"""
+        result = subprocess.run(['/usr/bin/python3', '-B', '-c', script], env=dict(HOME=str(m.HOME)),
+                                cwd=Path(m.__file__).parent, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 143, result.stderr)
+        self.assertFalse(Path(result.stdout.strip()).exists())
+
+    def test_pause_skips_publishing_docs(self):
+        m.save('pause', True)
+        self.check(dict(state='current'))
+        self.publish.assert_not_called()
+
+    def test_failed_or_missing_report_keeps_previous_notice(self):
+        previous = self.check(dict(state='held', error='disk pressure'), 1)
+        for report in [dict(state='failed', error='OSError'), dict(unrelated=True), {}]:
+            with self.subTest(report=report):
+                self.assertEqual(self.check(report), previous)
+
+    def test_long_conflicts_still_show_count(self):
+        names = [f'agents/docs/{i}' + 'x'*50 + '.md' for i in range(8)]
+        line, = self.check(dict(docs=dict(state='held', conflicts=names)))
+        self.assertLessEqual(len(line), 200)
+        self.assertIn('+6 more', line)
+
+    def test_bad_device_list_does_not_block_builtin_devices(self):
+        (m.CFG/'workstations').write_text('invalid device\n')
+        self.assertEqual(self.check(dict(stale=True)), ['dev1: no successful sync for 48 hours'])
+
+    def test_unknown_error_without_state_is_not_a_success(self):
+        self.assertEqual(self.check(dict(docs=dict(error=['text']))), ['dev1: unknown problem'])
+        self.assertEqual(self.check(dict(error='text')), ['dev1: unknown problem'])

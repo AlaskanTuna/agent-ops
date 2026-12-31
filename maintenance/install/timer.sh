@@ -48,6 +48,8 @@ fi
 install -d "$dest"
 for name in "${names[@]}"; do
   systemd-analyze --user verify "$src/$name.service" "$src/$name.timer"
+done
+for name in "${names[@]}"; do
   for unit in "$name.service" "$name.timer"; do
     if ! cmp -s "$src/$unit" "$dest/$unit"; then
       install -m 0644 "$src/$unit" "$dest/$unit"

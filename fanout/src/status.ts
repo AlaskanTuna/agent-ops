@@ -1,5 +1,5 @@
 import { openIncidents } from './commands/incident'
-import { readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { formatUsd } from './cost'
 import { loadCatalog } from './catalog'
@@ -69,16 +69,26 @@ export function unreportedSummary(chain: Chain): string {
   return parts.join('; ')
 }
 
-function noticeLines(): string[] {
+function noticeLines(now: number): string[] {
   try {
     const file = join(homeDir(), '.local/state/agent-ops/release/notice.json')
     const { release, docs, devices } = JSON.parse(readFileSync(file, 'utf8'))
     const lines: string[] = []
-    if (typeof release === 'string' && release) lines.push(`RELEASE ${release}`)
-    if (typeof docs === 'string' && docs) lines.push(`DOCS ${docs}`)
+    const age = now - statSync(file).mtimeMs
+    const days = Math.floor(age / DAY_MS)
+    const suffix = age > DAY_MS ? ` (${days} day${days === 1 ? '' : 's'} old)` : ''
+    function add(label: string, value: unknown) {
+      if (typeof value !== 'string') return
+      const text = value.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, '').trim()
+      if (text) lines.push(`${label} ${text}`.slice(0, 200 - suffix.length) + suffix)
+    }
+    add('RELEASE', release)
+    add('DOCS', docs)
     if (Array.isArray(devices)) {
+      const limit = lines.length + 10
       for (const device of devices) {
-        if (typeof device === 'string' && device) lines.push(`DEVICE ${device}`)
+        add('DEVICE', device)
+        if (lines.length === limit) break
       }
     }
     return lines
@@ -88,7 +98,7 @@ function noticeLines(): string[] {
 }
 
 export function briefLines(now: number, full = false): string[] {
-  const lines = noticeLines()
+  const lines = noticeLines(now)
   const state = readState(now)
   for (const key of [...state.cooldowns.keys()].sort()) {
     const c = state.cooldowns.get(key)
