@@ -225,9 +225,24 @@ def local(host, args):
             if module.stem != 'maintain' and not module.name.startswith('test_'):
                 import_module(module.stem)
         repo = Repo(STATE, CFG)
-        if not (repo.cache/'FETCH_HEAD').exists():
-            return dict(state='no policy')
-        return install(*verified_policy(repo, host), host, True)
+        head = repo.cache/'FETCH_HEAD'
+        if repo.cache.is_symlink() or head.is_symlink() or not head.is_file():
+            return dict(state='no policy', note='no regular cached policy')
+        try:
+            policy, sha = verified_policy(repo, host)
+        except subprocess.CalledProcessError as error:
+            if error.returncode < 0 or error.cmd[0] != 'git':
+                raise
+            return dict(state='no policy', note='cached policy unavailable')
+        except (ValueError, KeyError, TypeError):
+            return dict(state='no policy', note='unsupported cached policy')
+        try:
+            result = install(policy, sha, host, True)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            return dict(state='skipped', note=str(error) or 'unsupported local configuration')
+        if result.get('warnings'):
+            result['note'] = ', '.join(result['warnings'])
+        return result
     if args.command == 'review':
         return read('inventory').get('updates', {})
     if args.command == 'devices':

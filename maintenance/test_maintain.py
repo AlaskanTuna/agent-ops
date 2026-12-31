@@ -75,7 +75,9 @@ class Release(unittest.TestCase):
             result = subprocess.run(['/usr/bin/python3', '-IB', m.__file__, 'selftest', '--local'],
                                     env=dict(os.environ, HOME=str(m.HOME)), capture_output=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)['dev1']['state'], 'no policy')
+            response = json.loads(result.stdout)['dev1']
+            self.assertEqual(response['state'], 'no policy')
+            self.assertTrue(response['note'])
             self.assertEqual(list(state.iterdir()), [state/'lock'])
 
     def test_selftest_previews_cached_policy(self):
@@ -89,6 +91,28 @@ class Release(unittest.TestCase):
             self.assertEqual(result['state'], 'preview')
             self.assertEqual(self.file.read_text(), '# keep\n')
             self.assertFalse(m.read('active'))
+
+    def test_selftest_notes_local_problems_but_detects_crashes(self):
+        cache = m.STATE/'repo.git'
+        cache.mkdir()
+        (cache/'FETCH_HEAD').touch()
+        args = type('Args', (), {'command':'selftest'})
+        policy = dict(self.policy, schema=1, devices=['dev1'])
+        with patch.object(m.Repo, 'verified', return_value=(policy, 'one')) as verify:
+            self.file.write_text('[')
+            self.assertIn('note', m.local('dev1', args))
+            self.file.unlink()
+            self.assertIn('note', m.local('dev1', args))
+            self.file.symlink_to(cache/'FETCH_HEAD')
+            self.assertIn('note', m.local('dev1', args))
+            self.file.unlink()
+            m.save('active', dict(revision=2))
+            self.assertIn('stale', m.local('dev1', args)['note'])
+            verify.side_effect = subprocess.CalledProcessError(1, ['git'])
+            self.assertIn('note', m.local('dev1', args))
+            verify.side_effect = RuntimeError()
+            with self.assertRaises(RuntimeError):
+                m.local('dev1', args)
 
     def test_lock(self):
         with (m.STATE/'lock').open('a') as owner:

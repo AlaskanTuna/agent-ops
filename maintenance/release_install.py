@@ -41,7 +41,7 @@ def _busy(home):
     return False
 
 
-class _DeadlineExpired(TimeoutError):
+class _DeadlineExpired(Exception):
     pass
 
 
@@ -67,8 +67,21 @@ def _run(home, *args, restoring=False):
     timeout = remaining if restoring else remaining - 20
     if remaining and timeout <= 0:
         raise _DeadlineExpired('install deadline')
-    return subprocess.run(args, cwd=home, env=dict(os.environ, HOME=str(home)),
-                          capture_output=True, timeout=timeout if remaining else 30)
+    limit = {'selftest': 30, 'doctor': 45}.get(args[1] if len(args) > 1 else None, 60)
+    with subprocess.Popen(args, cwd=home, env=dict(os.environ, HOME=str(home)),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          start_new_session=True) as child:
+        try:
+            out, err = child.communicate(timeout=min(limit, timeout) if remaining else limit)
+        except BaseException:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+        if child.returncode < 0:
+            raise InterruptedError('child killed by signal')
+        return subprocess.CompletedProcess(args, child.returncode, out, err)
 
 
 def _doctor(home, command):
@@ -86,7 +99,7 @@ def doctor_failures(home: Path) -> set[str]:
 
 
 def _link(link, target):
-    with tempfile.TemporaryDirectory(dir=link.parent, prefix='.install-') as tmp:
+    with tempfile.TemporaryDirectory(dir=link.parent, prefix='.agent-ops-install-') as tmp:
         new = Path(tmp)/'link'
         new.symlink_to(target)
         os.replace(new, link)
@@ -108,7 +121,7 @@ def _same_tree(source, dest):
 
 def _extract(archive, lib, entry):
     # Stage on the destination filesystem. Only complete trees become visible.
-    with tempfile.TemporaryDirectory(dir=lib, prefix='.install-') as tmp:
+    with tempfile.TemporaryDirectory(dir=lib, prefix='.agent-ops-install-') as tmp:
         root = Path(tmp)
         with tarfile.open(archive) as tar:
             for item in tar:
@@ -123,7 +136,7 @@ def _extract(archive, lib, entry):
                 if dest.is_symlink():
                     raise ValueError('invalid destination')
                 if dest.exists() and not _same_tree(root/part, dest):
-                    if dest in ((lib/'fanout/current').resolve(),
+                    if dest.resolve() in ((lib/'fanout/current').resolve(),
                                 (lib.parent.parent/'bin/agent-ops').resolve().parent):
                         raise ValueError('live destination')
                     shutil.rmtree(dest)
@@ -153,54 +166,103 @@ def _snapshot(maintenance, fanout, state):
             tar.add(fanout, 'fanout')
     name = f'snapshot-{uuid.uuid4().hex}.tar.gz'
     atomic(state/name, data.getvalue())
-    return dict(build=fanout.name if fanout else maintenance.name,
+    return dict(id=uuid.uuid4().hex, build=fanout.name if fanout else maintenance.name,
                 maintenance=maintenance.name, fanout=fanout.name if fanout else None,
                 archive=name)
 
 
+def _builds(state):
+    builds = _read(state/'builds.json')
+    for key in ('live', 'previous', 'pending'):
+        if key in builds and 'id' not in builds[key]:
+            builds[key]['id'] = uuid.uuid4().hex
+    return builds
+
+
+def _links(home):
+    agent = home/'.local/bin/agent-ops'
+    current = home/'.local/lib/agent-ops/fanout/current'
+    return agent.resolve(), current.resolve() if current.is_symlink() else None
+
+
+def _targets(home, entry):
+    lib = home/'.local/lib/agent-ops'
+    agent = lib/'maintenance'/entry['maintenance']/'maintain.py'
+    current = lib/'fanout'/entry['fanout'] if entry['fanout'] else None
+    return agent.resolve(), current.resolve() if current else None
+
+
 def _restore(home, state, builds):
     entry = builds['live']
+    path = state/'builds.json'
     lib = home/'.local/lib/agent-ops'
-    missing = {part: entry[part] for part in ('fanout', 'maintenance')
-               if entry[part] and not (lib/part/entry[part]).exists()}
-    if missing:
-        _extract(state/entry['archive'], lib, missing)
-    fanout = lib/'fanout'/entry['fanout'] if entry['fanout'] else None
-    failure = None
+    agent, fanout = _targets(home, entry)
+    _save(path, dict(builds, restoring=True))
+    _extract(state/entry['archive'], lib, entry)
+    result = None
     try:
         if fanout and (fanout/'install.sh').exists():
-            _run(home, fanout/'install.sh', restoring=True).check_returncode()
-    except (OSError, subprocess.SubprocessError) as error:
-        failure = error
+            result = _run(home, fanout/'install.sh', restoring=True)
     finally:
         if fanout:
             _link(lib/'fanout/current', fanout)
-        _link(home/'.local/bin/agent-ops', lib/'maintenance'/entry['maintenance']/'maintain.py')
-    _save(state/'builds.json', builds)
-    if failure:
-        raise failure
+        _link(home/'.local/bin/agent-ops', agent)
+    builds.pop('restoring', None)
+    builds.pop('pending', None)
+    _save(path, builds)
+    if result:
+        result.check_returncode()
+
+
+def _rollback(home, state, leaving=None):
+    builds = _builds(state)
+    pending = builds.get('pending')
+    if 'live' not in builds:
+        return None, False
+    live = builds['live']
+    agent, current = _links(home)
+    allowed = [_targets(home, live)]
+    if pending:
+        allowed.append(_targets(home, pending))
+    if agent not in [a for a, _ in allowed] or current not in [c for _, c in allowed]:
+        actual = _snapshot(agent.parent, current, state)
+        _save(state/'builds.json', dict(live=actual))
+        for key in ('previous', 'live', 'pending'):
+            if key in builds:
+                (state/builds[key]['archive']).unlink(missing_ok=True)
+        return actual['build'], True
+
+    if not pending and leaving is None and not builds.get('restoring'):
+        return None, False
+    source = pending or live
+    if leaving is not None and leaving not in (source['id'], source['build']):
+        return live['build'], False
+    if not pending and not builds.get('restoring'):
+        previous = builds.get('previous')
+        if not previous or previous['id'] == live['id']:
+            return live['build'], False
+        # Consume the previous entry. Repeating rollback cannot swap it back.
+        builds = dict(live=previous, pending=live)
+    _restore(home, state, builds)
+    return builds['live']['build'], False
 
 
 def rollback(home: Path, state: Path, leaving: str) -> str:
-    path = state/'builds.json'
-    builds = _read(path)
-    if 'pending' in builds:
-        if builds['pending']['build'] != leaving:
-            return builds['live']['build']
-        builds.pop('pending')
-    elif builds['live']['build'] == leaving and 'previous' in builds:
-        builds['live'], builds['previous'] = builds['previous'], builds['live']
-    else:
-        return builds['live']['build']
-    _restore(home, state, builds)
-    return builds['live']['build']
+    return _rollback(home, state, leaving)[0]
 
 
 def recover(home: Path, state: Path) -> str | None:
-    pending = _read(state/'builds.json').get('pending')
-    if pending:
-        return rollback(home, state, pending['build'])
-    return None
+    return _rollback(home, state)[0]
+
+
+def _resume(home, state):
+    _cleanup(home, state)
+    try:
+        build, kept = _rollback(home, state)
+    except subprocess.CalledProcessError as error:
+        return dict(state='rolled back', reason=f'restore install.sh failed ({error.returncode})')
+    if kept:
+        return dict(state='installed', build=build, reason='hand install kept')
 
 
 def _validate_build(build):
@@ -208,13 +270,40 @@ def _validate_build(build):
         raise ValueError('invalid build')
 
 
+def _cleanup(home, state):
+    lib = home/'.local/lib/agent-ops'
+    for parent in (lib, lib/'fanout', home/'.local/bin'):
+        _remove_dirs(parent, '.agent-ops-install-*')
+    _remove_dirs(state, '.download-*')
+    builds = _builds(state)
+    listed = {builds[key]['archive'] for key in ('previous', 'live', 'pending') if key in builds}
+    for snapshot in state.glob('snapshot-*.tar.gz'):
+        if snapshot.name not in listed and snapshot.is_file():
+            snapshot.unlink()
+
+
+def _remove_dirs(parent, pattern):
+    for stray in parent.glob(pattern):
+        if stray.is_dir() and not stray.is_symlink():
+            shutil.rmtree(stray)
+
+
+def _failure(error):
+    if isinstance(error, (SystemExit, KeyboardInterrupt)):
+        raise error
+    if isinstance(error, _DeadlineExpired):
+        return dict(state='retry', reason='install deadline')
+    if isinstance(error, (ValueError, tarfile.TarError)):
+        return dict(state='rolled back', reason=str(error) or type(error).__name__)
+    return dict(state='retry', reason=type(error).__name__)
+
+
 def install(archive: Path, build: str, home: Path, state: Path) -> dict:
-    with _deadline():
-        try:
-            recover(home, state)
-            return _install(archive, build, home, state)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            return dict(state='retry', build=build, reason=type(error).__name__)
+    try:
+        with _deadline():
+            return _resume(home, state) or _install(archive, build, home, state)
+    except BaseException as error:
+        return dict(_failure(error), build=build)
 
 
 def _install(archive, build, home, state):
@@ -222,13 +311,9 @@ def _install(archive, build, home, state):
     lib = home/'.local/lib/agent-ops'
     agent = home/'.local/bin/agent-ops'
     current = lib/'fanout/current'
-    for parent in (lib, current.parent, agent.parent):
-        for stray in parent.glob('.install-*'):
-            if stray.is_dir() and not stray.is_symlink():
-                shutil.rmtree(stray)
     state.mkdir(parents=True, exist_ok=True)
     path = state/'builds.json'
-    builds = _read(path)
+    builds = _builds(state)
     maintenance = agent.resolve(strict=True).parent
     fanout = current.resolve(strict=True) if current.is_symlink() else None
     waiting = dict(state='waiting', build=build, reason='fanout busy')
@@ -239,67 +324,94 @@ def _install(archive, build, home, state):
     candidate = dict(build=build, archive=name, maintenance=build,
                      fanout=build if fanout else None)
     _extract(archive, lib, candidate)
-    if (not live or live['maintenance'] != maintenance.name
-            or live['fanout'] != (fanout.name if fanout else None)):
-        replaced = live
+    if not live:
         live = _snapshot(maintenance, fanout, state)
         builds['live'] = live
         _save(path, builds)
-        if replaced and replaced['archive'] != builds.get('previous', {}).get('archive'):
-            (state/replaced['archive']).unlink(missing_ok=True)
-    if live == candidate:
+    if all(live[key] == value for key, value in candidate.items()):
         return dict(state='installed', build=build)
-    maintain = lib/'maintenance'/build/'maintain.py'
-    activating = False
-    step = 'selftest'
-    try:
-        _run(home, maintain, 'selftest', '--local').check_returncode()
-        if fanout:
-            try:
-                baseline = doctor_failures(home)
-            except _DeadlineExpired:
-                raise
-            except (OSError, subprocess.SubprocessError, UnicodeError):
-                baseline = set()
-            dest = lib/'fanout'/build
-            step = 'doctor'
-            if _doctor(home, dest/'fanout') - baseline:
-                raise ValueError('doctor regression')
-        atomic(state/name, archive.read_bytes())
-        activating = True
-        _save(path, dict(builds, pending=candidate))
-        if fanout:
-            if _busy(home):
-                _save(path, builds)
-                return waiting
-            step = 'install.sh'
-            _run(home, dest/'install.sh').check_returncode()
-            _link(current, dest)
-            step = 'doctor'
-            if doctor_failures(home) - baseline:
-                raise ValueError('doctor regression')
-        _link(agent, maintain)
-        _save(path, dict(previous=live, live=candidate))
-    except BaseException as error:
-        reason = step + ' failed'
-        if activating:
-            try:
-                _restore(home, state, builds)
-            except subprocess.CalledProcessError:
-                reason += ', restore install.sh failed'
-            except (OSError, subprocess.TimeoutExpired) as restore_error:
-                if not isinstance(error, Exception):
-                    raise error from restore_error
-                return dict(state='retry', build=build, reason='restore ' + type(restore_error).__name__)
-        if isinstance(error, (subprocess.CalledProcessError, ValueError)):
-            if name != builds.get('previous', {}).get('archive'):
-                (state/name).unlink(missing_ok=True)
-            return dict(state='rolled back', build=build, reason=reason)
-        raise
+    candidate['id'] = uuid.uuid4().hex
+    result = _activate(home, state, archive, builds, candidate)
+    if result:
+        return result
     for old in builds.values():
         if old['archive'] not in (name, live['archive']):
             (state/old['archive']).unlink(missing_ok=True)
     return dict(state='installed', build=build)
+
+
+def _baseline(home):
+    try:
+        return doctor_failures(home)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return set()
+
+
+def _activate(home, state, archive, builds, candidate):
+    build = candidate['build']
+    lib = home/'.local/lib/agent-ops'
+    path = state/'builds.json'
+    maintain = lib/'maintenance'/build/'maintain.py'
+    dest = lib/'fanout'/build
+    activating = False
+    step = 'selftest'
+    try:
+        _run(home, maintain, 'selftest', '--local').check_returncode()
+        if candidate['fanout']:
+            baseline = _baseline(home)
+            step = 'doctor'
+            if _doctor(home, dest/'fanout') - baseline:
+                raise ValueError('doctor regression')
+        atomic(state/candidate['archive'], archive.read_bytes())
+        _save(path, dict(builds, pending=candidate))
+        if candidate['fanout'] and _busy(home):
+            _save(path, builds)
+            return dict(state='waiting', build=build, reason='fanout busy')
+        activating = True
+        if candidate['fanout']:
+            step = 'install.sh'
+            _run(home, dest/'install.sh').check_returncode()
+            _link(lib/'fanout/current', dest)
+            step = 'doctor'
+            if doctor_failures(home) - baseline:
+                raise ValueError('doctor regression')
+        _link(home/'.local/bin/agent-ops', maintain)
+        _save(path, dict(previous=builds['live'], live=candidate))
+    except BaseException as error:
+        result = _activation_failure(home, state, candidate, step, error, activating)
+        if result['state'] == 'rolled back' and candidate['archive'] != builds.get('previous', {}).get('archive'):
+            (state/candidate['archive']).unlink(missing_ok=True)
+        return result
+
+
+def _activation_failure(home, state, candidate, step, error, activating):
+    build = candidate['build']
+    reason = step + ' failed'
+    if activating:
+        try:
+            actual, kept = _rollback(home, state, candidate['id'])
+            if kept and isinstance(error, Exception):
+                return dict(state='installed', build=actual, reason='hand install kept')
+        except subprocess.CalledProcessError as failure:
+            reason += f', restore install.sh failed ({failure.returncode})'
+            if isinstance(error, Exception):
+                return dict(state='rolled back', build=build, reason=reason)
+        except Exception as failure:
+            if isinstance(error, (SystemExit, KeyboardInterrupt)):
+                raise error from failure
+            return dict(state='retry', build=build, reason='restore ' + type(failure).__name__,
+                        activated=True)
+    if isinstance(error, subprocess.CalledProcessError) and error.returncode > 0 or isinstance(error, ValueError):
+        return dict(state='rolled back', build=build, reason=reason)
+    return dict(_failure(error), build=build, activated=activating)
+
+
+class _HashMismatch(ValueError):
+    pass
+
+
+class _Rejected(Exception):
+    """Only manifest verification errors cross the sync boundary."""
 
 
 class _HTTPSRedirect(urllib.request.HTTPRedirectHandler):
@@ -317,21 +429,26 @@ def _download(url, archive, size):
         while chunk := response.read(min(65536, size + 1)):
             size -= len(chunk)
             if size < 0:
-                raise ValueError('hash mismatch')
+                raise _HashMismatch('hash mismatch')
             output.write(chunk)
 
 
 def sync(repo, home, state) -> dict:
-    with _deadline():
-        try:
-            return _sync(repo, home, state)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            return dict(state='retry', reason=type(error).__name__)
+    try:
+        with _deadline():
+            return _resume(home, state) or _sync(repo, home, state)
+    except _Rejected as rejected:
+        raise rejected.__cause__
+    except _HashMismatch:
+        raise
+    except BaseException as error:
+        return _failure(error)
 
 
-def _sync(repo, home, state):
-    recover(home, state)
+def _manifest(repo, active):
     manifest, sha = repo.verified('release.json', 'agent-ops-release')
+    if not isinstance(manifest, dict):
+        raise ValueError('schema')
     build = manifest.get('build')
     _validate_build(build)
     if (manifest.get('schema') != 1 or type(manifest.get('schema')) is not int
@@ -341,10 +458,20 @@ def _sync(repo, home, state):
             or not isinstance(manifest.get('sha256'), str)
             or not re.fullmatch('[0-9a-f]{64}', manifest['sha256'])):
         raise ValueError('schema')
+    return manifest, sha, accept(manifest, sha, active)
+
+
+def _sync(repo, home, state):
     path = state/'release.json'
     active = _read(path)
-    if not accept(manifest, sha, active) and active['state'] not in ('waiting', 'retry'):
+    try:
+        manifest, sha, fresh = _manifest(repo, active)
+    except (ValueError, subprocess.CalledProcessError) as error:
+        raise _Rejected from error
+    if not fresh and active['state'] not in ('waiting', 'retry'):
         return active
+    attempts = 0 if fresh else active.get('attempts', 0)
+    build = manifest['build']
     revision = manifest['revision']
     name = 'agent-ops-' + build + '.tar.gz'
     url = f'https://github.com/AlaskanTuna/agent-ops/releases/download/r{revision}/{name}'
@@ -359,10 +486,16 @@ def _sync(repo, home, state):
                 with archive.open('rb') as stream:
                     if (archive.stat().st_size != manifest['size']
                             or hashlib.file_digest(stream, 'sha256').hexdigest() != manifest['sha256']):
-                        raise ValueError('hash mismatch')
+                        raise _HashMismatch('hash mismatch')
                 result = _install(archive, build, home, state)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        result = dict(state='retry', build=build, reason=type(error).__name__)
-    result.update(revision=revision, sha=sha)
+    except _HashMismatch:
+        raise
+    except BaseException as error:
+        result = dict(_failure(error), build=build)
+    if result.pop('activated', False) and result['state'] == 'retry':
+        attempts += 1
+        if attempts >= 3:
+            result['state'] = 'rolled back'
+    result.update(revision=revision, sha=sha, attempts=attempts)
     _save(path, result)
     return result
