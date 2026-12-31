@@ -9,6 +9,9 @@ import tempfile
 from files import atomic
 
 
+BLOB_LIMIT = 262144
+
+
 class Repo:
     """Private repository cache. Callers hold the maintenance flock."""
 
@@ -37,7 +40,7 @@ class Repo:
             raise ValueError('origin')
         self._git('fetch', '--no-tags', '--depth=1', url, 'refs/heads/main')
 
-    def blob(self, name: str, limit: int = 262144) -> bytes:
+    def blob(self, name: str, limit: int = BLOB_LIMIT) -> bytes:
         ref = 'FETCH_HEAD:' + name
         if int(self._git('cat-file', '-s', ref)) >= limit:
             raise ValueError('oversize')

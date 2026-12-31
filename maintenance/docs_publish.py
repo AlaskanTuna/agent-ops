@@ -2,6 +2,7 @@
 
 The caller holds the maintenance flock.
 """
+from collections.abc import Callable
 import hashlib
 import json
 import os
@@ -14,7 +15,7 @@ from urllib.parse import unquote, urlsplit
 
 import docs_sync
 from files import atomic
-from signed import sign
+from signed import BLOB_LIMIT, sign
 
 
 NAMESPACE = 'agent-ops-docs'
@@ -61,11 +62,11 @@ def collect(home: Path, skills: list[str]) -> dict[str, bytes]:
         if not _safe(home, f'.agents/skills/{name}/SKILL.md').is_file():
             raise InvalidDoc(f'missing skill {name}/SKILL.md')
         for directory, dirs, names in os.walk(root, onerror=unreadable):
-            dirs[:] = [part for part in dirs if not part.startswith('.')]
+            dirs[:] = [part for part in dirs if not part.startswith('.') and part != '__pycache__']
             for part in dirs:
                 _safe(home, str((Path(directory)/part).relative_to(home)))
             keys.extend(str((Path(directory)/part).relative_to(home))[1:]
-                        for part in names if not part.startswith('.'))
+                        for part in names if not part.startswith('.') and not part.endswith('.pyc'))
     files = {}
     for key in sorted(keys):
         if '.bak' in key:
@@ -90,12 +91,17 @@ def _links(data):
                 fence = None
             continue
         start = re.match(r' {0,3}(`{3,}|~{3,})', line)
-        if start:
+        if start and (start[1][0] == '~' or '`' not in line[start.end():]):
             fence = start[1]
         else:
             lines.append(line)
-    text = re.sub(r'(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)', '', '\n'.join(lines), flags=re.S)
-    return re.findall(r'(?:\]\(|^ {0,3}\[[^\]]+\]:)\s*(?:<([^>]+)>|([^\s)]+))', text, re.M)
+    code = re.compile(r'(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)', re.S)
+    target = r'(?:<([^>\n]+)>|([^\s)<>]+))'
+    title = r"""(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*$"""
+    for paragraph in re.split(r'\n[ \t]*\n', '\n'.join(lines)):
+        text = code.sub('', paragraph)
+        yield from re.findall(r'\]\(\s*' + target, text)
+        yield from re.findall(r'^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*' + target + title, text, re.M)
 
 
 def _broken_link(data, path, home, files, third_party):
@@ -108,7 +114,7 @@ def _broken_link(data, path, home, files, third_party):
             target = str(home/target[2:])
         dest = Path(os.path.normpath(path.parent/target))
         if not dest.exists():
-            return 'missing file'
+            return f'missing file {url.path}'
         if not dest.is_file() or not dest.is_relative_to(home):
             continue
         name = dest.relative_to(home).as_posix()
@@ -160,27 +166,38 @@ def check(files: dict[str, bytes], previous: dict, home: Path, third_party=()) -
 
 
 def _git(cwd, *args):
-    env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
+    keep = ('HOME', 'PATH', 'GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME')
+    env = {key: os.environ[key] for key in keep if key in os.environ}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_ATTR_NOSYSTEM='1',
                GIT_TERMINAL_PROMPT='0', GIT_LITERAL_PATHSPECS='1')
     return subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false',
-                           '-c', 'core.autocrlf=false', '-c', 'credential.helper=', '-c',
+                           '-c', 'core.attributesFile=/dev/null', '-c', 'core.autocrlf=false',
+                           '-c', 'credential.helper=', '-c',
                            'credential.helper=!gh auth git-credential', *args],
                           cwd=cwd, check=True, capture_output=True, timeout=55, env=env).stdout
 
 
-def push(clone: Path, paths: list[str], message: str) -> None:
-    _git(clone, 'add', '-f', '--', *paths)
+def push(clone: Path, files: dict[str, bytes | None], message: str,
+         verify: Callable[[], None] | None = None) -> None:
+    _git(clone, 'add', '-f', '--', *files)
     _git(clone, '-c', 'user.name=Maintenance', '-c', 'user.email=maintenance',
-         'commit', '-m', message, '--', *paths)
-    manifest = json.loads((clone/'docs.json').read_bytes())
-    for key, entry in manifest['files'].items():
-        try:
-            data = _git(clone, 'cat-file', 'blob', 'HEAD:files/' + key)
-        except subprocess.CalledProcessError:
-            raise InvalidDoc(f'missing blob for {key}')
-        if hashlib.sha256(data).hexdigest() != entry['sha256']:
-            raise InvalidDoc(f'hash mismatch for {key}')
+         'commit', '-m', message, '--', *files)
+    for name, intended in files.items():
+        if intended is None:
+            if _git(clone, 'ls-tree', 'HEAD', '--', name):
+                raise InvalidDoc(f'unexpected blob for {name}')
+        elif _blob(clone, name) != intended:
+            raise InvalidDoc(f'hash mismatch for {name}')
+    if verify is not None:
+        verify()
     _git(clone, 'push', 'origin', 'HEAD:main')
+
+
+def _blob(clone, name):
+    try:
+        return _git(clone, 'cat-file', 'blob', 'HEAD:' + name)
+    except subprocess.CalledProcessError:
+        raise InvalidDoc(f'missing blob for {name}')
 
 
 def _verify(path, cfg):
@@ -205,7 +222,7 @@ def _inputs(home, cfg):
     return collect(home, skills), third_party
 
 
-def _publish(home, cfg, clone, now):
+def _publish(home, cfg, clone, now, record, saved):
     origin = (cfg/'origin').read_text().strip()
     if origin.startswith('git@') and ':' in origin:
         host, repo = origin[4:].split(':', 1)
@@ -228,8 +245,6 @@ def _publish(home, cfg, clone, now):
             raise InvalidDoc('bad remote signature for docs.json.sig')
         previous = json.loads(manifest.read_bytes())
 
-    record = clone.parent/'docs-published.json'
-    saved = json.loads(record.read_bytes()) if record.exists() else {}
     highest = saved.get('revision', 0)
     if highest and not manifest.exists():
         raise InvalidDoc('missing remote docs.json')
@@ -251,12 +266,19 @@ def _publish(home, cfg, clone, now):
     entries = {key: {'sha256': hashlib.sha256(data).hexdigest(), 'mode': 420}
                for key, data in files.items()}
     old = previous['files']
-    missing = saved.get('missing', {})
+    observed = saved.get('observed')
+    missing = saved.get('missing', {}) if observed is not None and 0 <= now - observed <= 7200 else {}
     removed = {key: missing.get(key, now) for key in sorted(old.keys() - entries.keys())}
-    if removed != missing:
+    if removed or saved.get('missing'):
+        saved['observed'] = now
         saved['missing'] = removed
         atomic(record, json.dumps(saved).encode())
-    if entries == old and third_party == previous.get('third_party', []):
+    changed = set(removed)
+    for key, data in files.items():
+        target = _safe(clone, 'files/' + key)
+        if entries[key] != old.get(key) or not target.is_file() or target.read_bytes() != data:
+            changed.add(key)
+    if not changed and third_party == previous.get('third_party', []):
         return {'state': 'current', 'reason': ''}
     # Mass removals need an immediate hold, even during the quiet period.
     if len(removed) <= MAX_REMOVALS:
@@ -267,36 +289,49 @@ def _publish(home, cfg, clone, now):
             if entry == old.get(key):
                 continue
             info = _source(home, key).stat()
-            if now - max(info.st_mtime, info.st_ctime) < 1800:
+            if now - info.st_ctime < 1800 or 0 <= now - info.st_mtime < 1800:
                 return {'state': 'waiting', 'reason': f'recent edit in {key}'}
     problem = check(files, previous, home, third_party)
     if problem:
         return {'state': 'held', 'reason': problem}
 
-    paths = ['docs.json', 'docs.json.sig']
-    for key in old.keys() | files.keys():
-        if entries.get(key) == old.get(key):
-            continue
+    changes = {}
+    for key in sorted(changed):
         name = 'files/' + key
         target = _safe(clone, name)
         if key in files:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(files[key])
-        else:
+        elif target.exists():
             target.unlink()
-        paths.append(name)
+        else:
+            continue
+        changes[name] = files.get(key)
     revision = previous['revision'] + 1
     obj = {'schema': 1, 'revision': revision, 'files': entries, 'third_party': third_party}
-    manifest.write_text(json.dumps(obj, sort_keys=True) + '\n')
+    changes['docs.json'] = (json.dumps(obj, sort_keys=True) + '\n').encode()
+    if len(changes['docs.json']) >= BLOB_LIMIT:
+        raise InvalidDoc('file too large: docs.json')
+    manifest.write_bytes(changes['docs.json'])
     sign(manifest, NAMESPACE, cfg/'publisher')
     _verify(manifest, cfg)
+    changes['docs.json.sig'] = (clone/'docs.json.sig').read_bytes()
+
+    def verify():
+        for key, entry in entries.items():
+            data = _blob(clone, 'files/' + key)
+            if hashlib.sha256(data).hexdigest() != entry['sha256']:
+                raise InvalidDoc(f'hash mismatch for {key}')
+
     try:
-        push(clone, paths, f'Publish docs revision {revision}')
+        push(clone, changes, f'Publish docs revision {revision}', verify)
     except subprocess.SubprocessError as error:
         if 'push' not in error.cmd:
             raise
         return {'state': 'retry', 'reason': 'could not push docs revision'}
-    atomic(record, json.dumps({'revision': revision}).encode())
+    saved.clear()
+    saved['revision'] = revision
+    atomic(record, json.dumps(saved).encode())
     return {'state': 'published', 'reason': ''}
 
 
@@ -307,7 +342,19 @@ def tick(home: Path, cfg: Path, state: Path, now: float) -> dict:
         if clone.exists():
             shutil.rmtree(clone)
         clone.mkdir(parents=True)
-        return _publish(home, cfg, clone, now)
+        record = state/'docs-published.json'
+        saved = json.loads(record.read_bytes()) if record.exists() else {}
+        result = _publish(home, cfg, clone, now, record, saved)
+        if result['state'] == 'retry':
+            if 'retry_since' not in saved:
+                saved['retry_since'] = now
+                atomic(record, json.dumps(saved).encode())
+            if now - saved['retry_since'] >= 86400:
+                result['state'] = 'held'
+        elif result['state'] in ('current', 'waiting') and 'retry_since' in saved:
+            del saved['retry_since']
+            atomic(record, json.dumps(saved).encode())
+        return result
     except InvalidDoc as error:
         return {'state': 'held', 'reason': str(error)}
     except ValueError:

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import docs_sync
 from signed import Repo
-from docs_publish import collect, tick
+from docs_publish import InvalidDoc, collect, push, tick
 
 
 CASES = [
@@ -106,6 +106,9 @@ class PublishTests(unittest.TestCase):
         skill = agents/'skills/mine'
         skill.mkdir(parents=True)
         (skill/'SKILL.md.bak').write_text('backup')
+        (skill/'__pycache__').mkdir()
+        (skill/'__pycache__/cached').write_text('cache')
+        (skill/'module.pyc').write_bytes(b'compiled')
         (self.home/'.claude').mkdir()
         for path in (agents/'AGENTS.md', self.home/'.claude/CLAUDE.md',
                      self.home/'.claude/RTK.md', skill/'SKILL.md'):
@@ -325,8 +328,84 @@ class PublishTests(unittest.TestCase):
         self.assertIn("git -c credential.helper= -c 'credential.helper=!gh auth git-credential' "
                       "pull --ff-only", script.read_text().splitlines())
 
-    def test_unchanged_blob_must_match(self):
+    def test_repair_changed_blob(self):
         self.assertEqual(self.publish()['state'], 'published')
-        self.change_remote('files/agents/docs/b.md', 'different')
+        name = 'files/agents/docs/b.md'
+        self.change_remote(name, 'different')
+        self.assertEqual(self.publish()['state'], 'published')
+        self.assertEqual(json.loads(self.read('docs.json'))['revision'], 2)
+        self.assertEqual(self.read(name), b'initial')
+
+    def test_push_release_without_docs(self):
+        work = self.home/'release'
+        self.run_cmd('git', 'clone', self.remote, work)
+        data = b'{"revision": 1}\n'
+        (work/'release.json').write_bytes(data)
+        push(work, {'release.json': data}, 'Publish release')
+        self.assertEqual(self.read('release.json'), data)
+        (work/'release.json').write_bytes(b'changed')
+        with self.assertRaisesRegex(InvalidDoc, 'release.json'):
+            push(work, {'release.json': data}, 'Reject mismatch')
+        self.assertEqual(self.read('release.json'), data)
+
+    def test_manifest_at_blob_limit(self):
+        entries = {key: {'sha256': '0' * 64, 'mode': 420} for key in collect(self.home, [])}
+        obj = {'schema': 1, 'revision': 1, 'files': entries, 'third_party': ['']}
+        name = 'x' * (262144 - len(json.dumps(obj)) - 1)
+        (self.home/'.agents/.skill-lock.json').write_text(json.dumps({'skills': {name: {}}}))
+        with patch('docs_publish.sign') as sign:
+            result = self.publish()
+            sign.assert_not_called()
+        self.assertEqual(result['state'], 'held')
+        self.assertIn('docs.json', result['reason'])
+        self.assertIn('too large', result['reason'])
+
+    def test_removal_requires_recent_observation(self):
+        self.assertEqual(self.publish()['state'], 'published')
+        self.doc.unlink()
+        self.assertEqual(self.publish(2000)['state'], 'waiting')
+        self.assertEqual(self.publish(9201)['state'], 'waiting')
+        self.assertEqual(self.publish(11000)['state'], 'waiting')
+        self.assertEqual(self.publish(11001)['state'], 'published')
+
+    def test_git_ignores_inherited_settings_and_attributes(self):
+        attrs = self.home/'.config/git/attributes'
+        attrs.parent.mkdir(parents=True)
+        attrs.write_text('*.md text eol=lf\n')
+        self.edit('line\r\n')
+        with patch.dict(os.environ, GIT_DIR=str(self.home/'absent')):
+            self.assertEqual(self.publish()['state'], 'published')
+        self.assertEqual(self.read('files/agents/docs/a.md'), b'line\r\n')
+
+    def test_link_boundaries(self):
+        for text in ('[^1]: note', '[x]: missing.md trailing text', '[x]: <missing.md> "title" more'):
+            with self.subTest(text=text):
+                self.edit(text)
+                self.assertEqual(self.publish()['state'], 'published')
+        for text in ('[x]: missing.md "title"', "[x]: <missing.md> 'title'",
+                     '```info`bad\n[x](missing.md)', '`code\n \n[x](missing.md)\n`'):
+            with self.subTest(text=text):
+                self.edit(text)
+                self.held('a.md', 'missing.md')
+
+    def test_future_mtime_still_checks_ctime(self):
+        self.assertEqual(self.publish()['state'], 'published')
         self.edit()
-        self.held('b.md', 'hash')
+        future = self.now + 86400
+        os.utime(self.doc, (future, future))
+        self.assertEqual(self.publish(0)['state'], 'waiting')
+        self.assertEqual(self.publish()['state'], 'published')
+
+    def test_retry_expires_and_success_resets_clock(self):
+        self.assertEqual(self.publish()['state'], 'published')
+        offline = self.home/'offline'
+        self.remote.rename(offline)
+        first = self.publish(2000)
+        self.assertEqual(first['state'], 'retry')
+        self.assertEqual(self.publish(2000 + 86399), first)
+        self.assertEqual(self.publish(2000 + 86400), dict(first, state='held'))
+        self.assertEqual(self.publish(2000 + 86401), dict(first, state='held'))
+        offline.rename(self.remote)
+        self.assertEqual(self.publish(90000)['state'], 'current')
+        self.remote.rename(offline)
+        self.assertEqual(self.publish(90001), first)

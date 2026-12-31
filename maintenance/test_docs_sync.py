@@ -159,6 +159,37 @@ class DocsTests(unittest.TestCase):
         with patch('os.replace', interrupt), self.assertRaises(InterruptedError):
             self.sync(adopt=True)
 
+    def test_missing_restore_backup_holds_key(self):
+        key = 'agents/docs/a.md'
+        path = target(key, self.home)
+        path.parent.mkdir()
+        path.write_text('mine')
+        self.interrupt_adoption(path)
+        next(self.home.glob('.agents/backups/docs-*/' + key)).unlink()
+        self.release(2, remove=True)
+        pending = self.state/'docs-pending.json'
+        before = pending.read_bytes()
+        result = self.sync()
+        self.assertEqual((result['state'], result['conflicts']), ('held', [key]))
+        self.assertEqual(path.read_bytes(), b'a1')
+        self.assertEqual(pending.read_bytes(), before)
+
+    def test_restore_original_mode(self):
+        key = 'agents/docs/a.md'
+        for mode in (0o600, 0o755):
+            for original in (b'mine', b'a1'):
+                with self.subTest(mode=mode, original=original):
+                    self.new_device()
+                    path = target(key, self.home)
+                    path.parent.mkdir()
+                    path.write_bytes(original)
+                    path.chmod(mode)
+                    self.interrupt_adoption(path)
+                    self.release(2, remove=True)
+                    self.assertEqual(self.sync()['state'], 'adopted')
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(path.stat().st_mode & 0o777, mode)
+
     def test_interrupted_adoption_drops_files(self):
         key = 'agents/docs/a.md'
         for written, original in ((False, 'mine'), (True, 'mine'), (True, None)):
@@ -176,6 +207,17 @@ class DocsTests(unittest.TestCase):
                     self.assertNotIn(key, result['changes'])
                 self.assertEqual(path.read_text() if path.exists() else None, original)
                 self.assertEqual(self.sync()['state'], 'current')
+
+    def test_retry_adoption_leaves_unknown_dropped_file_untracked(self):
+        key = 'agents/docs/a.md'
+        self.interrupt_adoption(target(key, self.home))
+        self.edit(key, 'mine')
+        self.release(2, remove=True)
+        self.assertEqual(self.sync()['state'], 'held')
+        self.assertEqual(self.sync(adopt=True)['state'], 'adopted')
+        self.assertEqual(self.read(key), 'mine')
+        active = json.loads((self.state/'docs-active.json').read_bytes())
+        self.assertNotIn(key, active['files'])
 
     def test_retry_adoption_accepts_local_changes(self):
         for case in ('edit', 'delete', 'new'):
@@ -201,24 +243,46 @@ class DocsTests(unittest.TestCase):
                     self.assertIn('mine', [p.read_text() for p in backups.glob('docs-*/' + key)])
                 self.assertIn('old\n', [p.read_text() for p in backups.glob('docs-*/agents/AGENTS.md')])
 
-    def test_skill_file_becomes_directory_and_back(self):
+    def add_skill(self, key):
+        self.data[key] = b'asset'
+        self.manifest['files'][key] = dict(sha256=hashlib.sha256(b'asset').hexdigest(), mode=420)
+
+    def test_skill_path_conflicts_hold_before_writes(self):
         key = 'agents/skills/demo/assets'
-        path = self.home/('.' + key)
-        for revision, name in enumerate((key, key + '/nested/file', key, None), 1):
-            self.release(revision)
-            if name:
-                self.data[name] = b'asset'
-                self.manifest['files'][name] = dict(sha256=hashlib.sha256(b'asset').hexdigest(), mode=420)
-            if revision == 4:
-                for doc in ('agents/docs/a.md', 'agents/docs/b.md'):
-                    del self.manifest['files'][doc]
-            result = self.sync(adopt=revision == 1)
-            self.assertEqual(result['state'], 'adopted' if revision == 1 else 'applied')
-            if name:
-                self.assertEqual(self.read(name), 'asset')
-        self.assertFalse(path.parent.exists())
-        self.assertTrue(path.parent.parent.is_dir())
-        self.assertTrue((self.home/'.agents/docs').is_dir())
+        child = key + '/nested/file'
+        for old, new in ((key, child), (child, key)):
+            with self.subTest(old=old):
+                self.new_device()
+                self.add_skill(old)
+                self.sync(adopt=True)
+                self.release(2, both_changed=True)
+                self.add_skill(new)
+                backups = list(self.home.glob('.agents/backups/docs-*'))
+                result = self.sync()
+                self.assertEqual((result['state'], result['conflicts']), ('held', [new]))
+                self.assertEqual(self.read(old), 'asset')
+                self.assertEqual(self.read('agents/docs/a.md'), 'a1')
+                self.assertEqual(list(self.home.glob('.agents/backups/docs-*')), backups)
+                self.assertFalse((self.state/'docs-pending.json').exists())
+
+    def test_prune_removed_skill_even_after_unlink_crash(self):
+        key = 'agents/skills/demo/assets/nested/file'
+        for crash in (False, True):
+            with self.subTest(crash=crash):
+                self.new_device()
+                self.add_skill(key)
+                self.sync(adopt=True)
+                self.release(2)
+                if crash:
+                    with patch.object(Path, 'rmdir', side_effect=RuntimeError):
+                        with self.assertRaises(RuntimeError):
+                            self.sync()
+                    self.assertFalse(target(key, self.home).exists())
+                    target(key, self.home).parent.rmdir()
+                self.assertEqual(self.sync()['state'], 'applied')
+                skills = self.home/'.agents/skills'
+                self.assertFalse((skills/'demo').exists())
+                self.assertTrue(skills.is_dir())
 
     def test_removed_skill_file_already_directory(self):
         key = 'agents/skills/demo/assets'
@@ -254,7 +318,7 @@ class DocsTests(unittest.TestCase):
                 active = json.loads((self.state/'docs-active.json').read_bytes())
                 self.assertNotIn('harness_pending', active)
 
-    def test_dropped_file_after_second_interruption_restores_first_original(self):
+    def test_dropped_file_after_second_interruption_restores_readopted_original(self):
         key = 'agents/docs/a.md'
         self.release(1, remove=True)
         self.interrupt_adoption(self.agents)
@@ -269,7 +333,33 @@ class DocsTests(unittest.TestCase):
         self.interrupt_adoption(path)
         self.release(3, remove=True)
         self.assertEqual(self.sync()['state'], 'adopted')
-        self.assertEqual(path.read_text(), 'original')
+        self.assertEqual(path.read_text(), 'edited')
+
+    def test_plain_run_resumes_repeated_adopt_before_replace(self):
+        self.interrupt_adoption(self.agents)
+        self.agents.write_text('mine')
+        self.interrupt_adoption(self.state/'docs-pending.json')
+        self.assertEqual(self.sync()['state'], 'adopted')
+        self.assertEqual(self.sync()['state'], 'current')
+
+    def test_held_retries_reuse_pending_backups(self):
+        self.sync(adopt=True)
+        self.release(2, both_changed=True)
+        backups = self.home/'.agents/backups'
+        replace = os.replace
+
+        def edit_after_journal(src, dest):
+            replace(src, dest)
+            if dest == self.state/'docs-pending.json':
+                self.edit('agents/docs/a.md', 'mine')
+
+        with patch('os.replace', edit_after_journal):
+            self.assertEqual(self.sync()['state'], 'held')
+            folders = set(backups.iterdir())
+            for _ in range(2):
+                self.edit('agents/docs/a.md', 'a1')
+                self.assertEqual(self.sync()['state'], 'held')
+                self.assertEqual(set(backups.iterdir()), folders)
 
     def test_interrupted_sync(self):
         for operation in ('replace', 'unlink', 'adopt'):
