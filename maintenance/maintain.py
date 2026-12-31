@@ -15,6 +15,8 @@ import sys
 import time
 import uuid
 
+if 'selftest' in sys.argv:
+    sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from files import atomic, flush
 from inventory import collect
@@ -68,6 +70,10 @@ def read(name):
 def fetch(host):
     repo = Repo(STATE, CFG)
     repo.fetch()
+    return verified_policy(repo, host)
+
+
+def verified_policy(repo, host):
     policy, sha = repo.verified('policy.json', 'agent-ops')
     require(policy['schema'] == 1 and type(policy['revision']) is int and
             profile(host) in policy['devices'] and set(policy['devices']) <= set(HOSTS), 'schema')
@@ -176,6 +182,15 @@ def rollback():
 
 
 def local(host, args):
+    if args.command == 'selftest':
+        from importlib import import_module
+        for module in Path(__file__).resolve().parent.glob('*.py'):
+            if module.stem != 'maintain' and not module.name.startswith('test_'):
+                import_module(module.stem)
+        repo = Repo(STATE, CFG)
+        if not (repo.cache/'FETCH_HEAD').exists():
+            return dict(state='no policy')
+        return install(*verified_policy(repo, host), host, True)
     if args.command == 'review':
         return read('inventory').get('updates', {})
     if args.command == 'devices':
@@ -269,7 +284,7 @@ def main():
     paths = [str(HOME / root / 'bin') for root in ('.local','.agents','.bun')]
     os.environ['PATH'] = os.pathsep.join(paths+['/usr/local/bin','/usr/bin','/bin'])
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=['pause','resume','skills','optimize','review','devices','doctor','sync','upkeep','rollback'])
+    parser.add_argument('command', choices=['selftest','pause','resume','skills','optimize','review','devices','doctor','sync','upkeep','rollback'])
     hosts = HOSTS + workstations()
     parser.add_argument('--device', choices=hosts)
     for option in ('all','due','dry-run','deep','local','offline','json','check','report'):
@@ -281,7 +296,11 @@ def main():
         parser.error('preview supports sync or rollback')
     host = (CFG/'device').read_text().strip()
     require(host in hosts and socket.gethostname() == (CFG/'machine').read_text().strip(), 'host')
-    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if args.command == 'selftest':
+        if not args.local or args.all or args.device:
+            parser.error('selftest requires --local')
+    else:
+        STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     require(not (args.all and args.device) and not (args.command=='rollback' and args.all), 'one device')
     targets = [args.device or host]
     if host == 'wsl2' and (args.all or (args.command=='devices' and not args.local and not args.device)):

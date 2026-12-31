@@ -1,4 +1,8 @@
 import fcntl
+import json
+import os
+import socket
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +58,33 @@ class Release(unittest.TestCase):
         m.recover()
         self.assertEqual(self.file.read_text(), '# keep\n')
         self.assertEqual(self.apply(), 'applied')
+
+    def test_selftest_under_lock(self):
+        cfg = m.HOME/'.config/agent-ops/maintenance'
+        cfg.mkdir(parents=True)
+        (cfg/'device').write_text('dev1')
+        (cfg/'machine').write_text(socket.gethostname())
+        state = m.HOME/'.local/state/agent-ops/maintenance'
+        state.mkdir(parents=True)
+        with (state/'lock').open('a') as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX)
+            result = subprocess.run(['/usr/bin/python3', '-IB', m.__file__, 'selftest', '--local'],
+                                    env=dict(os.environ, HOME=str(m.HOME)), capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['dev1']['state'], 'no policy')
+            self.assertEqual(list(state.iterdir()), [state/'lock'])
+
+    def test_selftest_previews_cached_policy(self):
+        (m.STATE/'repo.git').mkdir()
+        (m.STATE/'repo.git/FETCH_HEAD').touch()
+        policy = dict(self.policy, schema=1, devices=['dev1'])
+        with patch.object(m.Repo, 'fetch', side_effect=AssertionError), patch.object(
+                m.Repo, 'verified', return_value=(policy, 'one')) as verified:
+            result = m.local('dev1', type('Args', (), {'command':'selftest'}))
+            verified.assert_called_once_with('policy.json', 'agent-ops')
+            self.assertEqual(result['state'], 'preview')
+            self.assertEqual(self.file.read_text(), '# keep\n')
+            self.assertFalse(m.read('active'))
 
     def test_lock(self):
         with (m.STATE/'lock').open('a') as owner:
