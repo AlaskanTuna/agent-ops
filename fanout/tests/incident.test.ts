@@ -64,6 +64,8 @@ test('an incident is added, listed, shown with its chain, and resolved', async (
   expect((await sb.fanout(['status', '--brief'])).stdout).not.toContain('INCIDENTS')
   const led = sb.ledger().filter((e) => e.event === 'incident' || e.event === 'incident_resolved')
   expect(led.map((e) => e.event)).toEqual(['incident', 'incident_resolved'])
+  // Run from a checkout there is no BUILD stamp to name.
+  expect(led[0]?.fanout_build).toBe('source')
 }, 60000)
 
 test('bad input is refused without writing anything', async () => {

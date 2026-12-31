@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { buildId } from '../build'
 import { detectCaller } from '../caller'
 import { nowIso } from '../clock'
 import { registerCommand } from '../cli'
@@ -67,6 +68,7 @@ export function recordIncident(o: {
     severity: o.severity ?? 'medium',
     source: o.source ?? 'agent',
     fanout_version: VERSION,
+    fanout_build: buildId(),
     cwd: process.cwd(),
     caller,
     ...(session !== undefined ? { session } : {}),
@@ -181,7 +183,7 @@ function show(args: string[]): number {
     `INCIDENT ${id} (${res ? 'resolved' : 'open'})`,
     `title: ${String(inc.title)}`,
     `when: ${String(inc.ts)}  kind: ${String(inc.kind)}  severity: ${String(inc.severity)}  by: ${String(inc.source)}/${String(inc.caller)}`,
-    `cwd: ${String(inc.cwd)}  fanout ${String(inc.fanout_version)}`,
+    `cwd: ${String(inc.cwd)}  fanout ${String(inc.fanout_version)}${inc.fanout_build ? ` build ${String(inc.fanout_build)}` : ''}`,
     '',
     'what happened:',
     String(inc.what)
