@@ -59,6 +59,36 @@ class Publisher(unittest.TestCase):
         self.check(dict(state='current'))
         self.assertEqual(self.notices()['release'], '')
 
+    def test_release_check_failure_replaces_missing_or_damaged_notice(self):
+        for damaged in (None, '{', '[]'):
+            def fail(*args):
+                if damaged is None:
+                    self.notice.unlink()
+                else:
+                    self.notice.write_text(damaged)
+                raise OSError('private')
+
+            self.release.side_effect = fail
+            self.check(dict(state='current'))
+            self.assertEqual(self.notices()['release'], 'release check failed (OSError)')
+
+    def test_waiting_release_notice_after_one_day(self):
+        for state in ('retry', 'waiting'):
+            for since in (self.now - 86400, None, True, '1'):
+                release = dict(state=state, reason='fanout busy')
+                if since is not None:
+                    release['retry_since'] = since
+                self.assertEqual(self.check(dict(release=release)), [])
+            release['retry_since'] = self.now - 86401
+            for reason in ('install deadline', 'fanout busy', 'links changed', 'unit has local edits',
+                           'restore OSError', 'restore InterruptedError'):
+                release['reason'] = reason
+                self.assertEqual(self.check(dict(release=release)), ['dev1: release waiting: ' + reason])
+            release['reason'] = 'restore private'
+            self.assertEqual(self.check(dict(release=release)), ['dev1: release problem'])
+            release['state'] = 'none'
+            self.assertEqual(self.check(dict(release=release)), [])
+
     def test_release_device_reasons_and_builds(self):
         for state in ('rolled back', 'held'):
             release = dict(state=state, build='1.2.3-abcdef0-20270101000000', reason='doctor failed')
@@ -83,7 +113,7 @@ class Publisher(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(list((m.HOME/'.config/systemd/user').glob('agent-ops-*')))
 
-    def test_activation_refreshes_live_units_without_restarting(self):
+    def timer_fixture(self):
         source = Path(m.__file__).parent
         live = m.HOME/'live'
         shutil.copytree(source/'systemd', live/'systemd')
@@ -100,6 +130,84 @@ class Publisher(unittest.TestCase):
         agent.touch(mode=0o700)
         env = dict(HOME=str(m.HOME), PATH=f'{bin_dir}:/usr/bin:/bin')
         cmd = ['bash', live/'install/timer.sh']
+        return live, agent, cmd, env
+
+    def test_timer_preserves_edits_and_updates_other_units(self):
+        live, _, cmd, env = self.timer_fixture()
+        dest = m.HOME/'.config/systemd/user'
+        dest.mkdir(parents=True)
+        timer = dest/'agent-ops-maintain.timer'
+        timer.write_text('local')
+        old = m.HOME/'.local/lib/agent-ops/maintenance/old/systemd'
+        old.mkdir(parents=True)
+        service = dest/'agent-ops-maintain.service'
+        service.write_text('old')
+        (old/service.name).write_text('old')
+
+        def refresh():
+            return subprocess.run(cmd + ['--refresh'], env=env, capture_output=True, text=True)
+
+        result = refresh()
+        self.assertEqual(result.returncode, 3)
+        self.assertIn('unit agent-ops-maintain.timer has local edits', result.stderr)
+        self.assertEqual(timer.read_text(), 'local')
+        self.assertIn('TimeoutStartSec=600', service.read_text())
+        service.write_text('old')
+        timer.write_bytes((live/'systemd'/timer.name).read_bytes())
+        self.assertEqual(refresh().returncode, 3)
+        self.assertEqual(service.read_text(), 'old')
+        self.assertNotIn('enable', (m.HOME/'log').read_text())
+        subprocess.run(cmd, env=env, capture_output=True, check=True)
+        records = m.HOME/'.local/state/agent-ops/maintenance'
+        self.assertIn('old', [p.read_text() for p in records.rglob('*') if p.is_file()])
+        self.assertEqual(service.read_bytes(), (live/'systemd'/service.name).read_bytes())
+
+    def test_refresh_keeps_edits_made_during_verification(self):
+        live, agent, cmd, env = self.timer_fixture()
+        subprocess.run(cmd, env=env, capture_output=True, check=True)
+        unit = live/'systemd/agent-ops-maintain.service'
+        unit.write_text(unit.read_text() + '# changed')
+        dest = m.HOME/'.config/systemd/user'/unit.name
+        (agent.parent/'systemd-analyze').write_text(f'#!/bin/bash\necho local > "{dest}"')
+        result = subprocess.run(cmd + ['--refresh'], env=env, capture_output=True)
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(dest.read_text(), 'local\n')
+
+    def test_timer_retries_reload_after_copy(self):
+        live, agent, cmd, env = self.timer_fixture()
+        subprocess.run(cmd, env=env, capture_output=True, check=True)
+        cmd.append('--refresh')
+        unit = live/'systemd/agent-ops-maintain.service'
+        unit.write_text(unit.read_text() + '# changed')
+        ctl = agent.parent/'systemctl'
+        original = ctl.read_text()
+        ctl.write_text('#!/bin/bash\nexit 1')
+        self.assertNotEqual(subprocess.run(cmd, env=env).returncode, 0)
+        self.assertEqual((m.HOME/'.config/systemd/user'/unit.name).read_bytes(), unit.read_bytes())
+        ctl.write_text(original)
+        (m.HOME/'log').write_text('')
+        for _ in range(2):
+            subprocess.run(cmd, env=env, check=True)
+        self.assertEqual((m.HOME/'log').read_text().splitlines(), ['--user daemon-reload'])
+
+    def test_recovery_service_runs_only_on_failure(self):
+        live, _, cmd, env = self.timer_fixture()
+        subprocess.run(cmd, env=env, capture_output=True, check=True)
+        dest = m.HOME/'.config/systemd/user'
+        service = (dest/'agent-ops-maintain.service').read_text()
+        self.assertIn('OnFailure=agent-ops-recover.service', service)
+        recover = (dest/'agent-ops-recover.service').read_text()
+        script = '%h/.local/lib/agent-ops/previous/maintain.py'
+        for line in ('Type=oneshot', 'TimeoutStartSec=300', 'ConditionPathExists=' + script,
+                     'ExecStart=/usr/bin/python3 -B ' + script + ' recover-build'):
+            self.assertIn(line, recover.splitlines())
+        for line in service.splitlines():
+            if line.startswith(('Environment=PATH=', 'UMask=')):
+                self.assertIn(line, recover.splitlines())
+        self.assertNotIn('recover', (m.HOME/'log').read_text())
+
+    def test_activation_refreshes_live_units_without_restarting(self):
+        live, agent, cmd, env = self.timer_fixture()
         subprocess.run(cmd, env=env, capture_output=True, check=True)
         again = subprocess.run(cmd, env=env, capture_output=True, check=True)
         self.assertEqual((again.stdout, again.stderr), (b'', b''))

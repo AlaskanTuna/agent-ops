@@ -142,7 +142,11 @@ test('status --brief reads release notices and ignores missing or damaged files'
     expect(lines[0]).toBe('RELEASE held (3 days old)')
     expect(lines[1].length).toBeLessThanOrEqual(200)
     expect(lines[1]).toEndWith(' (3 days old)')
-    expect(lines.slice(2)).toEqual(Array(10).fill('DEVICE onetwo (3 days old)'))
+    expect(lines.slice(2, 12)).toEqual(Array(10).fill('DEVICE onetwo (3 days old)'))
+    expect(lines[12]).toBe('RELEASE publisher has not run for 3 days')
+    writeFileSync(file, JSON.stringify({ release: '', docs: '', devices: [] }))
+    utimesSync(file, old, old)
+    expect(status()).toEqual(['RELEASE publisher has not run for 3 days'])
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

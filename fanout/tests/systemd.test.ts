@@ -137,3 +137,44 @@ test('a dry run never calls systemctl or writes units', () => {
   expect(Bun.spawnSync(['test', '-e', log]).exitCode).not.toBe(0)
   expect(Bun.spawnSync(['test', '-e', join(home, '.config/systemd/user/fanout-upkeep.timer')]).exitCode).not.toBe(0)
 })
+
+test('upgrades preserve local edits and disabled timers and retry a failed reload', () => {
+  const home = tmpHome()
+  const build = makeBuild(home)
+  const { log } = stubSystemctl(home, 1)
+  const install = () => inst(build, home, { noSystemd: false })
+  expect(install().code).toBe(0)
+  stubSystemctl(home, 0)
+  writeFileSync(log, '')
+  expect(install().code).toBe(0)
+  expect(readFileSync(log, 'utf8')).toBe('--user daemon-reload\n')
+  const dest = join(home, '.config/systemd/user')
+  const service = 'fanout-upkeep.service'
+  const timer = 'fanout-upkeep.timer'
+  writeFileSync(join(dest, service), 'local')
+  writeFileSync(join(build, 'systemd', timer), 'new')
+  const result = install()
+  expect(result.code).toBe(0)
+  expect(result.stderr).toContain('unit fanout-upkeep.service has local edits')
+  expect(readFileSync(join(dest, service), 'utf8')).toBe('local')
+  expect(readFileSync(join(dest, timer), 'utf8')).toBe('new')
+  expect(readFileSync(log, 'utf8')).not.toContain('enable')
+})
+
+test('first upgrade recognizes another installed build but keeps unknown unit contents', () => {
+  const home = tmpHome()
+  const build = makeBuild(home)
+  stubSystemctl(home, 0)
+  const dest = join(home, '.config/systemd/user')
+  const old = join(build, '../old/systemd')
+  Bun.spawnSync(['mkdir', '-p', dest, old])
+  const service = 'fanout-upkeep.service'
+  const timer = 'fanout-upkeep.timer'
+  writeFileSync(join(dest, service), 'old')
+  writeFileSync(join(old, service), 'old')
+  writeFileSync(join(dest, timer), 'local')
+  const result = inst(build, home, { noSystemd: false })
+  expect(result.stderr).toContain('unit fanout-upkeep.timer has local edits')
+  expect(readFileSync(join(dest, timer), 'utf8')).toBe('local')
+  expect(readFileSync(join(dest, service), 'utf8')).toContain('Type=oneshot')
+})

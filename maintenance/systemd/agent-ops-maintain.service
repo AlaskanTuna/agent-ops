@@ -1,5 +1,6 @@
 [Unit]
 Description=Agent Ops maintenance
+OnFailure=agent-ops-recover.service
 
 [Service]
 Type=oneshot
@@ -8,6 +9,6 @@ Environment=PATH=%h/.local/bin:%h/.agents/bin:%h/.bun/bin:/usr/local/bin:/usr/bi
 WorkingDirectory=%h
 UMask=0077
 Nice=10
-TimeoutStartSec=5min
+TimeoutStartSec=600
 TimeoutStopSec=15s
 ExecStart=%h/.local/bin/agent-ops upkeep --due

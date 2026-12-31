@@ -22,13 +22,16 @@ ERRORS = (
     'OSError', 'PermissionError', 'FileNotFoundError', 'TimeoutError', 'CalledProcessError',
     'TimeoutExpired', 'ValueError', 'KeyError', 'TypeError', 'JSONDecodeError', 'SSH',
 )
+RELEASE_ERRORS = (
+    'CalledProcessError', 'TimeoutExpired', 'OSError', 'PermissionError', 'FileNotFoundError',
+    'ValueError', 'TypeError', 'KeyError', 'JSONDecodeError', 'InterruptedError', 'TimeoutError',
+)
 RELEASE_REASONS = (
     'selftest failed', 'baseline failed', 'doctor failed', 'install.sh failed', 'timer.sh failed',
     'unsafe archive', 'invalid destination', 'live destination', 'invalid build',
     'hash mismatch', 'schema', 'stale revision', 'oversize', 'install deadline',
-    'CalledProcessError', 'TimeoutExpired', 'OSError', 'PermissionError', 'FileNotFoundError',
-    'ValueError', 'TypeError', 'KeyError', 'JSONDecodeError',
-)
+    'fanout busy', 'links changed', 'unit has local edits', *RELEASE_ERRORS,
+) + tuple('restore ' + error for error in RELEASE_ERRORS)
 UNKNOWN = 'unknown problem'
 KEEP_NOTICE = object()
 INVALID_WORKSTATIONS = 'workstations file is invalid'
@@ -81,6 +84,11 @@ def problem(device, health):
     release = health.get('release', {})
     if not isinstance(release, dict):
         problems.append('release problem')
+    elif release.get('state') in ('retry', 'waiting'):
+        since = release.get('retry_since')
+        if type(since) is int and time.time() - since > 86400:
+            reason = release.get('reason')
+            problems.append('release waiting: ' + reason if reason in RELEASE_REASONS else 'release problem')
     elif release.get('state') in ('held', 'rolled back'):
         reason = release.get('reason')
         build = release.get('build')
@@ -142,16 +150,19 @@ def check_device(device):
     return problem(device, health)
 
 
+def read_notice(path):
+    try:
+        notice = json.loads(path.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return notice if isinstance(notice, dict) else {}
+
+
 def publish(now):
     release = m.STATE.parent/'release'
     release.mkdir(exist_ok=True)
     path = release/'notice.json'
-    try:
-        notice = json.loads(path.read_bytes())
-    except (OSError, ValueError):
-        notice = {}
-    if not isinstance(notice, dict):
-        notice = {}
+    notice = read_notice(path)
     if m.read('pause'):
         result = dict(state='paused')
     else:
@@ -237,9 +248,12 @@ def tick():
             result = release_publish.tick(m.HOME, m.CFG, m.STATE, int(time.time()))
         except Exception as exc:
             print('Release check failed', type(exc).__name__, file=sys.stderr)
-            return
+            result = dict(notice=f'release check failed ({type(exc).__name__})')
         path = m.STATE.parent/'release/notice.json'
-        notice = json.loads(path.read_bytes())
+        path.parent.mkdir(exist_ok=True)
+        notice = read_notice(path)
+        notice.setdefault('docs', '')
+        notice.setdefault('devices', [])
         notice['release'] = clean(result['notice'])
         atomic(path, json.dumps(notice).encode())
         m.refresh_units()

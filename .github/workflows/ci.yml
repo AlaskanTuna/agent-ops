@@ -37,7 +37,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/tools
       - run: |
-          mapfile -t files < <(ls fanout/tests/*.test.ts | awk "NR % 4 == ${{ matrix.part }}")
+          mapfile -t files < <(find fanout/tests -type f -name '*.test.ts' | LC_ALL=C sort | awk "(NR - 1) % 4 == ${{ matrix.part }}")
+          (( ${#files[@]} > 0 )) || exit 1
           bun test "${files[@]}"
   maintenance:
     runs-on: ubuntu-24.04

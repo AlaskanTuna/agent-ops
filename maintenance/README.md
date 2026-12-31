@@ -78,7 +78,9 @@ For daily skill checks, install a reviewed Vercel Skills CLI with Bun under `~/.
 
 Run `bash install/release.sh` once and enable the timer as shown above. Later versions arrive automatically.
 
-1.  Merge a change to `fanout/` or `maintenance/` into `main`. Every 30 minutes, the publisher on `wsl2` checks for changes. It runs the tests and sandbox verification. A test that fails twice or a failed verification holds the release.
+If you see `unit <name> has local edits`, save the edited file from `~/.config/systemd/user/` elsewhere. Move your settings into a drop-in with `systemctl --user edit <name>`. Restore the original unit from the installed build under `~/.local/lib/agent-ops/maintenance/<build>/systemd/` or `~/.local/lib/agent-ops/fanout/current/systemd/`. Run `systemctl --user daemon-reload`. Automatic updates preserve disabled timers.
+
+1.  Merge a change to a watched path into `main`. The watched paths are `fanout/`, `maintenance/`, `package.json` and `bun.lock`. Every 30 minutes, the publisher on `wsl2` checks for changes. It runs the tests and sandbox verification. A test that fails twice or a failed verification holds the release.
 1.  The publisher builds one bundle. It waits for fanout to go idle, installs the bundle and starts the soak. Later merges wait until the soak ends.
 1.  Promotion requires 24 clean hours and 10 finished job attempts since the start. At least one job outside upkeep must succeed. After 72 hours, one successful job and 24 clean hours suffice.
 1.  The publisher uploads that same bundle and signs `release.json`. Each receiver checks the signature, size and SHA-256. It waits for idle fanout and updates only the components it already runs. If a local check fails, it keeps or restores the old build.
@@ -88,8 +90,8 @@ An open fanout crash on the candidate or a new `fanout doctor` failure holds the
 Run these commands on `wsl2` with the publisher key.
 
 - Run `agent-ops release` or `agent-ops release status` to inspect the candidate and reason. Run `agent-ops devices` to check each receiver's build and state.
-- Merge a fix to replace a held candidate. If you resolved the reported incident, run `fanout incident resolve <id> --note "what changed"`. Once you resolve all blocking incidents, the publisher reinstalls the candidate and restarts the soak.
-- Run `agent-ops release revert` to sign the previous public bundle under a new revision. Receivers move back on their next sync.
+- A new commit under any watched path clears a hold without an incident. If you resolved the reported incident, run `fanout incident resolve <id> --note "what changed"`. Once you resolve all blocking incidents, the publisher reinstalls the candidate and restarts the soak.
+- Run `agent-ops release revert` to sign the previous public bundle under a new revision. This requires two public releases. Receivers move back on their next sync. If a revert returns `waiting` while paused, it continues after `agent-ops resume`.
 - If the publisher reports `main was rewritten`, inspect the new history first. Run `agent-ops release accept-main` only if you trust the new tip.
 - Run `agent-ops pause` to hold settings, docs and releases on this device. Recovery still runs. You can still use `revert` and `accept-main`. Run `agent-ops resume` to continue.
 

@@ -91,6 +91,7 @@ function noticeLines(now: number): string[] {
         if (lines.length === limit) break
       }
     }
+    if (age > DAY_MS) lines.push(`RELEASE publisher has not run for ${days} days`)
     return lines
   } catch {
     return []

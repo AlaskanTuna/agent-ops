@@ -97,6 +97,7 @@ test('claude ranks after claude2 and before paid rows', async () => {
   sb.catalog(
     HEADER +
       MAIN +
+      SECOND +
       row('claude2', 'claude-sonnet-5-5') +
       row('claude', 'claude-sonnet-5-6') +
       FAKE_PAID +
@@ -107,6 +108,7 @@ test('claude ranks after claude2 and before paid rows', async () => {
   expect(cands.map((l) => l.split(' ')[2])).toEqual([
     'fake/f1-a',
     'claude2/claude-sonnet-5-5',
+    'claude2/claude-opus-5-6',
     'claude/claude-sonnet-5-6',
     'claude/claude-opus-5-6',
     'fake2/f1-paid'
