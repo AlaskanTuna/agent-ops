@@ -385,6 +385,18 @@ fi
         self.assertEqual(result['attempts'], 0)
         self.assert_old()
 
+    def test_late_activation_waits_for_full_install_doctor_and_restore(self):
+        repo = self.repo()
+        with patch('signal.getitimer', return_value=(184, 0)):
+            result = release.sync(repo, self.home, self.state)
+        self.assertEqual(result['state'], 'retry')
+        self.assertEqual(result['reason'], 'install deadline')
+        self.assertEqual(result['attempts'], 0)
+        self.assertNotIn('pending', json.loads((self.state/'builds.json').read_bytes()))
+        self.assert_old()
+        with patch('signal.getitimer', return_value=(185, 0)):
+            self.assertEqual(release.sync(repo, self.home, self.state)['state'], 'installed')
+
     def test_commands_share_deadline(self):
         original = subprocess.Popen.communicate
         timeouts = []
@@ -540,6 +552,36 @@ truncate -s 20971521 "$2" """)
         script(self.lib/'fanout/manual/fanout', 'exit 0')
         self.current.unlink()
         self.current.symlink_to(self.lib/'fanout/manual')
+
+    def test_hand_install_during_download_retries_before_activation(self):
+        self.assertEqual(self.install(), 'installed')
+        repo = self.repo(build='next')
+        def download(url, timeout):
+            self.manual()
+            return io.BytesIO(self.archive.read_bytes())
+        self.download.side_effect = download
+        result = release.sync(repo, self.home, self.state)
+        self.assertEqual(result['state'], 'retry')
+        self.assertEqual(result['attempts'], 0)
+        self.assertEqual(self.current.resolve().name, 'manual')
+        self.assertEqual(self.agent.resolve().parent.name, 'new')
+        self.assertEqual(release.sync(repo, self.home, self.state)['reason'], 'hand install kept')
+        self.download.assert_called_once()
+
+    def test_sync_remembers_hand_install_after_rollback(self):
+        script(self.src/'fanout/fanout', 'echo "FAIL path: missing"; exit 1')
+        self.bundle()
+        repo = self.repo()
+        failed = release.sync(repo, self.home, self.state)
+        self.assertEqual(failed['state'], 'rolled back')
+        self.manual()
+        kept = release.sync(repo, self.home, self.state)
+        self.assertEqual(kept['reason'], 'hand install kept')
+        saved = json.loads((self.state/'release.json').read_bytes())
+        self.assertEqual(saved, dict(failed, state='installed', build='manual',
+                                     reason='hand install kept'))
+        self.assertEqual(release.sync(repo, self.home, self.state), saved)
+        self.download.assert_called_once()
 
     def test_hand_install_during_recovery(self):
         for action in ('recover', 'sync', 'install', 'rollback'):

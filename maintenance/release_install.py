@@ -18,6 +18,10 @@ from urllib.parse import urlsplit
 from files import atomic, flush
 from signed import accept
 
+_INSTALL_LIMIT = 60
+_DOCTOR_LIMIT = 45
+_MARGIN = 20
+
 
 def _busy(home):
     for lease in (home/'.local/share/agent-ops/fanout/run').glob('*.lease'):
@@ -64,10 +68,11 @@ def _deadline():
 def _run(home, *args, restoring=False):
     remaining = signal.getitimer(signal.ITIMER_REAL)[0]
     # Keep time for the old installer if a candidate command hangs.
-    timeout = remaining if restoring else remaining - 20
+    timeout = remaining if restoring else remaining - _MARGIN
     if remaining and timeout <= 0:
         raise _DeadlineExpired('install deadline')
-    limit = {'selftest': 30, 'doctor': 45}.get(args[1] if len(args) > 1 else None, 60)
+    limit = {'selftest': 30, 'doctor': _DOCTOR_LIMIT}.get(
+        args[1] if len(args) > 1 else None, _INSTALL_LIMIT)
     with subprocess.Popen(args, cwd=home, env=dict(os.environ, HOME=str(home)),
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           start_new_session=True) as child:
@@ -355,12 +360,14 @@ def _install(archive, build, home, state):
     state.mkdir(parents=True, exist_ok=True)
     path = state/'builds.json'
     builds = _builds(state)
+    live = builds.get('live')
+    if live and _links(home) != _resolved_targets(home, live):
+        return dict(state='retry', build=build, reason='links changed')
     maintenance = agent.resolve(strict=True).parent
     fanout = current.resolve(strict=True) if current.is_symlink() else None
     waiting = dict(state='waiting', build=build, reason='fanout busy')
     if fanout and _busy(home):
         return waiting
-    live = builds.get('live')
     name = 'agent-ops-' + build + '.tar.gz'
     candidate = dict(build=build, archive=name, maintenance=build,
                      fanout=build if fanout else None)
@@ -405,6 +412,10 @@ def _activate(home, state, archive, builds, candidate):
             if _doctor(home, dest/'fanout') - baseline:
                 raise ValueError('doctor regression')
         atomic(state/candidate['archive'], archive.read_bytes())
+        if candidate['fanout']:
+            needed = 2 * _INSTALL_LIMIT + _DOCTOR_LIMIT + _MARGIN
+            if signal.getitimer(signal.ITIMER_REAL)[0] < needed:
+                raise _DeadlineExpired('install deadline')
         _save(path, dict(builds, pending=candidate))
         if candidate['fanout'] and _busy(home):
             _save(path, builds)
@@ -476,7 +487,12 @@ def _download(url, archive, size):
 def sync(repo, home, state) -> dict:
     try:
         with _deadline():
-            return _resume(home, state) or _sync(repo, home, state)
+            result = _resume(home, state)
+            if result and result.get('reason') == 'hand install kept':
+                path = state/'release.json'
+                result = dict(_read(path), **result)
+                _save(path, result)
+            return result or _sync(repo, home, state)
     except _Rejected as rejected:
         raise rejected.__cause__
     except _HashMismatch:
