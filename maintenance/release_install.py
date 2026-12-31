@@ -1,5 +1,6 @@
 """Install a verified bundle under the caller's maintenance lock."""
 from contextlib import contextmanager
+import gzip
 import hashlib
 import io
 import json
@@ -14,6 +15,7 @@ import tempfile
 import time
 import urllib.request
 import uuid
+import zlib
 from urllib.parse import urlsplit
 
 from files import atomic, flush
@@ -138,6 +140,10 @@ def _extract(archive, lib, entry, restoring=False):
                         or not path.parts or path.parts[0] not in ('fanout', 'maintenance')):
                     raise ValueError('unsafe archive')
             tar.extractall(root, filter='data')
+        # An archive cut between two entries unpacks without an error.
+        for part, name in (('maintenance', 'maintain.py'), ('fanout', 'fanout')):
+            if entry.get(part) and not (root/part/name).is_file():
+                raise ValueError('damaged archive')
         for part in ('maintenance', 'fanout'):
             if entry.get(part):
                 dest = lib/part/entry[part]
@@ -398,7 +404,10 @@ def _failure(error):
         raise error
     if isinstance(error, _DeadlineExpired):
         return dict(state='retry', reason='install deadline')
-    if isinstance(error, (ValueError, tarfile.TarError)):
+    # The hash already matched, so a bundle that cannot be unpacked was built that way.
+    if isinstance(error, (EOFError, zlib.error, gzip.BadGzipFile, tarfile.TarError)):
+        return dict(state='rolled back', reason='damaged archive')
+    if isinstance(error, ValueError):
         return dict(state='rolled back', reason=str(error) or type(error).__name__)
     return dict(state='retry', reason=type(error).__name__)
 

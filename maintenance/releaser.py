@@ -28,7 +28,7 @@ RELEASE_ERRORS = (
 )
 RELEASE_REASONS = (
     'selftest failed', 'baseline failed', 'doctor failed', 'install.sh failed', 'timer.sh failed',
-    'unsafe archive', 'invalid destination', 'live destination', 'invalid build',
+    'unsafe archive', 'damaged archive', 'upkeep failed', 'invalid destination', 'live destination', 'invalid build',
     'hash mismatch', 'schema', 'stale revision', 'oversize', 'install deadline',
     'fanout busy', 'links changed', 'unit has local edits', *RELEASE_ERRORS,
 ) + tuple('restore ' + error for error in RELEASE_ERRORS)

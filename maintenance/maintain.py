@@ -226,6 +226,19 @@ def refresh_units(release=None):
             result.check_returncode()
 
 
+BUGS = {'AttributeError', 'ImportError', 'IndexError', 'KeyError', 'ModuleNotFoundError', 'NameError',
+        'RecursionError', 'RuntimeError', 'TypeError', 'UnboundLocalError', 'ValueError'}
+
+
+def outcome(*reasons):
+    """True proves the running build, False blames it, None says nothing, such as an outage."""
+    errors = [reason.split()[-1] for reason in reasons if reason]
+    if BUGS.intersection(errors):
+        return False
+    # Every other error type starts with a capital. Expected reasons do not.
+    return None if any(error[0].isupper() for error in errors) else True
+
+
 def sync_updates(host, health, now, repo, paused, fetch_error=None):
     if paused or repo is None:
         docs = dict(state='paused' if paused else 'retry', attempt=now,
@@ -236,9 +249,9 @@ def sync_updates(host, health, now, repo, paused, fetch_error=None):
     else:
         sync_docs(repo, health, now)
     save('health', health)
-    complete = 'error' not in health['docs']
     if host == 'wsl2':
-        return complete
+        return None if paused else outcome(health['docs'].get('error'))
+    broken = False
     build = health.get('release', {}).get('build')
     refresh = False
     try:
@@ -259,18 +272,20 @@ def sync_updates(host, health, now, repo, paused, fetch_error=None):
         ) else type(exc).__name__
         if isinstance(exc, release_install.Damaged):
             reason = str(exc)
-        complete = False
+            broken = True
         result = dict(state='held', build=build, reason=reason)
     # Recovery may have switched builds before a manifest check failed.
     if refresh:
         try:
             refresh_units(result)
         except (OSError, subprocess.SubprocessError):
-            complete = False
+            broken = True
             result = dict(result, state='held', reason='timer.sh failed')
     health['release'] = dict(result, attempt=now)
     save('health', health)
-    return complete and result['state'] != 'held'
+    if broken:
+        return False
+    return None if paused else outcome(health['docs'].get('error'), result.get('reason'))
 
 
 def deferred_updates(host, health, now):
@@ -283,13 +298,27 @@ def deferred_updates(host, health, now):
         except (OSError, release_install.Damaged):
             builds = dict(pending=True)
         if 'pending' not in builds and not builds.get('restoring'):
-            return True
+            return None
     try:
         repo = fetch()
     except Exception as exc:
-        sync_updates(host, health, now, None, False, type(exc).__name__)
+        return sync_updates(host, health, now, None, False, type(exc).__name__)
     else:
         return sync_updates(host, health, now, repo, False)
+
+
+def finish_upkeep(args, result, complete):
+    if args.command != 'upkeep' or complete is None:
+        return result
+    if complete:
+        completed_upkeep()
+        return result
+    try:
+        probation = release_install._builds(STATE).get('probation', {})
+    except release_install.Damaged:
+        return result
+    # The failed exit starts recover-build from the previous build.
+    return dict(result, incomplete=True) if probation.get('build') == SOURCE.name else result
 
 
 def completed_upkeep():
@@ -297,8 +326,9 @@ def completed_upkeep():
         builds = release_install._builds(STATE)
     except release_install.Damaged as error:
         health = read('health')
-        health['release'] = dict(state='held', reason=str(error))
-        save('health', health)
+        if health.get('release', {}).get('state') != 'held':
+            health['release'] = dict(state='held', reason=str(error))
+            save('health', health)
         return
     if builds.get('probation', {}).get('build') == SOURCE.name:
         del builds['probation']
@@ -368,6 +398,13 @@ def local(host, args):
     with (STATE/'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.command == 'recover-build':
+            if release_install._builds(STATE).get('probation'):
+                try:
+                    recover()
+                    fetch(host)
+                except Exception:
+                    # This older build cannot sync either, so the new one is not to blame.
+                    return dict(state='probation', reason='policy unavailable')
             result = release_install.recover_build(HOME, STATE)
             if result['state'] == 'rolled back':
                 health = read('health')
@@ -415,10 +452,8 @@ def local(host, args):
         if alerts:
             save('alerts', (read('alerts') or [])[-90:] + alerts)
         if args.due and health.get('attempt', 0) <= now < health.get('next', 0) and now < health.get('scan', 0)+86400:
-            complete = host == 'wsl2' or deferred_updates(host, health, now)
-            if complete and args.command == 'upkeep':
-                completed_upkeep()
-            return dict(state='deferred', next=health['next'])
+            complete = None if host == 'wsl2' else deferred_updates(host, health, now)
+            return finish_upkeep(args, dict(state='deferred', next=health['next']), complete)
         repo = None
         paused = bool(read('pause'))
         try:
@@ -450,9 +485,9 @@ def local(host, args):
             updates = {k:v for k,v in inventory['updates'].items() if k != 'review'}
             health.update(scan=now, updates=updates, surfaces=len(inventory['harnesses']))
             save('health', health)
-        if complete and args.command == 'upkeep' and 'error' not in health:
-            completed_upkeep()
-        return health
+        if complete:
+            complete = outcome(health.get('error'))
+        return finish_upkeep(args, health, complete)
 
 
 def main():
@@ -543,7 +578,7 @@ def main():
                 print('  ',warning)
         else:
             print(json.dumps({target:result}), flush=True)
-        failed |= result.get('state') in ('held','failed') or (result.get('state')=='busy' and not args.due)
+        failed |= bool(result.get('incomplete')) or result.get('state') in ('held','failed') or (result.get('state')=='busy' and not args.due)
     return int(failed)
 
 

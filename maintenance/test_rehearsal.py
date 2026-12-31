@@ -116,5 +116,39 @@ def _download(url, archive, size):
             probation = json.loads((state/'builds.json').read_bytes())['probation']
             self.assertEqual(probation, dict(build=build, previous=previous))
             previous = build
-        run(agent, 'upkeep', '--due')
+        run(agent, 'upkeep')
         self.assertNotIn('probation', json.loads((state/'builds.json').read_bytes()))
+
+        # The next build cannot start. An outage does not count, then three failures bring this one back.
+        good = previous
+        with (source/'maintenance/maintain.py').open('a') as stream:
+            stream.write("\nif 'upkeep' in sys.argv:\n    import broken_updater\n")
+        text = (source/'maintenance/maintain.py').read_text()
+        guard = "if __name__ == '__main__':"
+        head, tail = text.split(guard)
+        extra = tail[tail.index("\nif 'upkeep'"):]
+        (source/'maintenance/maintain.py').write_text(head + extra + guard + tail.replace(extra, ''))
+        snapshot(source/'.git', source)
+        env['FANOUT_NOW'] = '2027-01-04'
+        _, build, path = run('bash', 'maintenance/install/bundle.sh', source, home, cwd=source).split(' ', 2)
+        archive = Path(path)
+        manifest.update(revision=3, build=build, size=archive.stat().st_size,
+                        sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
+        (policy/'release.json').write_text(json.dumps(manifest))
+        sign(policy/'release.json', 'agent-ops-release', key)
+        snapshot(remote, policy)
+        self.assertEqual(json.loads(run(agent, 'upkeep'))['dev1']['release']['state'], 'installed')
+        self.assertNotEqual(subprocess.run([agent, 'upkeep'], env=env, capture_output=True).returncode, 0)
+        recover = lib/'previous/maintain.py'
+        offline = home/'offline.git'
+        remote.rename(offline)
+        for _ in range(4):
+            run(recover, 'recover-build')
+        self.assertEqual(agent.resolve().parent.name, build)
+        offline.rename(remote)
+        for _ in range(3):
+            run(recover, 'recover-build')
+        self.assertEqual(agent.resolve().parent.name, good)
+        self.assertEqual((lib/'fanout/current').resolve().name, good)
+        release = json.loads(run(agent, 'upkeep'))['dev1']['release']
+        self.assertEqual((release['state'], release['reason']), ('rolled back', 'upkeep failed'))

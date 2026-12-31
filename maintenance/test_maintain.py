@@ -278,13 +278,46 @@ class Docs(unittest.TestCase):
         self.assertFalse(m.read('upkeep.json'))
         self.now += 1
         self.assertEqual(m.local('dev1', self.args)['state'], 'deferred')
-        self.assertEqual(m.read('upkeep.json'), dict(time=self.now, build=Path(m.__file__).parent.name))
+        self.assertFalse(m.read('upkeep.json'))
         self.now += 5000
         self.repo.fetch.side_effect = None
+        m.local('dev1', self.args)
+        self.assertEqual(m.read('upkeep.json'), dict(time=self.now, build=Path(m.__file__).parent.name))
+        self.now += 5000
         self.args.deep = True
         with patch.object(m, 'collect', side_effect=RuntimeError), self.assertRaises(RuntimeError):
             m.local('dev1', self.args)
         self.assertLess(m.read('upkeep.json')['time'], self.now)
+
+    def test_run_outcomes_on_probation(self):
+        build = Path(m.__file__).parent.name
+        for reason, incomplete, proven in (
+                ('KeyError', True, False), ('restore TypeError', True, False),
+                ('URLError', False, False), ('TimeoutExpired', False, False),
+                ('bad signature', False, True), ('install.sh failed', False, True), (None, False, True)):
+            with self.subTest(reason=reason):
+                m.save('builds.json', dict(probation=dict(build=build, previous='old')))
+                self.now += 5000
+                with patch.object(m.release_install, 'sync', return_value=dict(state='retry', reason=reason)):
+                    result = m.local('dev1', self.args)
+                self.assertEqual(bool(result.get('incomplete')), incomplete)
+                self.assertEqual('probation' not in m.read('builds.json'), proven)
+                self.assertNotIn('incomplete', m.read('health'))
+
+    def test_policy_hold_still_proves_the_build(self):
+        with patch.object(m, 'install', side_effect=ValueError('local edit')):
+            self.assertEqual(m.local('dev1', self.args)['error'], 'local edit')
+        self.assertTrue(m.read('upkeep.json'))
+
+    def test_recovery_does_not_count_an_outage(self):
+        m.save('builds.json', dict(probation=dict(build='new', previous='old')))
+        self.args.command = 'recover-build'
+        self.repo.fetch.side_effect = OSError
+        self.assertEqual(m.local('dev1', self.args)['reason'], 'policy unavailable')
+        self.assertNotIn('failures', m.read('builds.json')['probation'])
+        self.repo.fetch.side_effect = None
+        m.local('dev1', self.args)
+        self.assertEqual(m.read('builds.json')['probation']['failures'], 1)
 
     def test_sync_all_timeout(self):
         import sys

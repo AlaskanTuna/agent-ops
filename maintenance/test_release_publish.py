@@ -741,6 +741,20 @@ class FailingTest(unittest.TestCase):
         self.assertEqual(self.saved()['head'], self.first)
         self.assertEqual(self.tick()['state'], 'soaking')
 
+    def test_accept_main_drops_a_discarded_candidate(self):
+        self.publish()
+        public = self.manifest()
+        self.commit('two')
+        self.assertEqual(self.tick()['state'], 'soaking')
+        self.run_cmd('git', '-C', self.public, 'update-ref', 'refs/heads/main', self.first)
+        self.publisher.accept_main(self.home, self.cfg, self.state, self.now)
+        self.assertFalse((self.release/'candidate.json').exists())
+        current = self.home/'.local/lib/agent-ops/fanout/current'
+        self.assertEqual(current.resolve().name, public['build'])
+        self.now += 80*3600
+        self.tick()
+        self.assertEqual(self.manifest(), public)
+
     def test_fix_clear_hold_when_diff_disappears(self):
         self.publish()
         self.commit('two')

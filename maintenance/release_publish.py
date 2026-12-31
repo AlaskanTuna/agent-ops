@@ -617,6 +617,21 @@ class Publisher:
                 return result
         return self.result()
 
+    def drop_discarded(self, head):
+        if self.c.get('status') in (None, 'public', 'held') or 'source' in self.c:
+            return
+        try:
+            _git(self.clone, 'merge-base', '--is-ancestor', self.c['commit'], head)
+            return
+        except subprocess.CalledProcessError as error:
+            if error.returncode != 1:
+                raise
+        if self.c['status'] == 'soaking' or self.c['phase'] == 'install':
+            self.save('rollback', reason='commit is no longer on main', incidents=[])
+            self.rollback()
+        self.path.unlink()
+        self.c = {}
+
     def prune(self):
         releases = (self.c, self.saved.get('public'), self.saved.get('previous'))
         keep = {f"agent-ops-{item['build']}.tar.gz" for item in releases if item and item.get('build')}
@@ -628,7 +643,7 @@ class Publisher:
     def run(self, reverting, accept=False):
         try:
             if accept:
-                self.fetch(accept=True)
+                self.drop_discarded(self.fetch(accept=True))
                 return self.result('accepted', '')
             result = self.advance(reverting)
             if time.monotonic() < self.deadline:

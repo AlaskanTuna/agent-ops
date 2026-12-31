@@ -73,12 +73,6 @@ mv -Tf "$dir/../.next" "$dir/../current"
         self.assertTrue((self.current/'fanout').is_file())
 
     def test_previous_recovers_broken_launcher_after_three_failures(self):
-        import socket
-        self.state = self.home/'.local/state/agent-ops/maintenance'
-        cfg = self.home/'.config/agent-ops/maintenance'
-        cfg.mkdir(parents=True)
-        (cfg/'device').write_text('dev1')
-        (cfg/'machine').write_text(socket.gethostname())
         for path in Path(__file__).parent.glob('*.py'):
             if not path.name.startswith('test_'):
                 shutil.copy(path, self.old.parent/path.name)
@@ -89,13 +83,25 @@ mv -Tf "$dir/../.next" "$dir/../current"
         previous = self.lib/'previous'
         self.assertEqual(previous.resolve(), self.old.parent)
         for attempt in range(4):
-            subprocess.run([previous/'maintain.py', 'recover-build'], check=True,
-                           env=dict(os.environ, HOME=str(self.home)), capture_output=True)
+            subprocess.run(['/usr/bin/python3', '-B', '-c', 'import sys; from pathlib import Path; '
+                            'import release_install as r; r.recover_build(*map(Path, sys.argv[1:]))',
+                            self.home, self.state], check=True, cwd=previous, capture_output=True)
             if attempt < 2:
                 self.assertEqual(self.agent.resolve().parent.name, 'new')
         self.assert_old()
         result = release.sync(repo, self.home, self.state)
         self.assertEqual((result['state'], result['reason']), ('rolled back', 'upkeep failed'))
+
+    def test_damaged_archive_is_rejected(self):
+        data = self.archive.read_bytes()
+        with tarfile.open(self.archive, 'w:gz') as tar:
+            tar.add(self.src/'maintenance', 'maintenance')
+        cut = self.archive.read_bytes()
+        for damaged in (cut, data[:len(data)//2], data[:40], data[:-60] + bytes(60)):
+            self.archive.write_bytes(damaged)
+            result = release.install(self.archive, 'new', self.home, self.state)
+            self.assertEqual((result['state'], result['reason']), ('rolled back', 'damaged archive'))
+            self.assert_old()
 
     def test_live_lease_waits(self):
         self.lease(os.getpid())
