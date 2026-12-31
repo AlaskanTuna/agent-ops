@@ -133,10 +133,13 @@ def sync(repo: Repo, home: Path, state: Path, cfg: Path, adopt: bool = False,
     removed = keys - entries.keys()
     paths = {key: target(key, home, allow_directory=True) for key in sorted(keys)}
     for key, path in paths.items():
-        if key in entries and (path.is_dir() or any(parent.is_file() for parent in path.parents)):
+        if key not in entries:
+            continue
+        if path.is_dir():
             result['conflicts'].append(key)
-    if result['conflicts']:
-        return dict(result, state='held')
+        for depth, parent in enumerate(path.parents, 1):
+            if parent.is_file():
+                result['conflicts'].append(key.rsplit('/', depth)[0])
     note = cfg/'local.md'
     local = note.read_bytes() if note.exists() else b''
     rendered = {}
@@ -193,7 +196,7 @@ def sync(repo: Repo, home: Path, state: Path, cfg: Path, adopt: bool = False,
                 if data is not None:
                     originals[key]['mode'] = mode
                     to_backup[key] = data
-        if current not in valid and current != hashes.get(key):
+        if current not in valid and current != desired:
             result['conflicts'].append(key)
         if desired not in valid:
             valid.append(desired)
@@ -223,6 +226,7 @@ def sync(repo: Repo, home: Path, state: Path, cfg: Path, adopt: bool = False,
         return result
 
     if result['conflicts']:
+        result['conflicts'] = sorted(set(result['conflicts']))
         return finish('held')
     if dry:
         return dict(result, state='preview')

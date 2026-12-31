@@ -259,11 +259,46 @@ class DocsTests(unittest.TestCase):
                 self.add_skill(new)
                 backups = list(self.home.glob('.agents/backups/docs-*'))
                 result = self.sync()
-                self.assertEqual((result['state'], result['conflicts']), ('held', [new]))
+                self.assertEqual((result['state'], result['conflicts']), ('held', [key]))
                 self.assertEqual(self.read(old), 'asset')
                 self.assertEqual(self.read('agents/docs/a.md'), 'a1')
                 self.assertEqual(list(self.home.glob('.agents/backups/docs-*')), backups)
                 self.assertFalse((self.state/'docs-pending.json').exists())
+
+    def test_skill_path_conflict_clears_once_user_moves_it(self):
+        key = 'agents/skills/demo/assets'
+        child = key + '/nested/file'
+        for old, new in ((key, child), (child, key)):
+            with self.subTest(old=old):
+                self.new_device()
+                self.add_skill(old)
+                self.sync(adopt=True)
+                self.release(2)
+                self.add_skill(new)
+                self.assertEqual(self.sync()['state'], 'held')
+                target(key, self.home, allow_directory=True).rename(self.home/'moved')
+                self.assertEqual(self.sync()['state'], 'applied')
+                self.assertEqual(self.read(new), 'asset')
+
+    def test_path_conflict_also_reports_edits(self):
+        key = 'agents/skills/demo/assets'
+        self.add_skill(key)
+        self.sync(adopt=True)
+        self.release(2)
+        self.add_skill(key + '/one')
+        self.add_skill(key + '/two')
+        self.edit(key, 'mine')
+        self.edit('agents/docs/a.md', 'mine')
+        result = self.sync()
+        self.assertEqual((result['state'], result['conflicts']),
+                         ('held', ['agents/docs/a.md', key]))
+
+    def test_file_deleted_here_and_upstream_applies(self):
+        self.sync(adopt=True)
+        target('agents/docs/a.md', self.home).unlink()
+        self.release(2, remove=True)
+        self.assertEqual(self.sync()['state'], 'applied')
+        self.assertEqual(self.sync()['state'], 'current')
 
     def test_prune_removed_skill_even_after_unlink_crash(self):
         key = 'agents/skills/demo/assets/nested/file'
