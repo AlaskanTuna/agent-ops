@@ -1,4 +1,5 @@
 import { test, expect } from 'bun:test'
+import { join } from 'node:path'
 import { sandbox } from './helpers/sandbox'
 
 const BASE = '2026-11-19T01:00:00Z'
@@ -67,6 +68,32 @@ test('an incident is added, listed, shown with its chain, and resolved', async (
   // Run from a checkout there is no BUILD stamp to name.
   expect(led[0]?.fanout_build).toBe('source')
 }, 60000)
+
+test('a missing login is a setup message, not a crash', async () => {
+  const sb = sandbox().at(BASE)
+  const r = await sb.fanout(
+    [
+      'run',
+      '--brief',
+      sb.brief(),
+      '--dir',
+      '.',
+      '--kind',
+      'review',
+      '--model',
+      'cc/claude-opus-5-6',
+      '--pin',
+      '--dry-run'
+    ],
+    {
+      noCatalog: true,
+      env: { FANOUT_FAKE: undefined, CLAUDE_OAUTH_TOKEN: undefined, FANOUT_SECRETS: join(sb.home, 'missing') }
+    }
+  )
+  expect(r.code).toBe(1)
+  expect(r.stderr).toContain('no CLAUDE_OAUTH_TOKEN on file')
+  expect(sb.ledger().filter((e) => e.event === 'incident')).toEqual([])
+}, 30000)
 
 test('bad input is refused without writing anything', async () => {
   const sb = sandbox().at(BASE)
