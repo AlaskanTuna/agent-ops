@@ -110,6 +110,14 @@ def _run(cwd, *args, timeout=600):
     return result
 
 
+def _rerun(files, failed, total, run):
+    explained = failed and len(failed) == total and set(failed) <= set(files)
+    broken = [name for name in sorted(set(failed) if explained else files)
+              if run(name).returncode]
+    if broken:
+        raise Hold('failed twice: ' + ', '.join(broken))
+
+
 def _fanout(clone):
     files = sorted(str(p.relative_to(clone)) for p in (clone/'fanout/tests').rglob('*.test.ts'))
     parts = [files[i::4] for i in range(4) if files[i::4]]
@@ -121,29 +129,37 @@ def _fanout(clone):
         result = run.result()
         if not result.returncode:
             continue
-        failed = set()
+        failed = []
         current = None
-        for line in result.stdout.decode(errors='replace').splitlines():
+        output = result.stdout.decode(errors='replace')
+        for line in output.splitlines():
             if line.endswith('.test.ts:'):
                 current = line[:-1].removeprefix('./')
-            elif '(fail)' in line and current in part:
-                failed.add(current)
-        for name in sorted(failed or part):
-            if _run(clone, 'bun', 'test', name, timeout=180).returncode:
-                raise Hold('failed twice: ' + name)
+            elif '(fail)' in line:
+                failed.append(current)
+        counts = re.findall(r'^\s*(\d+) fail\s*$', output, re.M)
+        errors = re.search(r'^\s*(?:[1-9]\d* errors?\b|error:|.*Unhandled error)', output, re.M | re.I)
+        total = int(counts[0]) if len(counts) == 1 and not errors else None
+        _rerun(part, failed, total, lambda name: _run(clone, 'bun', 'test', name, timeout=180))
 
 
 def _maintenance(clone):
+    cwd = clone/'maintenance'
     args = ('/usr/bin/python3', '-B', '-m', 'unittest', 'discover')
-    result = _run(clone/'maintenance', *args)
+    result = _run(cwd, *args)
     if result.returncode:
-        names = re.findall(rb'^(?:FAIL|ERROR): .*?\((test_\w+)[.)]', result.stdout, re.M)
-        if not names:
+        files = [p.name for p in cwd.glob('test*.py')]
+        output = result.stdout.decode(errors='replace')
+        headers = re.findall(r'^(?:FAIL|ERROR): (.*)$', output, re.M)
+        names = re.findall(r'^(?:FAIL|ERROR): test\w* \((test\w*)\.', output, re.M)
+        summary = re.search(r'^FAILED \((.*)\)\s*$', output, re.M)
+        total = None
+        if summary and len(headers) == len(names) and 'unexpected successes' not in summary[1]:
+            total = sum(map(int, re.findall(r'(?:failures|errors)=(\d+)', summary[1])))
+        if not files:
             raise Hold('maintenance tests failed')
-        for name in sorted(set(names)):
-            file = name.decode() + '.py'
-            if _run(clone/'maintenance', *args, '-p', file).returncode:
-                raise Hold('failed twice: ' + file)
+        _rerun(files, [name + '.py' for name in names], total,
+               lambda name: _run(cwd, *args, '-p', name))
 
 
 def _digest(path):
@@ -165,23 +181,28 @@ def _view(clone, tag):
 
 
 class Publisher:
-    def __init__(self, home, cfg, state, now):
+    def __init__(self, home, cfg, state, now, clock=None):
         self.home, self.cfg, self.state = home, cfg, state
         self.now = now
+        self.clock = clock or time.time
         self.root = state.parent/'release'
         self.clone = self.root/'clone'
         self.record = self.root/'published.json'
         self.path = self.root/'candidate.json'
         self.saved = _read(self.record)
         self.c = _read(self.path)
-        self.resume_push = self.c.get('phase') == 'push'
+        skipped = self.saved.get('skipped') or []
+        self.saved['skipped'] = [skipped] if isinstance(skipped, str) else skipped
+        if self.c.get('phase') == 'publish':
+            self.c['phase'] = 'verify_asset'
+        self.resume = self.c.get('phase') if 'source' not in self.c else None
         self.deadline = time.monotonic() + 900
 
     def save(self, phase, **changes):
         self.c.update(phase=phase, **changes)
         _save(self.path, self.c)
 
-    def fetch(self):
+    def fetch(self, accept=False):
         if not (self.clone/'.git').exists():
             with tempfile.TemporaryDirectory(dir=self.root) as tmp:
                 _git(self.root, 'clone', '--no-checkout', '--single-branch', '-b', 'main',
@@ -190,14 +211,25 @@ class Publisher:
         _git(self.clone, 'fetch', '--no-tags', 'origin', 'main')
         head = _git(self.clone, 'rev-parse', 'FETCH_HEAD').decode().strip()
         previous = self.saved.get('head') or self.saved.get('public', {}).get('commit')
-        if previous:
+        if previous and not accept:
             try:
                 _git(self.clone, 'merge-base', '--is-ancestor', previous, head)
-            except subprocess.CalledProcessError:
+            except subprocess.CalledProcessError as error:
+                if error.returncode != 1:
+                    raise
                 raise Hold('main was rewritten')
         self.saved['head'] = head
         _save(self.record, self.saved)
         return head
+
+    def remember(self, manifest):
+        history = [self.saved.get('public'), self.saved.get('previous'),
+                   *self.saved.get('older', [])]
+        exclude = set(self.saved['skipped']) | {manifest['commit']}
+        good = [item for item in history if item and item['commit'] not in exclude]
+        self.saved.update(public=manifest, highest=manifest['revision'],
+                          previous=good[0] if good else {}, older=good[1:])
+        _save(self.record, self.saved)
 
     @contextmanager
     def policy(self):
@@ -220,8 +252,7 @@ class Publisher:
                 raise Hold('remote release.json changed at same revision')
             if revision > public.get('revision', 0):
                 release_install._validate_build(remote['build'])
-                self.saved.update(previous=public, public=remote, highest=revision)
-                _save(self.record, self.saved)
+                self.remember(remote)
             yield clone, remote
 
     def select(self, reverting):
@@ -231,9 +262,11 @@ class Publisher:
         head = self.fetch()
         base = public.get('commit')
         if not _changed(self.clone, base, head):
+            if self.c.get('status') == 'held':
+                self.path.unlink()
+                self.c = {}
             return False
-        skipped = self.saved.get('skipped')
-        if skipped and not _changed(self.clone, skipped, head):
+        if any(not _changed(self.clone, commit, head) for commit in self.saved['skipped']):
             return False
         if self.c.get('status') == 'held' and not _changed(self.clone, self.c.get('commit'), head):
             ids = self.c['incidents']
@@ -241,7 +274,8 @@ class Publisher:
                         if e.get('event') == 'incident_resolved' and soak._event_time(e)}
             if not ids or not set(ids) <= resolved:
                 return False
-            self.save('install', status='waiting', reason='', incidents=[], baseline=None)
+            self.save('install', status='waiting', reason='', incidents=[], baseline=None,
+                      started=None, clock=None)
             return True
         self.c = dict(commit=head, status='testing', build='', sha256='', started=None,
                       clock=None, baseline=None, incidents=[], reason='')
@@ -249,12 +283,17 @@ class Publisher:
         return True
 
     def start_revert(self, public):
-        previous = self.saved.get('previous')
+        history = [self.saved.get('previous'), *self.saved.get('older', [])]
+        skipped = self.saved['skipped'].copy()
+        for commit in (public.get('commit'), self.c.get('commit')):
+            if commit and commit not in skipped:
+                skipped.append(commit)
+        previous = next((r for r in history if r and r['commit'] not in skipped), None)
         if not previous:
             raise Hold('no previous public release')
         self.c = {key: previous[key] for key in FIELDS}
         self.save('download', status='waiting', reason='', incidents=[], baseline=None,
-                  started=None, clock=None, source=previous['revision'], skip=public['commit'])
+                  started=None, clock=None, source=previous['revision'], skipped=skipped)
         return True
 
     def checkout(self):
@@ -275,6 +314,9 @@ class Publisher:
             if self.c['tries'] >= 3:
                 raise Hold(phase + ' interrupted three times') from error
             raise
+        except Exception:
+            self.save(phase, tries=self.c['tries'] - 1)
+            raise
 
     def run_phase(self, phase):
         if phase == 'checkout':
@@ -293,8 +335,11 @@ class Publisher:
 
     def bundle(self):
         result = _run(self.clone, 'bash', 'maintenance/install/bundle.sh', self.clone, self.root)
-        result.check_returncode()
-        line = result.stdout.decode().splitlines()[-1]
+        lines = result.stdout.decode(errors='replace').strip().splitlines()
+        if result.returncode:
+            reason = re.sub(r'\S*/\S*', '', lines[-1]).strip() if lines else ''
+            raise Hold(reason or 'bundle.sh failed')
+        line = lines[-1]
         marker, build, name = line.split(' ', 2)
         release_install._validate_build(build)
         archive = Path(name)
@@ -312,7 +357,7 @@ class Publisher:
             raise Hold('archive hash mismatch')
 
     def download(self):
-        if not self.archive.exists():
+        if not self.archive.exists() or _digest(self.archive) != self.c['sha256']:
             with tempfile.TemporaryDirectory(dir=self.root) as tmp:
                 path = Path(tmp)/self.archive.name
                 _gh(self.clone, 'download', 'r' + str(self.c['source']), '--pattern',
@@ -323,21 +368,38 @@ class Publisher:
         self.check_archive()
         self.save('install')
 
+    def doctor(self, baseline=False):
+        try:
+            command = self.home/'.local/lib/agent-ops/fanout/current/fanout'
+            if not command.exists():
+                return None
+            return release_install.doctor_failures(self.home)
+        except subprocess.TimeoutExpired:
+            if baseline:
+                raise
+        except (OSError, subprocess.CalledProcessError, UnicodeError):
+            return None
+
     def install(self):
         self.check_archive()
         with _lock(self.state):
             if self.c['baseline'] is None:
-                self.save('install', baseline=sorted(release_install.doctor_failures(self.home)))
+                failures = self.doctor(baseline=True)
+                self.save('install', baseline=sorted(failures or []), doctor_available=failures is not None)
             result = release_install.install(self.archive, self.c['build'], self.home, self.state)
         reason = result.get('reason', '')
         if reason == 'hand install kept' or result['state'] == 'rolled back':
             raise Hold(reason)
         if result['state'] != 'installed':
-            self.save('install', reason=reason, baseline=None)
+            tries = self.c.get('tries', 0) + int(result.get('count', False))
+            if tries >= 3:
+                raise Hold(reason)
+            self.save('install', reason=reason, baseline=None, tries=tries)
             return self.result(result['state'], reason)
+        self.now = self.clock()
         stamp = datetime.fromtimestamp(self.now, timezone.utc).isoformat()
         self.save('revision' if 'source' in self.c else 'soak', status='soaking',
-                  started=stamp, clock=stamp, reason='')
+                  started=stamp, clock=stamp, reason='', tries=0)
 
     def live(self):
         current = self.home/'.local/lib/agent-ops/fanout/current'
@@ -346,9 +408,17 @@ class Publisher:
 
     def soak(self, promote='revision'):
         self.live()
-        new = release_install.doctor_failures(self.home) - set(self.c['baseline'])
+        events = list(_events(self.home))
         now = datetime.fromtimestamp(self.now, timezone.utc)
-        decision = soak.decide(self.c, list(_events(self.home)), now, sorted(new))
+        decision = soak.decide(self.c, events, now, [])
+        if decision.kind != 'hold':
+            failures = self.doctor()
+            if failures is None:
+                new = {'doctor'} if self.c.get('doctor_available', True) else set()
+            else:
+                new = failures - set(self.c['baseline'])
+            if new:
+                decision = soak.decide(self.c, events, now, sorted(new))
         reason = decision.reason
         if decision.incidents:
             reason += ': ' + ', '.join(decision.incidents)
@@ -363,10 +433,14 @@ class Publisher:
         self.save('held', status='held')
 
     def revision(self):
-        self.fetch()
+        if 'source' not in self.c:
+            self.fetch()
         with self.policy() as (_, public):
-            revision = max(public.get('revision', 0), self.saved.get('highest', 0),
+            revision = max(self.saved.get('reserved', 0), self.saved.get('highest', 0),
+                           public.get('revision', 0),
                            _read(self.state/'release.json').get('revision', 0)) + 1
+        self.saved['reserved'] = revision
+        _save(self.record, self.saved)
         self.save('upload', revision=revision)
 
     def upload(self):
@@ -377,29 +451,44 @@ class Publisher:
         if not release:
             base = self.saved.get('public', {}).get('commit')
             commits = (base + '..' if base else '') + self.c['commit']
-            notes = _git(self.clone, 'log', '--format=%s', commits).decode().rstrip()
+            notes = '' if 'source' in self.c else _git(
+                self.clone, 'log', '--format=%s', commits).decode().rstrip()
             _gh(self.clone, 'create', tag, self.archive, '--draft', '--target',
                 self.c['commit'], '--notes', notes)
         self.save('verify_asset')
 
-    def verify_asset(self):
-        self.live()
-        tag = 'r' + str(self.c['revision'])
+    def asset(self, tag):
         release = _view(self.clone, tag)
         if not release:
             raise OSError('missing release')
         if release['targetCommitish'] != self.c['commit']:
             raise Hold('release target mismatch')
         asset = next((a for a in release['assets'] if a['name'] == self.archive.name), None)
+        if asset and asset.get('digest') and asset.get('state') == 'uploaded':
+            return release, asset
+        return release, None
+
+    def verify_asset(self):
+        self.live()
+        tag = 'r' + str(self.c['revision'])
+        release, asset = self.asset(tag)
+        if not asset and release['isDraft']:
+            self.check_archive()
+            _gh(self.clone, 'upload', tag, self.archive, '--clobber')
+            release, asset = self.asset(tag)
         if not asset:
-            raise Hold('release asset missing')
-        if not asset.get('digest'):
-            raise OSError('release digest unavailable')
+            raise OSError('release asset incomplete')
         if asset['digest'] != 'sha256:' + self.c['sha256'] or asset['size'] != self.c['size']:
             raise Hold('release asset hash or size mismatch')
         if release['isDraft']:
             self.save('publish')
-            _gh(self.clone, 'edit', tag, '--draft=false')
+        else:
+            self.save('push')
+
+    def publish(self):
+        self.live()
+        tag = 'r' + str(self.c['revision'])
+        _gh(self.clone, 'edit', tag, '--draft=false')
         self.save('push')
 
     def push(self):
@@ -410,14 +499,12 @@ class Publisher:
                 self.live()
                 if public.get('revision', 0) >= manifest['revision']:
                     raise Hold('release revision already used')
-                if self.resume_push and 'source' not in self.c:
+                if self.resume == 'push':
                     result = self.soak(promote='push')
-                    if self.c['phase'] != 'push':
+                    if self.c['phase'] != 'push' or time.monotonic() >= self.deadline:
                         return result
                 self.sign_push(clone, manifest)
-                self.saved.update(previous=public, public=manifest, highest=manifest['revision'])
-        self.saved['skipped'] = self.c.get('skip')
-        _save(self.record, self.saved)
+                self.remember(manifest)
         self.save('public', status='public', reason='')
 
     def sign_push(self, clone, manifest):
@@ -432,65 +519,105 @@ class Publisher:
     def result(self, state=None, reason=None):
         state = state or self.c.get('status', 'current')
         reason = self.c.get('reason', '') if reason is None else reason
+        if self.c.get('phase') == 'rollback':
+            reason = self.c['reason']
+            return dict(state=state, reason=reason, notice=reason)
+        if state == 'retry':
+            self.saved.setdefault('retry_since', self.now)
+            _save(self.record, self.saved)
         notify = state == 'held' or (state == 'retry' and
                                     self.now - self.saved.get('retry_since', self.now) >= 86400)
         return dict(state=state, reason=reason, notice=reason if notify else '')
 
     def advance(self, reverting):
-        if reverting or self.c.get('status') in (None, 'public', 'held'):
+        pending = self.c.get('phase') == 'rollback' or (
+            'source' in self.c and self.c.get('status') not in ('public', 'held'))
+        if (reverting and not pending) or self.c.get('status') in (None, 'public', 'held'):
             if not self.select(reverting):
                 return self.result()
-        elif self.c['phase'] in ('revision', 'upload', 'verify_asset', 'publish') and 'source' not in self.c:
-            # New incidents can arrive while an upload is waiting for the network.
-            result = self.soak(promote=self.c['phase'])
-            if result:
-                return result
+            self.resume = None
+        if 'source' in self.c and self.c.get('skipped') != self.saved['skipped']:
+            # The candidate is written first. Replay this after a kill between the two saves.
+            skipped = self.c.get('skipped') or [self.c['skip']]
+            self.saved['skipped'] = list(dict.fromkeys(self.saved['skipped'] + skipped))
+            _save(self.record, self.saved)
+        return self.work()
+
+    def work(self):
         steps = dict(download=self.download, install=self.install, soak=self.soak,
                      rollback=self.rollback, revision=self.revision, upload=self.upload,
-                     verify_asset=self.verify_asset, publish=self.verify_asset, push=self.push)
+                     verify_asset=self.verify_asset, publish=self.publish, push=self.push)
         while self.c['status'] not in ('held', 'public'):
             if time.monotonic() >= self.deadline:
                 break
-            result = steps.get(self.c['phase'], self.test)()
+            try:
+                if self.resume in ('revision', 'upload', 'verify_asset', 'publish'):
+                    # Recheck the ledger after an outage before continuing promotion.
+                    phase, self.resume = self.resume, None
+                    result = self.soak(promote=phase)
+                else:
+                    result = steps.get(self.c['phase'], self.test)()
+            except (Hold, docs_publish.InvalidDoc) as error:
+                reason = str(error)
+                if self.c.get('started') and reason != 'hand install kept':
+                    self.save('rollback', reason=reason, incidents=[])
+                    continue
+                self.save('held', status='held', reason=reason, incidents=[])
+                break
             if result:
                 return result
         return self.result()
 
-    def run(self, reverting):
+    def prune(self):
+        releases = (self.c, self.saved.get('public'), self.saved.get('previous'))
+        keep = {f"agent-ops-{item['build']}.tar.gz" for item in releases if item and item.get('build')}
+        for path in self.root.glob('agent-ops-*.tar.gz'):
+            if (path.name not in keep and path.is_file() and not path.is_symlink()
+                    and re.fullmatch(r'agent-ops-[a-zA-Z0-9][a-zA-Z0-9._-]*\.tar\.gz', path.name)):
+                path.unlink()
+
+    def run(self, reverting, accept=False):
         try:
+            if accept:
+                self.fetch(accept=True)
+                return self.result('accepted', '')
             result = self.advance(reverting)
+            if time.monotonic() < self.deadline:
+                self.prune()
         except Busy:
             return self.result('waiting', 'maintenance busy')
         except (Hold, docs_publish.InvalidDoc) as error:
-            if self.c and not (reverting and 'source' not in self.c):
-                self.save('held', status='held', reason=str(error), incidents=[])
             return self.result('held', str(error))
-        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-            self.saved.setdefault('retry_since', self.now)
-            _save(self.record, self.saved)
+        except Exception:
+            if self.c.get('status') in ('public', 'held'):
+                return self.result('held', 'could not check release or main')
             return self.result('retry', 'could not complete release ' + self.c.get('phase', 'fetch'))
-        if self.saved.pop('retry_since', None) is not None:
+        if result['state'] != 'retry' and self.saved.pop('retry_since', None) is not None:
             _save(self.record, self.saved)
         return result
 
 
-def _run_locked(home, cfg, state, now, reverting):
+def _run_locked(home, cfg, state, now, reverting, accept=False, clock=None):
     root = state.parent/'release'
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
         with _lock(root):
-            return Publisher(home, cfg, state, now).run(reverting)
+            return Publisher(home, cfg, state, now, clock).run(reverting, accept)
     except Busy:
         return dict(state='waiting', reason='release busy', notice='')
 
 
-def tick(home, cfg, state, now):
-    return _run_locked(home, cfg, state, now, False)
+def tick(home, cfg, state, now, *, clock=None):
+    return _run_locked(home, cfg, state, now, False, clock=clock)
 
 
-def revert(home, cfg, state, now):
-    return _run_locked(home, cfg, state, now, True)
+def revert(home, cfg, state, now, *, clock=None):
+    return _run_locked(home, cfg, state, now, True, clock=clock)
+
+
+def accept_main(home, cfg, state, now):
+    return _run_locked(home, cfg, state, now, False, accept=True)
 
 
 def status(state):

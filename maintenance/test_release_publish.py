@@ -28,16 +28,30 @@ if action == 'view':
     if not path.exists():
         sys.exit('release not found')
     print(path.read_text())
-elif action == 'create':
-    assert '--draft' in args and not path.exists()
+elif action in ('create', 'upload'):
+    if action == 'create':
+        assert '--draft' in args and not path.exists()
+        data = dict(isDraft=True, targetCommitish=value('--target'), body=value('--notes'))
+    else:
+        data = json.loads(path.read_bytes())
+        assert '--clobber' in args and data['isDraft']
     asset = Path(args[0])
     shutil.copy(asset, home/(tag+'.asset'))
     digest = hashlib.sha256(asset.read_bytes()).hexdigest()
     if (home/'bad').exists():
         digest = '0'*64
     entry = dict(name=asset.name, digest='sha256:'+digest, size=asset.stat().st_size)
-    path.write_text(json.dumps(dict(isDraft=True, assets=[entry],
-        targetCommitish=value('--target'), body=value('--notes'))))
+    entry['state'] = 'uploaded'
+    data['assets'] = [entry]
+    if action == 'create' and (home/'partial').exists():
+        mode = (home/'partial').read_text()
+        if mode == 'missing':
+            data['assets'] = []
+        elif mode == 'digest':
+            del entry['digest']
+        else:
+            entry['state'] = 'starter'
+    path.write_text(json.dumps(data))
     if (home/'interrupt').exists():
         sys.exit(1)
 elif action == 'edit':
@@ -65,6 +79,7 @@ class PublisherTests(unittest.TestCase):
         self.public = self.home/'public.git'
         self.repo = self.home/'repo'
         self.now = 1800000000
+        self.clock = lambda: self.now
         self.events = self.home/'.local/share/agent-ops/fanout/events/old.jsonl'
         self.events.parent.mkdir(parents=True)
         self.events.write_bytes(b'\xff\nnull\n')
@@ -99,8 +114,16 @@ root=$(dirname "$0")/..
 test "$HOME" != "$(realpath "$root")"
 test -z "${GH_TOKEN-}${FANOUT_HOME-}"
 echo "$*" >> "$root/runs"
-if [ "$1" = install ]; then test "$2" = --frozen-lockfile; exit; fi
+if [ "$1" = install ]; then test ! -f "$root/deps"; test "$2" = --frozen-lockfile; exit; fi
 test "$1" = test
+case "$*" in
+  *e.test.ts*)
+    if [ -f "$root/import" ]; then
+      echo "error: Cannot find module"
+      echo "1 error"
+      if [ "$#" = 2 ]; then exit 1; fi
+    fi;;
+esac
 case "$*" in
   *a.test.ts*)
     if [ -f "$root/kill" ]; then kill -9 $$; fi
@@ -108,6 +131,7 @@ case "$*" in
       rm -f "$root/once"
       echo 'fanout/tests/a.test.ts:' >&2
       echo '(fail) example' >&2
+      echo ' 1 fail' >&2
       exit 1
     fi;;
 esac""")
@@ -148,7 +172,7 @@ cp maintenance/maintain.py "$dest/install.sh" """)
         return self.run_cmd('git', 'rev-parse', 'HEAD')
 
     def tick(self):
-        return self.publisher.tick(self.home, self.cfg, self.state, self.now)
+        return self.publisher.tick(self.home, self.cfg, self.state, self.now, clock=self.clock)
 
     def candidate(self):
         return json.loads((self.release/'candidate.json').read_bytes())
@@ -265,7 +289,7 @@ cp maintenance/maintain.py "$dest/install.sh" """)
         old = self.publish()
         self.commit('two')
         self.publish()
-        self.publisher.revert(self.home, self.cfg, self.state, self.now)
+        self.publisher.revert(self.home, self.cfg, self.state, self.now, clock=self.clock)
         self.assertEqual(self.manifest()['revision'], 3)
         self.assertEqual(self.manifest()['sha256'], old['sha256'])
         self.assertEqual(self.current.resolve().name, old['build'])
@@ -357,7 +381,7 @@ cp maintenance/maintain.py "$dest/install.sh" """)
         self.commit('two')
         self.publish()
         (self.release/('agent-ops-' + old['build'] + '.tar.gz')).unlink()
-        self.publisher.revert(self.home, self.cfg, self.state, self.now)
+        self.publisher.revert(self.home, self.cfg, self.state, self.now, clock=self.clock)
         self.assertEqual(self.manifest()['sha256'], old['sha256'])
         self.assertIn('download r1', (self.home/'calls').read_text())
 
@@ -404,3 +428,254 @@ class FailingTest(unittest.TestCase):
             self.promote()
         self.crash()
         self.assertFalse(self.run_cmd('git', '-C', self.policy, 'branch'))
+
+    def revert(self):
+        return self.publisher.revert(self.home, self.cfg, self.state, self.now, clock=self.clock)
+
+    def saved(self):
+        return json.loads((self.release/'published.json').read_bytes())
+
+    def test_revert_lost_push_response(self):
+        good = self.publish()
+        bad = self.commit('two')
+        self.publish()
+        push = self.publisher.docs_publish.push
+
+        def lost(*args):
+            push(*args)
+            raise OSError
+
+        with patch.object(self.publisher.docs_publish, 'push', lost):
+            self.assertEqual(self.revert()['state'], 'retry')
+        self.assertEqual(self.manifest()['revision'], 3)
+        with patch.object(self.publisher.release_install, 'install') as install:
+            self.assertEqual(self.revert()['state'], 'public')
+            install.assert_not_called()
+        self.assertEqual(self.saved()['skipped'], [bad])
+        self.assertEqual(self.revert()['reason'], 'no previous public release')
+        self.assertFalse((self.home/'r4').exists())
+        self.assertEqual(self.current.resolve().name, good['build'])
+
+    def test_fix_draft_repairs_incomplete_uploads(self):
+        for revision, mode in enumerate(('missing', 'digest', 'starter'), 1):
+            with self.subTest(mode=mode):
+                (self.home/'partial').write_text(mode)
+                self.commit(mode)
+                self.publish()
+                self.assertIn(f'upload r{revision}', (self.home/'calls').read_text())
+
+    def test_fix_reserve_before_upload_and_rollback_on_asset_hold(self):
+        self.tick()
+        (self.home/'bad').touch()
+        self.assertEqual(self.promote()['state'], 'held')
+        self.assertEqual(self.current.resolve().name, 'manual')
+        self.assertEqual(self.saved()['reserved'], 1)
+        before = (self.home/'r1').read_bytes()
+        (self.home/'bad').unlink()
+        self.commit('two')
+        self.assertEqual(self.publish()['revision'], 2)
+        self.assertEqual((self.home/'r1').read_bytes(), before)
+
+    def test_fix_revert_without_main_and_skip_held(self):
+        oldest = self.publish()
+        self.commit('two')
+        good = self.publish()
+        bad = self.commit('three')
+        self.publish()
+        held = self.commit('four')
+        self.tick()
+        self.crash()
+        archive = self.release/('agent-ops-' + good['build'] + '.tar.gz')
+        archive.write_bytes(b'broken')
+        self.public.rename(self.home/'unavailable')
+        self.assertEqual(self.revert()['state'], 'public')
+        self.assertEqual(self.manifest()['commit'], good['commit'])
+        self.assertCountEqual(self.saved()['skipped'], [bad, held])
+        self.assertEqual((self.home/'calls').read_text().count('download r2'), 1)
+        self.assertEqual(self.revert()['state'], 'public')
+        self.assertEqual(self.manifest()['commit'], oldest['commit'])
+
+    def test_fix_prune_only_bundles(self):
+        first = self.publish()
+        self.commit('two')
+        second = self.publish()
+        other = self.release/'agent-ops-!.tar.gz'
+        other.touch()
+        self.commit('three')
+        third = self.publish()
+        for item in (second, third):
+            self.assertTrue((self.release/('agent-ops-' + item['build'] + '.tar.gz')).exists())
+        self.assertTrue(other.exists())
+        self.assertFalse((self.release/('agent-ops-' + first['build'] + '.tar.gz')).exists())
+
+    def test_fix_main_accept(self):
+        self.publish()
+        self.commit('two')
+        self.publish()
+        self.run_cmd('git', '-C', self.public, 'update-ref', 'refs/heads/main', self.first)
+        before = self.candidate()
+        self.assertEqual(self.tick()['notice'], 'main was rewritten')
+        self.assertEqual(self.candidate(), before)
+        self.publisher.accept_main(self.home, self.cfg, self.state, self.now)
+        self.assertEqual(self.saved()['head'], self.first)
+        self.assertEqual(self.tick()['state'], 'soaking')
+
+    def test_fix_clear_hold_when_diff_disappears(self):
+        self.publish()
+        self.commit('two')
+        self.tick()
+        self.crash()
+        before = self.candidate()
+        self.public.rename(self.home/'unavailable')
+        self.assertTrue(self.tick()['notice'])
+        self.assertEqual(self.candidate(), before)
+        (self.home/'unavailable').rename(self.public)
+        self.commit('one')
+        self.assertFalse(self.tick()['notice'])
+        self.assertNotEqual(self.publisher.status(self.state).get('status'), 'held')
+
+    def test_fix_import_failure_with_flake(self):
+        (self.home/'once').touch()
+        (self.home/'import').touch()
+        self.assertIn('e.test.ts', self.tick()['notice'])
+
+    def test_fix_maintenance_import_failure_with_flake(self):
+        self.write('maintenance/test_import.py', 'raise ImportError()')
+        self.write('maintenance/test_flake.py', '''import unittest
+from pathlib import Path
+class Flake(unittest.TestCase):
+    def test_flake(self):
+        marker = Path('ran')
+        if not marker.exists():
+            marker.touch()
+            self.fail()
+''')
+        self.commit('broken')
+        self.assertIn('test_import.py', self.tick()['notice'])
+
+    def test_fix_dependencies_retry(self):
+        (self.home/'deps').touch()
+        for _ in range(4):
+            result = self.tick()
+            self.assertEqual(result['state'], 'retry')
+            self.now += 86400
+        self.assertTrue(result['notice'])
+
+    def test_fix_bundle_reason(self):
+        script(self.repo/'maintenance/install/bundle.sh', 'echo first; echo "$PWD/build failed"; exit 1')
+        self.commit('broken')
+        result = self.tick()
+        self.assertIn('failed', result['notice'])
+        self.assertNotIn('/', result['reason'])
+
+    def test_live_install_clock(self):
+        self.clock = lambda: self.now + 120
+        self.tick()
+        stamp = datetime.fromtimestamp(self.now + 120, timezone.utc).isoformat()
+        self.assertEqual(self.candidate()['started'], stamp)
+        self.assertEqual(self.candidate()['clock'], stamp)
+
+    def test_live_crash_before_doctor_and_failed_rollback(self):
+        self.tick()
+        self.event('incident', id='crash1', source='fanout', fanout_build=self.candidate()['build'])
+        installer = self.publisher.release_install
+        with patch.object(installer, 'doctor_failures', side_effect=OSError), \
+                patch.object(installer, 'rollback', side_effect=OSError):
+            for _ in range(2):
+                result = self.tick()
+                self.assertIn('crash1', result['reason'])
+                self.assertIn('crash1', result['notice'])
+        self.assertEqual(self.tick()['state'], 'held')
+        self.assertEqual(self.current.resolve().name, 'manual')
+
+    def test_live_doctor_timeout(self):
+        self.tick()
+        with patch.object(self.publisher.release_install, 'doctor_failures',
+                          side_effect=subprocess.TimeoutExpired('doctor', 45)):
+            self.assertEqual(self.tick()['notice'], 'new doctor failures: doctor')
+        self.assertEqual(self.current.resolve().name, 'manual')
+
+    def test_live_baseline_unavailable(self):
+        script(self.current.resolve()/'fanout', 'exit 2')
+        self.assertEqual(self.tick()['state'], 'soaking')
+        self.assertEqual(self.candidate()['baseline'], [])
+        script(self.current.resolve()/'fanout', 'exit 2')
+        self.assertEqual(self.tick()['state'], 'soaking')
+
+    def test_live_counted_install_retries(self):
+        retry = dict(state='retry', count=True, reason='install deadline')
+        with patch.object(self.publisher.release_install, 'install', return_value=retry):
+            self.assertFalse(self.tick()['notice'])
+            self.now += 86400
+            self.assertEqual(self.tick()['notice'], retry['reason'])
+            result = self.tick()
+            self.assertEqual(result['state'], 'held')
+            self.assertEqual(result['notice'], retry['reason'])
+
+    def test_live_corrupt_archive_retry(self):
+        import tarfile
+        with patch.object(self.publisher.release_install, 'install',
+                          side_effect=[tarfile.ReadError(), SystemExit()]):
+            self.assertEqual(self.tick()['state'], 'retry')
+            with self.assertRaises(SystemExit):
+                self.tick()
+
+    def test_resume_deadline_after_soak_before_push(self):
+        self.tick()
+        with (self.state/'lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.promote()
+        elapsed = 0
+
+        def check(home):
+            nonlocal elapsed
+            elapsed = 900
+            return set()
+
+        with patch.object(self.publisher, 'time') as timer, \
+                patch.object(self.publisher.release_install, 'doctor_failures', check):
+            timer.monotonic.side_effect = lambda: elapsed
+            self.tick()
+        self.assertFalse(self.run_cmd('git', '-C', self.policy, 'branch'))
+        self.assertEqual(self.tick()['state'], 'public')
+
+    def test_resume_upload_hand_install_kept(self):
+        self.tick()
+        (self.home/'offline').touch()
+        self.promote()
+        self.current.unlink()
+        self.current.symlink_to(self.current.parent/'manual')
+        self.assertEqual(self.tick()['reason'], 'hand install kept')
+        self.assertEqual(self.candidate()['status'], 'held')
+
+    def test_resume_after_baseline_timeout(self):
+        with patch.object(self.publisher.release_install, 'doctor_failures',
+                          side_effect=subprocess.TimeoutExpired('doctor', 45)):
+            self.assertEqual(self.tick()['state'], 'retry')
+        self.assertEqual(self.current.resolve().name, 'manual')
+        self.assertEqual(self.tick()['state'], 'soaking')
+
+    def test_error_outside_maintenance_test_reruns_all_files(self):
+        self.write('maintenance/test_setup.py', '''import unittest
+from pathlib import Path
+class Setup(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        marker = Path('setup')
+        if not marker.exists():
+            marker.touch()
+            raise RuntimeError()
+    def test_ok(self):
+        pass
+''')
+        self.write('maintenance/test_other.py', '''from pathlib import Path
+import unittest
+class Other(unittest.TestCase):
+    def test_record(self):
+        with Path('runs').open('a') as stream:
+            print('run', file=stream)
+''')
+        self.commit('setup error')
+        self.assertEqual(self.tick()['state'], 'soaking')
+        attempts = self.release/'clone/maintenance/runs'
+        self.assertEqual(attempts.read_text().splitlines(), ['run', 'run'])
