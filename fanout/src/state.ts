@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, appendFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readStartTicks } from './exec'
-import { readEvents, type FanoutEvent } from './events'
+import { byAttempt, readEvents, type FanoutEvent } from './events'
 import { leasePath } from './lease'
 import { runDir, dataDir } from './paths'
 import { LEDGER_WINDOW_MS } from './clock'
@@ -191,7 +191,7 @@ export function chains(now: number): Chain[] {
   }
   const out: Chain[] = []
   for (const [root, list] of starts) {
-    list.sort((a, b) => String(a.ts).localeCompare(String(b.ts)) || String(a.id).localeCompare(String(b.id)))
+    list.sort(byAttempt)
     const running = live.has(root) || existsSync(leasePath(root))
     const last = list[list.length - 1]
     const finished = !running && ends.has(String(last.job))

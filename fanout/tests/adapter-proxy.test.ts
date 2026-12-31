@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mkdtempSync } from 'node:fs'
@@ -656,9 +656,11 @@ test('ensureProxy starts the binary when the port is closed', async () => {
   // A stand-in for the CLIProxyAPI binary: it reads the port and the aliases
   // out of the config file it is started with and serves them.
   const helper = join(sb.home, 'fake-proxy-server.ts')
+  const pidFile = join(sb.home, 'fake-proxy-server.pid')
   writeFileSync(
     helper,
-    `const cfgPath = process.argv[2]\n` +
+    `await Bun.write(${JSON.stringify(pidFile)}, String(process.pid))\n` +
+      `const cfgPath = process.argv[2]\n` +
       `const raw = Bun.YAML.parse(await Bun.file(cfgPath).text())\n` +
       `const aliases = raw.providers.flatMap((p) => p.models.map((m) => m.alias ?? m.name))\n` +
       `const port = Number(raw.port)\n` +
@@ -687,6 +689,8 @@ test('ensureProxy starts the binary when the port is closed', async () => {
     const { RiverAdapter } = await import('../src/adapters/river')
     await expect(new RiverAdapter().preflight()).resolves.toEqual({ ok: true })
   } finally {
+    // the proxy is started detached, so it outlives the test unless stopped here
+    if (existsSync(pidFile)) process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL')
     if (prevPath === undefined) delete process.env.PATH
     else process.env.PATH = prevPath
     if (prevDir === undefined) delete process.env.FANOUT_PROXY_DIR

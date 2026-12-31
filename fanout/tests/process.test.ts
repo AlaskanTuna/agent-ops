@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { sandbox, waitFor } from './helpers/sandbox'
 
@@ -71,6 +71,29 @@ test('a timeout kills the whole process group', async () => {
   expect(r.stdout).toContain('FALLBACK fake/f1-a timeout -> fake/f1-b.')
 })
 
+// WSL steps its clock back now and then, so a later attempt can carry an earlier time.
+test('a clock that steps back does not swap the attempts in the result', async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['worker_crash', 'worker_crash'] })
+  const r = await sb.fanout(RUN(sb))
+  expect(r.code).toBe(0)
+  const job = String(sb.ledger().find((e) => e.event === 'job_start')?.root)
+  const dir = join(sb.home, 'events')
+  const file = join(dir, readdirSync(dir)[0])
+  const events = readFileSync(file, 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l) as Record<string, unknown>)
+  const last = Math.max(...events.map((e) => Date.parse(String(e.ts))))
+  for (const e of events) if (e.event === 'job_start' && e.attempt === 1) e.ts = new Date(last + 1000).toISOString()
+  writeFileSync(file, events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+  rmSync(join(sb.home, 'logs', `${job}.block`), { force: true })
+  const w = await sb.fanout(['wait', job])
+  expect(w.stdout.split('\n')[0]).toMatch(/model=f1-b outcome=ok attempt=\d/)
+  expect(w.stdout).not.toContain('FAILED')
+  expect(w.code).toBe(0)
+})
+
 test('the worker environment is the allowlist and nothing else', async () => {
   const sb = sandbox()
   sb.script({ 'fake/f1-a': ['print_env'] })
@@ -88,6 +111,8 @@ test('the worker environment is the allowlist and nothing else', async () => {
   const text = readFileSync(outFile, 'utf8')
   expect(text).toMatch(/^FANOUT_DEPTH=1$/m)
   expect(text).toMatch(/^FAKE_FLAG=1$/m)
+  // a worker that calls fanout must not start the upkeep its caller turned off
+  expect(text).toMatch(/^FANOUT_NO_LAZY=1$/m)
   expect(text).toMatch(/^PATH=/m)
   // the HUD attributes workers to their session through this variable
   expect(text).toMatch(/^CLAUDE_CODE_SESSION_ID=sess-1$/m)
