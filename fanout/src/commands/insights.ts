@@ -5,7 +5,7 @@ import { registerCommand } from '../cli'
 import { DAY_MS, nowMs } from '../clock'
 import { DUCKDB_MISSING, duckdbJson } from '../duckdb'
 import { readEvents } from '../events'
-import { homeDir } from '../paths'
+import { dataDir, homeDir } from '../paths'
 
 function usage(): string {
   return 'usage: fanout insights [--since 7d]'
@@ -77,9 +77,9 @@ export async function runInsights(rawArgs: string[]): Promise<number> {
   try {
     rows = (await duckdbJson(
       (insightsSql as string)
-        .replaceAll('__TRANSCRIPTS__', glob.replaceAll("'", "''"))
         .replaceAll('__FROM_TS__', new Date(mid - days * DAY_MS).toISOString())
-        .replaceAll('__MID_TS__', new Date(mid).toISOString())
+        .replaceAll('__MID_TS__', new Date(mid).toISOString()),
+      { glob, dir: join(dataDir(), 'index') }
     )) as unknown as Row[]
   } catch (err) {
     console.error(err instanceof Error ? err.message : DUCKDB_MISSING)
