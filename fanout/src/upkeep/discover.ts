@@ -2,7 +2,7 @@ import ignoreText from '../../catalog/discovery-ignore.txt' with { type: 'text' 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { adapterFor } from '../adapters/index'
-import { harnessConfigured, siblingHarnesses } from '../adapters/siblings'
+import { agentOf, configured, probeIds, spendingRefusal } from '../accounts'
 import { orderEfforts } from '../effort'
 import type { Billing, ModelInfo } from '../adapters/types'
 import { loadCatalog } from '../catalog'
@@ -75,7 +75,7 @@ function autoTier(info: ModelInfo, benchmarks: BenchmarkEntry[]): 1 | 2 | 3 {
 }
 
 function defaultBilling(harness: string, model: string): Billing {
-  if (harness === 'codex' || harness === 'codex2' || harness === 'agy') return 'subscription'
+  if (harness === 'codex' || harness === 'agy') return 'subscription'
   if (harness === 'meta' || harness === 'river' || harness === 'openrouter-fanout' || harness === 'omp') return 'paid'
   if (harness === 'modelscope') return 'per_call'
   if (harness === 'opencode') {
@@ -150,11 +150,13 @@ async function listHarness(harness: string): Promise<Listed> {
 
 export async function runDiscover(): Promise<string> {
   const { rows } = loadCatalog()
-  // A sibling harness (codex2) is listed whenever its account home exists, even
-  // before the catalog has a row for it; that is how its first rows appear.
-  const harnesses = [
-    ...new Set([...rows.map((r) => r.harness), ...siblingHarnesses().filter((h) => harnessConfigured(h))])
-  ].sort()
+  const harnesses = probeIds(rows)
+    .filter(configured)
+    .filter((h) => {
+      const reason = spendingRefusal(h)
+      if (reason) console.error(`REFUSED ${h} ${reason}`)
+      return !reason
+    })
   const catalogKeys = new Set(rows.map((r) => `${r.harness}/${r.model}`))
   const listed = await Promise.all(harnesses.map((h) => listHarness(h)))
   const failed = listed.filter((l) => l.failed !== undefined)
@@ -176,7 +178,7 @@ export async function runDiscover(): Promise<string> {
   let leveled = 0
   // Rows learned before an ignore rule existed go too, or they stay routable.
   const all = readAutoRows()
-  const auto = all.filter((r) => !ignore.some((re) => re.test(`${r.harness}/${r.model}`)))
+  const auto = all.filter((r) => !ignore.some((re) => re.test(`${agentOf(r.harness)}/${r.model}`)))
   const pruned = all.length - auto.length
   const autoByKey = new Map(auto.map((r) => [`${r.harness}/${r.model}`, r]))
   const newKeys = new Set<string>()
@@ -187,7 +189,7 @@ export async function runDiscover(): Promise<string> {
     const seen = new Set<string>()
     for (const info of l.models) {
       const key = `${l.harness}/${info.model}`
-      if (ignore.some((re) => re.test(key))) continue
+      if (ignore.some((re) => re.test(`${agentOf(l.harness)}/${info.model}`))) continue
       seen.add(key)
       const levels = orderEfforts(info.effortsSupported ?? []).join('|')
       if (catalogKeys.has(key)) {
@@ -232,7 +234,7 @@ export async function runDiscover(): Promise<string> {
         }
         continue
       }
-      const billing = info.billing ?? defaultBilling(l.harness, info.model)
+      const billing = info.billing ?? defaultBilling(agentOf(l.harness), info.model)
       const tier = autoTier(info, benchmarks)
       const row: Record<string, string> = {
         harness: l.harness,
@@ -246,7 +248,7 @@ export async function runDiscover(): Promise<string> {
         price_out: info.priceOut !== undefined ? String(info.priceOut) : '',
         price_call: info.priceCall !== undefined ? String(info.priceCall) : billing === 'per_call' ? '2' : '',
         min_brief_bytes: '',
-        data_class: info.dataClass ?? defaultDataClass(l.harness, info.model),
+        data_class: info.dataClass ?? defaultDataClass(agentOf(l.harness), info.model),
         status: 'trial',
         family: info.model,
         aliases: '',

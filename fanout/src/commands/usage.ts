@@ -1,13 +1,11 @@
 import { registerCommand } from '../cli'
 import { nowMs } from '../clock'
-import { readAccounts, recordUsage, setCredit } from '../usage'
+import { creditIds, readAccounts, recordUsage, setCredit } from '../usage'
 import { renderBoard } from '../usage-board'
 import { addForecasts, readHistory } from '../usage-forecast'
 
-const CREDIT_IDS = ['meta', 'river', 'anthropic-api', 'openai-api', 'agentrun']
-
 function usage(): string {
-  return `usage: fanout usage [--json] [--watch [minutes]] [--credit <${CREDIT_IDS.join('|')}>=<usd>]`
+  return `usage: fanout usage [--json] [--watch [minutes]] [--credit <${creditIds().join('|')}>=<usd>]`
 }
 
 export async function runUsage(rawArgs: string[]): Promise<number> {
@@ -25,8 +23,8 @@ export async function runUsage(rawArgs: string[]): Promise<number> {
         return 2
       }
     } else if (a === '--credit') {
-      const m = /^([a-z-]+)=(\d+(?:\.\d+)?)$/.exec(args.shift() ?? '')
-      if (!m || !CREDIT_IDS.includes(m[1])) {
+      const m = /^([a-z][a-z0-9-]*)=(\d+(?:\.\d+)?)$/.exec(args.shift() ?? '')
+      if (!m || !creditIds().includes(m[1])) {
         console.error(usage())
         return 2
       }

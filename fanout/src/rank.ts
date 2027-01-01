@@ -3,7 +3,7 @@ import { billingRank, type Candidate } from './pick'
 import { readBenchmarks, type BenchmarkMap } from './benchmarks'
 import { loadCatalog } from './catalog'
 import { userBand } from './state'
-import { primaryHarness } from './adapters/siblings'
+import { accounts, agentOf } from './accounts'
 
 interface TierBench {
   /** Metrics present on every scored row of the tier. */
@@ -30,7 +30,7 @@ function tierBench(tier: number): TierBench {
   try {
     keys = loadCatalog()
       .rows.filter((r) => r.tier === tier)
-      .map((r) => `${r.harness}/${r.model}`)
+      .map((r) => `${agentOf(r.harness)}/${r.model}`)
   } catch {
     keys = []
   }
@@ -72,26 +72,14 @@ function benchmarkScore(key: string, tb: TierBench): number | undefined {
   return sum / tb.shared.size
 }
 
-// Reserve rows take a chunk only after every other row of their tier and
-// billing class, in this order. claude2 is the second Claude account, kept
-// for escalation, Sonnet before Opus (user decision 2026-12-01). claude is the
-// main account, which the user's own sessions also spend, so it comes last.
-// Unlisted models come last within their account.
-const RESERVE_HARNESSES = ['claude2', 'claude']
-const RESERVE_ORDER = [
-  'claude2/claude-sonnet-5-5',
-  'claude2/claude-opus-5-5',
-  'claude/claude-sonnet-5-6',
-  'claude/claude-opus-5-6',
-  'claude/claude-sonnet-5-5',
-  'claude/claude-opus-5-5'
-]
-
+// The older Claude subscription only has the 5.5 pair in its reserve order.
 function reserveRank(row: Candidate['row']): number {
-  const account = RESERVE_HARNESSES.indexOf(row.harness)
-  if (account < 0) return 0
-  const i = RESERVE_ORDER.indexOf(`${row.harness}/${row.model}`)
-  return 1 + account * (RESERVE_ORDER.length + 1) + (i < 0 ? RESERVE_ORDER.length : i)
+  const list = accounts()
+  const slot = list.findIndex((a) => a.id === row.harness && a.reserve)
+  if (slot < 0) return 0
+  const order = ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-sonnet-5-5', 'claude-opus-5-5']
+  const index = list[slot].agent === 'claude' ? order.indexOf(row.model, row.harness === 'claude2' ? 2 : 0) : -1
+  return 1 + slot * 5 + (index < 0 ? 4 : index)
 }
 
 export function compareRows(a: Candidate, b: Candidate, kind: string): number {
@@ -110,8 +98,8 @@ export function compareRows(a: Candidate, b: Candidate, kind: string): number {
   // A sibling harness (codex2) ranks as its primary (codex): same score, same
   // place in the order. Only the last tie-break below puts the primary first,
   // so the sibling lands right after the primary row of the same model.
-  const ka = `${primaryHarness(a.row.harness)}/${a.row.model}`
-  const kb = `${primaryHarness(b.row.harness)}/${b.row.model}`
+  const ka = `${agentOf(a.row.harness)}/${a.row.model}`
+  const kb = `${agentOf(b.row.harness)}/${b.row.model}`
   const band = userBand(ka, kb, kind)
   if (band !== 0) return band
   const tb = tierBench(a.row.tier)
@@ -121,8 +109,6 @@ export function compareRows(a: Candidate, b: Candidate, kind: string): number {
   if (sa !== undefined && sb === undefined) return -1
   if (sa === undefined && sb !== undefined) return 1
   if (ka !== kb) return ka < kb ? -1 : 1
-  const pa = a.row.harness === primaryHarness(a.row.harness)
-  const pb = b.row.harness === primaryHarness(b.row.harness)
-  if (pa !== pb) return pa ? -1 : 1
-  return a.row.harness < b.row.harness ? -1 : a.row.harness > b.row.harness ? 1 : 0
+  const ids = accounts().map((a) => a.id)
+  return ids.indexOf(a.row.harness) - ids.indexOf(b.row.harness)
 }

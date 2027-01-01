@@ -1,3 +1,4 @@
+import { builtinAccount, secret, type Account } from '../accounts'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Adapter, BuildInput, BuiltCommand, Classified, ModelInfo, Preflight, RunOutput, Usage } from './types'
@@ -37,9 +38,10 @@ function versionOf(id: string): number {
 }
 
 /** The Console key CLIProxyAPI holds (first claude-api-key entry); one source for every client. */
-export function anthropicKey(): string | undefined {
+export function anthropicKey(a?: Account): string | undefined {
+  if (a?.token) return secret(a.token)
   try {
-    const raw = Bun.YAML.parse(readFileSync(join(proxyDir(), 'config.yaml'), 'utf8')) as Record<string, unknown>
+    const raw = Bun.YAML.parse(readFileSync(join(proxyDir(a), 'config.yaml'), 'utf8')) as Record<string, unknown>
     const list = raw['claude-api-key']
     if (!Array.isArray(list)) return undefined
     for (const e of list) {
@@ -52,34 +54,28 @@ export function anthropicKey(): string | undefined {
   }
 }
 
-export function ompAgentDir(): string {
-  const dir = join(dataDir(), 'omp-agent')
+export function ompAgentDir(id = 'omp'): string {
+  const dir = id === 'omp' ? join(dataDir(), 'omp-agent') : join(dataDir(), 'workers', id)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   writeFileSync(join(dir, 'config.yml'), AGENT_CONFIG, { mode: 0o600 })
   writeFileSync(join(dir, 'models.yml'), AGENT_MODELS, { mode: 0o600 })
   return dir
 }
 
-function openaiKey(): string | undefined {
-  try {
-    const key = readFileSync(join(homeDir(), '.config', 'tolong', 'omp-openai.key'), 'utf8').trim()
-    if (key) return key
-  } catch {
-    // An environment-only setup has no key file.
-  }
-  return process.env.OPENAI_API_KEY?.trim() || undefined
+function openaiKey(a: Account): string | undefined {
+  return a.id === 'omp' && !a.token ? secret('OPENAI_API_KEY') : undefined
 }
 
-function ompEnv(): Record<string, string> {
-  return { PI_CODING_AGENT_DIR: ompAgentDir(), PI_NO_TITLE: '1' }
+function ompEnv(a: Account): Record<string, string> {
+  return { PI_CODING_AGENT_DIR: ompAgentDir(a.id), PI_NO_TITLE: '1' }
 }
 
-function catalogEnv(): Record<string, string> | undefined {
-  const anthropic = anthropicKey()
-  const openai = openaiKey()
+function catalogEnv(a: Account): Record<string, string> | undefined {
+  const anthropic = anthropicKey(a)
+  const openai = openaiKey(a)
   if (!anthropic && !openai) return undefined
   return {
-    ...ompEnv(),
+    ...ompEnv(a),
     PATH: process.env.PATH ?? '',
     HOME: homeDir(),
     ...(anthropic ? { ANTHROPIC_API_KEY: anthropic } : {}),
@@ -88,18 +84,23 @@ function catalogEnv(): Record<string, string> | undefined {
 }
 
 export class OmpAdapter implements Adapter {
-  readonly name = 'omp'
+  readonly name: string
+  constructor(private account = builtinAccount('omp')) {
+    this.name = account.id
+  }
   readonly envAllow: string[] = []
   readonly rules: Rule[] = (ompJson as { rules: Rule[] }).rules
 
   build(i: BuildInput): BuiltCommand {
     const provider = i.model.startsWith('gpt-') ? 'openai' : 'anthropic'
     if (provider === 'anthropic' && !FAMILY.test(i.model)) throw new SkipCandidate('omp: unknown model family')
-    if (!loadCatalog().rows.some((row) => row.harness === 'omp' && row.model === i.model && row.status === 'active'))
+    if (
+      !loadCatalog().rows.some((row) => row.harness === this.name && row.model === i.model && row.status === 'active')
+    )
       throw new SkipCandidate('omp: model is not active in the local catalog')
-    const key = provider === 'openai' ? openaiKey() : anthropicKey()
+    const key = provider === 'openai' ? openaiKey(this.account) : anthropicKey(this.account)
     if (!key) throw new SkipCandidate(`omp: missing ${provider} API key`)
-    const env = ompEnv()
+    const env = ompEnv(this.account)
     env[provider === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY'] = key
     const argv = ['omp', '-p', '--mode', 'json', '--model', `${provider}/${i.model}`]
     if (i.effort) argv.push('--thinking', i.effort)
@@ -141,7 +142,7 @@ export class OmpAdapter implements Adapter {
       }
       if (ev.type !== 'message_end' || ev.message?.role !== 'assistant') continue
       const u = ev.message.usage
-      if (!u) {
+      if (!u || !['input', 'output', 'cacheWrite', 'cacheRead'].some((k) => typeof u[k] === 'number')) {
         costUsd = undefined
         continue
       }
@@ -158,7 +159,7 @@ export class OmpAdapter implements Adapter {
   }
 
   async listModels(): Promise<ModelInfo[]> {
-    const env = catalogEnv()
+    const env = catalogEnv(this.account)
     if (!env) return []
     const p = Bun.spawnSync(['omp', 'models', '--json'], {
       stdout: 'pipe',
@@ -171,8 +172,8 @@ export class OmpAdapter implements Adapter {
       // Anthropic keeps older snapshots live, so list only the newest of each
       // family plus any model the catalog already names.
       const known = new Set(
-        loadCatalog()
-          .rows.filter((r) => r.harness === 'omp')
+        loadCatalog(true)
+          .rows.filter((r) => r.harness === this.name || r.harness === this.account.agent)
           .map((r) => r.model)
       )
       const newest = new Map<string, string>()
@@ -208,7 +209,7 @@ export class OmpAdapter implements Adapter {
 
   async preflight(o?: { quick?: boolean }): Promise<Preflight> {
     if (!Bun.which('omp')) return { ok: false, outcome: 'model_unavailable', detail: 'omp not found on PATH' }
-    const env = catalogEnv()
+    const env = catalogEnv(this.account)
     if (!env) return { ok: false, outcome: 'auth_error', detail: 'no Anthropic or OpenAI API key' }
     if (o?.quick) return { ok: true }
     const p = Bun.spawnSync(['omp', 'models', '--json'], {

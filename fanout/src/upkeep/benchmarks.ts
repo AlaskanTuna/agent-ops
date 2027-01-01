@@ -1,42 +1,16 @@
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { secret } from '../accounts'
 import { loadCatalog, type CatalogRow } from '../catalog'
 import { DAY_MS, nowIso, nowMs } from '../clock'
 import { appendEvent } from '../events'
 import { newId } from '../ulid'
-import { homeDir, autoCatalogPath } from '../paths'
+import { autoCatalogPath } from '../paths'
 import { normalizeBenchmarkName, readBenchmarksDoc, writeBenchmarksDoc } from '../benchmarks'
 import { registerStep, StepSkipped, type StepCtx } from './index'
 
 const DEFAULT_AA_URL = 'https://artificialanalysis.ai/api/v2/language/models/free'
 const MAX_PAGES = 5
 const DUE_MS = DAY_MS
-
-function secretsFile(): string {
-  return process.env.FANOUT_SECRETS ?? join(homeDir(), '.config', 'tolong', 'secrets.env')
-}
-
-/** The key travels in the process, never through a shell: env first, else parsed (not sourced). */
-export function readAaKey(): string | undefined {
-  const fromEnv = process.env.AA_API_KEY
-  if (fromEnv !== undefined && fromEnv !== '') return fromEnv
-  let text: string
-  try {
-    text = readFileSync(secretsFile(), 'utf8')
-  } catch {
-    return undefined
-  }
-  for (const line of text.split('\n')) {
-    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line)
-    if (!m || m[1] !== 'AA_API_KEY') continue
-    let v = m[2]
-    if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
-      v = v.slice(1, -1)
-    }
-    if (v !== '') return v
-  }
-  return undefined
-}
 
 function timeoutS(): number {
   const raw = Number(process.env.FANOUT_AA_TIMEOUT_S ?? '')
@@ -172,7 +146,7 @@ export async function runBenchmarks(ctx: StepCtx): Promise<string> {
   if (Number.isFinite(refreshed) && now - refreshed <= DUE_MS) {
     throw new StepSkipped(`refreshed ${Math.floor((now - refreshed) / 3600_000)}h ago`)
   }
-  const key = readAaKey()
+  const key = secret('AA_API_KEY')
   if (!key) {
     ctx.updateStatus({ benchmarks_note: 'AA_API_KEY missing' })
     throw new StepSkipped('no AA_API_KEY')

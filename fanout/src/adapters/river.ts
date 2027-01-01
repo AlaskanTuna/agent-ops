@@ -1,3 +1,4 @@
+import { builtinAccount, workerFolder, type Account } from '../accounts'
 import type { BuildInput, BuiltCommand, Classified, ModelInfo, Preflight, RunOutput } from './types'
 import { SkipCandidate } from './types'
 import { ClaudeCliAdapter, type ClaudeCliConfig } from './claude-cli'
@@ -16,19 +17,22 @@ function riverRules(): Rule[] {
   }
 }
 
-const riverConfig: ClaudeCliConfig = {
-  name: 'river',
-  baseUrl: () => `http://127.0.0.1:${readProxyConfig().port}`,
-  token: () => {
-    try {
-      return readProxyConfig().token
-    } catch {
-      return undefined
-    }
-  },
-  missingKeyNote: 'proxy config unreadable; check FANOUT_PROXY_DIR or ~/.cli-proxy-api/config.yaml',
-  defaults: { timeoutS: 1500, maxTurns: 120 },
-  billing: 'paid'
+function riverConfig(a: Account): ClaudeCliConfig {
+  return {
+    name: a.id,
+    configDir: workerFolder(a),
+    baseUrl: () => `http://127.0.0.1:${readProxyConfig(a).port}`,
+    token: () => {
+      try {
+        return readProxyConfig(a).token
+      } catch {
+        return undefined
+      }
+    },
+    missingKeyNote: 'proxy config unreadable; check FANOUT_PROXY_DIR or ~/.cli-proxy-api/config.yaml',
+    defaults: { timeoutS: 1500, maxTurns: 120 },
+    billing: 'paid'
+  }
 }
 
 function lastJsonApiStatus(stdout: string): number | undefined {
@@ -80,10 +84,10 @@ async function riverPrices(): Promise<Map<string, RiverPrice>> {
   return out
 }
 
-function riverAliases(): string[] {
+function riverAliases(a: Account): string[] {
   try {
     return (
-      readProxyConfig()
+      readProxyConfig(a)
         .providers.find((p) => p.name === 'river')
         ?.models.map((m) => m.alias ?? m.name) ?? []
     )
@@ -93,17 +97,18 @@ function riverAliases(): string[] {
 }
 
 export class RiverAdapter extends ClaudeCliAdapter {
-  constructor() {
-    super(riverConfig, riverRules())
+  readonly proxyBacked = true
+  constructor(private account = builtinAccount('river')) {
+    super(riverConfig(account), riverRules())
   }
 
   override build(i: BuildInput): BuiltCommand {
     try {
-      readProxyConfig()
+      readProxyConfig(this.account)
     } catch {
       throw new SkipCandidate('river: proxy config unreadable')
     }
-    if (!ensureProxy()) throw new SkipCandidate('river: proxy not reachable')
+    if (!ensureProxy(this.account)) throw new SkipCandidate('river: proxy not reachable')
     return super.build(i)
   }
 
@@ -111,7 +116,7 @@ export class RiverAdapter extends ClaudeCliAdapter {
     // River upstreams are class any unless they match the contributor,
     // stealth or :free rule; only an unreadable config hides the row.
     try {
-      return upstreamOf('river', model)
+      return upstreamOf('river', model, this.account)
     } catch {
       return UNVERIFIED_UPSTREAM
     }
@@ -133,10 +138,10 @@ export class RiverAdapter extends ClaudeCliAdapter {
 
   override async listModels(): Promise<ModelInfo[]> {
     const prices = await riverPrices()
-    return riverAliases().map((model) => {
+    return riverAliases(this.account).map((model) => {
       const info: ModelInfo = { model, billing: 'paid' }
       try {
-        const raw = upstreamOf('river', model)
+        const raw = upstreamOf('river', model, this.account)
         if (raw !== undefined && upstreamClass(raw) === 'public-only') info.dataClass = 'public-only'
         const price = raw !== undefined ? prices.get(raw) : undefined
         if (price) Object.assign(info, price)
@@ -151,14 +156,15 @@ export class RiverAdapter extends ClaudeCliAdapter {
     if (!Bun.which(this.binary)) return { ok: false, outcome: 'model_unavailable', detail: 'claude not found on PATH' }
     let aliases: string[]
     try {
-      readProxyConfig()
-      aliases = riverAliases()
+      readProxyConfig(this.account)
+      aliases = riverAliases(this.account)
     } catch {
       return { ok: false, outcome: 'auth_error', detail: 'river: proxy config unreadable' }
     }
     if (o?.quick) return { ok: true }
-    if (!ensureProxy()) return { ok: false, outcome: 'model_unavailable', detail: 'river: proxy not reachable' }
-    const live = new Set(modelIds(await proxyModels()))
+    if (!ensureProxy(this.account))
+      return { ok: false, outcome: 'model_unavailable', detail: 'river: proxy not reachable' }
+    const live = new Set(modelIds(await proxyModels(this.account)))
     if (aliases.some((a) => live.has(a))) return { ok: true }
     return { ok: false, outcome: 'model_unavailable', detail: 'river: no river alias is listed by the proxy' }
   }

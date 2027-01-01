@@ -1,3 +1,4 @@
+import { spendingRefusal, accounts, agentOf, legacyOrder } from './accounts'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Billing, type CatalogRow, kindInfo } from './catalog'
@@ -72,6 +73,8 @@ export function refusalReason(
   learned = readLearned()
 ): string | undefined {
   if (row.status === 'retired' || learned.gone.has(`${row.harness}/${row.model}`)) return 'is retired'
+  const denied = spendingRefusal(row.harness, row.model, input.noPaid)
+  if (denied) return denied
   if (input.dataClass === 'private' && rowClass(row, adapterFor(row.harness)) === 'public-only')
     return 'is public-only and this chunk is private'
   if (input.noPaid && (row.billing === 'paid' || row.billing === 'per_call')) return 'costs money and --no-paid is set'
@@ -90,6 +93,14 @@ export function namedRefusal(row: CatalogRow, input: PickInput, pin = false): st
   if (pin) return refusalReason(row, input)
   const lasting = refusalReason(row, { ...input, includeCooling: true, briefBytes: Infinity, startTier: undefined })
   return lasting === 'is retired' ? undefined : lasting
+}
+
+export function noCandidates(rows: CatalogRow[]): string {
+  for (const row of rows) {
+    const reason = spendingRefusal(row.harness, row.model)
+    if (reason && row.status !== 'retired') return `REFUSED ${row.harness}/${row.model} ${reason}`
+  }
+  return 'REFUSED no eligible candidate'
 }
 
 export function candidates(rows: CatalogRow[], input: PickInput): Candidate[] {
@@ -209,8 +220,20 @@ export function resolveModel(rows: CatalogRow[], spec: string, harness?: string)
     if (a.tier !== b.tier) return a.tier - b.tier
     const br = billingRank(a.billing) - billingRank(b.billing)
     if (br !== 0) return br
-    const ka = `${a.harness}/${a.model}`
-    const kb = `${b.harness}/${b.model}`
+    // The original bare-model tie used the literal keys (claude before claude2).
+    if (legacyOrder()) {
+      const ka = `${a.harness}/${a.model}`
+      const kb = `${b.harness}/${b.model}`
+      return ka < kb ? -1 : ka > kb ? 1 : 0
+    }
+    const order = accounts()
+    const left = order.find((x) => x.id === a.harness)
+    const right = order.find((x) => x.id === b.harness)
+    if (left && right && (left.reserve || right.reserve || left.agent === right.agent)) {
+      return Number(!!left.reserve) - Number(!!right.reserve) || order.indexOf(left) - order.indexOf(right)
+    }
+    const ka = `${agentOf(a.harness)}/${a.model}`
+    const kb = `${agentOf(b.harness)}/${b.model}`
     return ka < kb ? -1 : ka > kb ? 1 : 0
   })
   return matches[0]

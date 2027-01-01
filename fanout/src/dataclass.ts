@@ -1,3 +1,4 @@
+import { agentOf } from './accounts'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { nowMs } from './clock'
 import { dataDir } from './paths'
@@ -145,7 +146,7 @@ export function upstreamClass(upstream: string | undefined): DataClass {
 export function rowClass(row: CatalogRow, adapter: Adapter): DataClass {
   if (row.dataClass === 'public-only') return 'public-only'
   const upstream = adapter.upstream?.(row.model)
-  if (row.harness === 'openrouter-fanout') {
+  if (agentOf(row.harness) === 'openrouter-fanout') {
     // The proxy hides the vendor behind the alias: an upstream that is not
     // the upstream cell of an any catalog row (a config edit pointing at an
     // unreviewed model, an unknown OpenRouter row, an unreadable config) is

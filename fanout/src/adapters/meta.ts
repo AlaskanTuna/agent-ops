@@ -1,6 +1,4 @@
-import { join } from 'node:path'
-import { homeDir } from '../paths'
-import { readFileSync } from 'node:fs'
+import { builtinAccount, workerFolder, secret } from '../accounts'
 import type { ModelInfo, Preflight } from './types'
 import { ClaudeCliAdapter, type ClaudeCliConfig } from './claude-cli'
 import type { Rule } from '../classify'
@@ -16,37 +14,8 @@ function metaRules(): Rule[] {
   }
 }
 
-// The key travels in the process, never through a shell: read the environment
-// first, else parse (not source) the FANOUT_SECRETS file.
-export function readMetaKey(): string | undefined {
-  const fromEnv = process.env.META_MODEL_API_KEY
-  if (fromEnv !== undefined && fromEnv !== '') return fromEnv
-  // Same default as the meta-fanout skill: CC_META_SECRETS, else the shared secrets file.
-  const file =
-    process.env.FANOUT_SECRETS ?? process.env.CC_META_SECRETS ?? join(homeDir(), '.config', 'tolong', 'secrets.env')
-  let text: string
-  try {
-    text = readFileSync(file, 'utf8')
-  } catch {
-    return undefined
-  }
-  for (const line of text.split('\n')) {
-    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line)
-    if (!m || m[1] !== 'META_MODEL_API_KEY') continue
-    let v = m[2]
-    if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
-      v = v.slice(1, -1)
-    }
-    if (v !== '') return v
-  }
-  return undefined
-}
-
-const metaConfig: ClaudeCliConfig = {
-  name: 'meta',
+const metaConfig: Omit<ClaudeCliConfig, 'name' | 'token' | 'missingKeyNote'> = {
   baseUrl: () => process.env.FANOUT_META_URL ?? 'https://api.meta.ai',
-  token: readMetaKey,
-  missingKeyNote: 'no META_MODEL_API_KEY on file; the user adds it in their own terminal, never in the chat',
   fixEffort: (model, effort) => (model.includes('contributor') && effort === 'max' ? 'xhigh' : effort),
   defaults: { timeoutS: 1500, maxTurns: 120 },
   billing: 'paid'
@@ -80,8 +49,18 @@ function toModelInfo(item: unknown): ModelInfo | undefined {
 }
 
 export class MetaAdapter extends ClaudeCliAdapter {
-  constructor() {
-    super(metaConfig, metaRules())
+  constructor(a = builtinAccount('meta')) {
+    const key = a.token ?? 'META_MODEL_API_KEY'
+    super(
+      {
+        ...metaConfig,
+        name: a.id,
+        configDir: workerFolder(a),
+        token: () => secret(key),
+        missingKeyNote: `no ${key} on file; the user adds it in their own terminal, never in the chat`
+      },
+      metaRules()
+    )
   }
 
   override async listModels(): Promise<ModelInfo[]> {

@@ -12,6 +12,7 @@ import {
   writeSync
 } from 'node:fs'
 import { join } from 'node:path'
+import { agentOf } from './accounts'
 import { dataDir, usingFallbackDir } from './paths'
 
 export type FanoutEvent = Record<string, unknown>
@@ -63,6 +64,7 @@ export function appendEvent(event: FanoutEvent): boolean {
     const ts = typeof event.ts === 'string' ? event.ts : new Date().toISOString()
     const file = monthFile(ts)
     mkdirSync(join(dataDir(), 'events'), { recursive: true, mode: 0o700 })
+    if (typeof event.harness === 'string' && !event.agent) event = { ...event, agent: agentOf(event.harness) }
     const line = JSON.stringify(event) + '\n'
     const fd = openSync(file, 'a', 0o600)
     try {

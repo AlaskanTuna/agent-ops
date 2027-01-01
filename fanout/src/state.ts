@@ -1,4 +1,14 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, appendFileSync } from 'node:fs'
+import { agentOf } from './accounts'
+import {
+  statSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+  appendFileSync
+} from 'node:fs'
 import { join } from 'node:path'
 import { readStartTicks } from './exec'
 import { byAttempt, readEvents, type FanoutEvent } from './events'
@@ -22,8 +32,8 @@ export interface State {
 const WINDOW_MS = LEDGER_WINDOW_MS
 
 export function cooldownKey(harness: string, model: string, scope: 'model' | 'account'): string {
-  if (scope === 'account' && harness === 'omp' && model !== '*')
-    return model.startsWith('gpt-') ? 'omp/openai/*' : 'omp/anthropic/*'
+  if (scope === 'account' && agentOf(harness) === 'omp' && model !== '*')
+    return model.startsWith('gpt-') ? `${harness}/openai/*` : `${harness}/anthropic/*`
   return scope === 'account' ? `${harness}/*` : `${harness}/${model}`
 }
 
@@ -314,6 +324,8 @@ export function takeTrial(key: string): boolean {
   } catch {
     return false
   }
+  // Another chain may have created the file but not written its PID yet.
+  if (!raw && Date.now() - (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) < 1000) return false
   if (lockMine(raw)) return true
   if (lockAlive(raw)) return false
   try {

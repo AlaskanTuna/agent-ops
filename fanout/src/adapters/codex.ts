@@ -3,8 +3,7 @@ import { join } from 'node:path'
 import type { Adapter, BuildInput, BuiltCommand, Classified, ModelInfo, Preflight, RunOutput, Usage } from './types'
 import { classify as sharedClassify, type Rule } from '../classify'
 import { orderEfforts } from '../effort'
-import { homeDir } from '../paths'
-import { siblingHome } from './siblings'
+import { accountHome, builtinAccount } from '../accounts'
 
 import codexJson from '../../patterns/codex.json'
 
@@ -21,7 +20,10 @@ function codexRules(): Rule[] {
 }
 
 export class CodexAdapter implements Adapter {
-  readonly name: string = 'codex'
+  readonly name: string
+  constructor(private account = builtinAccount('codex')) {
+    this.name = account.id
+  }
   readonly envAllow = ['CODEX_HOME']
   readonly rules: Rule[] = codexRules()
 
@@ -51,12 +53,13 @@ export class CodexAdapter implements Adapter {
 
   /** Env that selects the account; a nested caller may belong to another account. */
   protected accountEnv(): Record<string, string> {
-    return { CODEX_HOME: join(homeDir(), '.codex') }
+    return { CODEX_HOME: accountHome(this.account)! }
   }
 
   /** Why the account cannot run, or undefined when it can. */
-  protected unavailable(): string | undefined {
-    return undefined
+  private unavailable(): string | undefined {
+    const home = accountHome(this.account)!
+    return this.name !== 'codex' && !existsSync(home) ? `${home} not found` : undefined
   }
 
   private spawnEnv(): Record<string, string | undefined> {
@@ -130,24 +133,5 @@ export class CodexAdapter implements Adapter {
     const p = Bun.spawnSync(['codex', 'login', 'status'], { stdout: 'ignore', stderr: 'pipe', env: this.spawnEnv() })
     if (p.exitCode === 0) return { ok: true }
     return { ok: false, outcome: 'auth_error', detail: 'codex login status failed' }
-  }
-}
-
-/**
- * The second Codex account: the same `codex` binary with CODEX_HOME forced to
- * ~/.codex-2. Its name is its own cooldown and ledger key, so a quota on one
- * account never cools the other. Unavailable until ~/.codex-2 exists.
- */
-export class Codex2Adapter extends CodexAdapter {
-  readonly name: string = 'codex2'
-
-  protected accountEnv(): Record<string, string> {
-    const home = siblingHome(this.name)
-    return home ? { CODEX_HOME: home } : {}
-  }
-
-  protected unavailable(): string | undefined {
-    const home = siblingHome(this.name)
-    return home !== undefined && !existsSync(home) ? `${home} not found` : undefined
   }
 }

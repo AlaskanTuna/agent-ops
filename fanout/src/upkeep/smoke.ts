@@ -5,7 +5,8 @@ import { LEDGER_WINDOW_MS, nowIso, nowMs } from '../clock'
 import { appendEvent, readEvents, type FanoutEvent } from '../events'
 import { newId } from '../ulid'
 import { dataDir } from '../paths'
-import { registerStep, type StepCtx } from './index'
+import { modelTests, spendingRefusal } from '../accounts'
+import { registerStep, StepSkipped, type StepCtx } from './index'
 import { appendLearned, paidTrialKeys, readLearned, smokeSummary, SMOKE_RETRY_MS } from '../state'
 
 export const SMOKE_TEXT = 'fanout-smoke-ok\n'
@@ -122,7 +123,15 @@ async function smokeOne(ctx: StepCtx, row: CatalogRow): Promise<SmokeResult> {
 }
 
 export async function runSmoke(ctx: StepCtx): Promise<string> {
+  if (!modelTests()) throw new StepSkipped('model_tests is off')
   const { rows } = loadCatalog()
+  const blocked = new Set<string>()
+  for (const r of rows) {
+    if (r.status !== 'trial' || !['free', 'subscription'].includes(r.billing)) continue
+    const reason = spendingRefusal(r.harness, r.model)
+    if (reason) blocked.add(`REFUSED ${r.harness} ${reason}`)
+  }
+  for (const line of blocked) console.error(line)
   const learned = readLearned()
   const now = nowMs()
   const byTier = (a: CatalogRow, b: CatalogRow): number =>
@@ -134,6 +143,7 @@ export async function runSmoke(ctx: StepCtx): Promise<string> {
           r.status === 'trial' &&
           r.billing === billing &&
           r.minBriefBytes <= SMOKE_BRIEF.length &&
+          !spendingRefusal(r.harness, r.model, true) &&
           !learned.gone.has(`${r.harness}/${r.model}`) &&
           learned.firstUse.get(`${r.harness}/${r.model}`)?.result !== 'pass' &&
           (learned.judged.get(`${r.harness}/${r.model}`)?.accepted ?? 0) < 5 &&

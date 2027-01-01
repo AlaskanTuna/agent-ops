@@ -1,17 +1,18 @@
+import { builtinAccount, workerFolder, loginHint, accountHome } from '../accounts'
+import legacy from '../../patterns/claude2.json'
 import { ClaudeAccountAdapter } from './claude-account'
 import type { Rule } from '../classify'
 import patterns from '../../patterns/claude.json'
 
-/** The main Claude account. */
 export class ClaudeAdapter extends ClaudeAccountAdapter {
-  constructor() {
+  constructor(a = builtinAccount('claude')) {
+    const home = accountHome(a)
     super({
-      name: 'claude',
-      tokenVar: 'CLAUDE_OAUTH_TOKEN',
-      setupCommand: 'claude setup-token',
-      // `.claude-fanout` belongs to the meta, river and openrouter-fanout workers.
-      configDir: '.claude-main-fanout',
-      patterns: patterns as { rules: Rule[] }
+      name: a.id,
+      tokenVar: a.token!,
+      setupCommand: loginHint('CLAUDE_CONFIG_DIR', home, 'claude setup-token'),
+      configDir: workerFolder(a),
+      patterns: (a.id === 'claude2' ? legacy : patterns) as { rules: Rule[] }
     })
   }
 }
