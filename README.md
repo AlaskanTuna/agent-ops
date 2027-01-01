@@ -60,6 +60,7 @@
         <li><a href="#usage">Usage</a></li>
       </ul>
     </li>
+    <li><a href="#share-your-setup">Share Your Setup</a></li>
     <li><a href="#signed-harness-maintenance">Signed Harness Maintenance</a></li>
     <li><a href="#license">License</a></li>
     <li><a href="#acknowledgments">Acknowledgments</a></li>
@@ -106,6 +107,7 @@ The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [arc
 - **Private by default.** A repository with a private remote, or no remote, is private, checked anonymously so your own login cannot make it look public.
 - **Append-only, schema-versioned JSONL ledger**, with `fanout report` analytics through DuckDB.
 - **Signed updates.** Each release is built, tested and signed on GitHub. A machine checks the signature, tests the new version and keeps the old one if that fails.
+- **The same setup everywhere.** Instructions, docs, skills and the model list follow you to your other machines through your own private repository.
 - **Self-maintaining catalog.** Private overrides take precedence over public defaults and discovered models. Keep overrides in `~/.config/agent-ops/catalog.csv`.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
@@ -207,6 +209,19 @@ fanout insights                                           # context use, this we
 ```
 
 Tier 1 covers `transcribe`, `reformat`, `rename`, `summarize`, `extract` and `inventory`. Tier 2 covers `edit`, `refactor`, `test`, `issue` and `review`. Use `review` for a read-only second opinion. See the [fanout guide](/fanout/README.md) for the data layout, catalog layers and adapter setup.
+
+<p align="right"><a href="#readme-top">&uarr;</a></p>
+
+## Share Your Setup
+
+Set up one machine, then give your others the same instructions, docs and skills.
+
+```sh
+fanout sync init       # on the first machine; prints a join command
+fanout join ao1_...    # on each other machine
+```
+
+Later edits on the first machine reach the others by themselves, signed, through a private Git repository that you own. Logins, keys and settings stay where they are. The [sync guide](/docs/sync.md) covers what is shared, undo and held items.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
