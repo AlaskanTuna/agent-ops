@@ -606,6 +606,8 @@ def main():
         parser.add_argument('--'+option, action='store_true')
     args = parser.parse_args()
     if args.command in ('release', 'releases'):
+        if args.command == 'release' and args.action is None:
+            args.action = 'status'
         if releases_off() and args.action != 'status' and (args.command, args.action) != ('releases', 'on'):
             sys.exit('releases are off')
         if args.command == 'releases':

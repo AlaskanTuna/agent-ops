@@ -719,6 +719,7 @@ class ReleaseSwitch(unittest.TestCase):
         self.assertTrue(self.switch.is_file())
         self.assertIn('releases: moved', self.cli('devices'))
         self.assertIn('off', self.cli('release', 'status'))
+        self.assertIn('off', self.cli('release'))
         self.assertIn('off', self.cli('releases', 'status'))
         (self.cfg/'device').write_text('wsl2')
         (self.cfg/'publisher').touch()
