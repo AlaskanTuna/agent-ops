@@ -1,0 +1,209 @@
+name: Release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      last: ${{ steps.next.outputs.last }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Nothing is released when no file that users install has changed.
+      - id: next
+        run: |
+          set -euo pipefail
+          last=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          echo "last=$last" >> "$GITHUB_OUTPUT"
+          if [[ -z "$last" ]]; then
+            echo version=0.2.0 >> "$GITHUB_OUTPUT"
+          elif ! git diff --quiet "$last" HEAD -- .github/workflows/release.yml install.sh package.json bun.lock fanout ':!fanout/tests' ':!fanout/README.md'; then
+            [[ "$last" =~ ^v([0-9]+\.[0-9]+)\.([0-9]+)$ ]]
+            echo "version=${BASH_REMATCH[1]}.$((BASH_REMATCH[2] + 1))" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: [checks, version]
+    if: needs.version.outputs.version != ''
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+      LAST: ${{ needs.version.outputs.last }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/dist"
+          archive="$RUNNER_TEMP/dist/agent-ops-$VERSION-linux-$ARCH.tar.gz"
+          bun fanout/install/compile.ts --out "$RUNNER_TEMP/app" --version "$VERSION" --pack "$archive"
+          bash fanout/install/clean/run.sh "$archive"
+          cp install.sh "$RUNNER_TEMP/dist/"
+      # A new version must be able to read a real public release, or it could never update again.
+      - if: needs.version.outputs.last != ''
+        run: |
+          set -euo pipefail
+          HOME=$(mktemp -d)
+          export HOME
+          app="$HOME/.local/lib/agent-ops/app"
+          mkdir -p "$app/versions"
+          mv "$RUNNER_TEMP/app" "$app/versions/$VERSION"
+          ln -s "versions/$VERSION" "$app/active"
+          out=$("$app/active/fanout" update --check 2>&1 || true)
+          echo "$out"
+          [[ "$out" == 'Older release refused.' ]]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          overwrite: true
+
+  # This job holds the key. It has no checkout and never runs code from the archives.
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: v${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # A re-run of an old failed run would otherwise give its older code the newest version.
+      - name: Refuse older code
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          last=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name' | grep '^v' | sort -V | tail -n 1 || true)
+          if [[ -n "$last" ]]; then
+            [[ "$last" != "$TAG" && "$(printf '%s\n' "$last" "$TAG" | sort -V | tail -n 1)" == "$TAG" ]]
+            status=$(gh api "repos/$GH_REPO/compare/$last...$GITHUB_SHA" --jq .status)
+            [[ "$status" == ahead ]] || { echo "::error::This commit is $status compared with $last. Nothing was published."; exit 1; }
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: in
+      - name: Describe both platforms
+        run: |
+          set -euo pipefail
+          mkdir dist
+          cmp in/linux-x64/install.sh in/linux-arm64/install.sh
+          mv in/linux-x64/install.sh dist/
+          platforms='{}'
+          for arch in x64 arm64; do
+            name="agent-ops-$VERSION-linux-$arch.tar.gz"
+            mv "in/linux-$arch/$name" dist/
+            platforms=$(jq -c --arg key "linux-$arch" --arg name "$name" --argjson size "$(stat -c %s "dist/$name")" \
+              --arg sha256 "$(sha256sum "dist/$name" | cut -c1-64)" '.[$key] = {name: $name, size: $size, sha256: $sha256}' <<< "$platforms")
+          done
+          # install.sh reads this line with sed, so the order and the compact form matter.
+          jq -cn --argjson platforms "$platforms" \
+            '{product: "agent-ops", schema: 1, version: env.VERSION, commit: env.GITHUB_SHA, platforms: $platforms}' > dist/release.json
+          cat dist/release.json
+      - name: Sign and verify
+        env:
+          RELEASE_KEY: ${{ secrets.RELEASE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$RELEASE_KEY" > "$key"
+          unset RELEASE_KEY
+          ssh-keygen -Y sign -f "$key" -n agent-ops-app < dist/release.json > dist/release.json.sig
+          echo 'agent-ops ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF9jE8rsYfAsp0Xe0rTpCIkDVt+BuIrYLuQACv8pllGi' > "$RUNNER_TEMP/signers"
+          ssh-keygen -Y verify -f "$RUNNER_TEMP/signers" -I agent-ops -n agent-ops-app -s dist/release.json.sig < dist/release.json
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Publish verified draft
+        run: |
+          set -euo pipefail
+          cd dist
+          releases="repos/$GH_REPO/releases"
+          for id in $(gh api --paginate "$releases?per_page=100" --jq '.[] | select(.draft and .tag_name == env.TAG) | .id'); do
+            gh api -X DELETE "$releases/$id"
+          done
+          files=(install.sh release.json release.json.sig agent-ops-*.tar.gz)
+          (( ${#files[@]} == 5 ))
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "agent-ops $VERSION" --generate-notes "${files[@]}"
+          sha256sum "${files[@]}" | sort > "$RUNNER_TEMP/expected"
+          gh release view "$TAG" --json isDraft,assets |
+            jq -r 'if .isDraft then .assets[] | (.digest | ltrimstr("sha256:")) + "  " + .name else error("Expected draft") end' |
+            sort > "$RUNNER_TEMP/remote"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/remote"
+          gh release edit "$TAG" --draft=false --latest
+
+  # Use the public files as a new user does. No login and no checkout.
+  confirm:
+    needs: [version, publish]
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    permissions: {}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - run: |
+          set -euo pipefail
+          site=https://github.com/$GITHUB_REPOSITORY/releases
+          HOME=$(mktemp -d)
+          export HOME
+          cd "$HOME"
+          fanout="$HOME/.local/bin/fanout"
+          curl -fsSL --retry 5 -o install.sh "$site/latest/download/install.sh"
+          patch=${VERSION##*.}
+          old=none
+          if (( patch > 0 )); then
+            old=${VERSION%.*}.$((patch - 1))
+            code=$(curl -sSL --retry 5 -o /dev/null -w '%{http_code}' "$site/download/v$old/release.json")
+            if [[ "$code" == 404 ]]; then old=none; else [[ "$code" == 200 ]]; fi
+          fi
+          if [[ "$old" == none ]]; then
+            sh install.sh
+          else
+            sh install.sh "$old"
+            [[ "$("$fanout" --version)" == "fanout $old" ]]
+            "$fanout" update
+          fi
+          [[ "$("$fanout" --version)" == "fanout $VERSION" ]]
+          [[ "$("$fanout" update)" == 'Already up to date.' ]]
+          if [[ "$old" != none ]]; then
+            "$fanout" update --rollback
+            [[ "$("$fanout" --version)" == "fanout $old" ]]
+          fi
+          "$fanout" self-check

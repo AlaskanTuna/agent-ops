@@ -34,6 +34,17 @@ async function run(cmd: string[], env: Record<string, string>) {
   return { code, stdout, stderr }
 }
 
+test('a build without a release key ignores runtime overrides', async () => {
+  const result = await run([process.execPath, cli, 'update'], {
+    HOME: dir,
+    PATH: process.env.PATH!,
+    RELEASE_KEY: 'fake',
+    RELEASE_BASE: 'https://127.0.0.1:1'
+  })
+  expect(result.code).toBe(1)
+  expect(result.stderr).toContain('Updates are not set up in this build.')
+})
+
 test('compiled fanout finishes a detached fake job', async () => {
   const sb = sandbox()
   sb.env.FANOUT_FAKE_WORKER = join(import.meta.dir, 'helpers/fake-worker.ts')

@@ -299,7 +299,7 @@ export class Sandbox {
         }
       }
     }
-    out.sort((a, b) => String(a.ts).localeCompare(String(b.ts)) || String(a.id).localeCompare(String(b.id)))
+    // Kept in the order written. Sorting by time breaks when the clock steps back.
     return out
   }
 

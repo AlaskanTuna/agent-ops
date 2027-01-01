@@ -47,11 +47,12 @@ One file, `~/.config/agent-ops/maintenance/releases-off`. When it exists:
 
 `.github/workflows/release.yml`, on a push to `main`:
 
-1. **checks:** the existing CI. Its download job already builds both platforms, so it also packs and uploads the archives. No secrets. Release runs are never cancelled.
+1. **checks:** the existing CI. No secrets. Release runs are never cancelled. A **build** job then packs each platform on its own runner and uses that exact archive in the clean container.
 2. **publish:** environment `release`, limited to `main`. It has no checkout, installs nothing and never runs code from the archives. It checks each archive's hash, commit and build attestation, signs `release.json`, uploads to a draft, and publishes only when both platforms are there. Runs go one at a time. Inside that turn it checks again that the commit is newer than the last release.
 3. **confirm:** no login. In a temporary home it installs the previous public version, updates to Latest and rolls back.
 
-- Nothing is published when no file under `fanout/`, `package.json` or `bun.lock` changed since the last tag.
+- Nothing is published when only tests, docs or the Python changed since the last tag.
+- The old publisher must be off before the workflow merges. Both would mark their release as GitHub's latest, and updates read the latest release.
 - Versions are `v0.2.0`, `v0.2.1` and so on. The old `r1`, `r2` tags stay, because old receivers find them by number.
 - `release.json`: product, schema, version, commit, and name, size and SHA-256 for each platform. Signature namespace: `agent-ops-app`. It differs from the old `agent-ops-release`, so neither updater accepts the other's files.
 - **New key**, used only here. The policy key stays on the laptop. An offline copy must exist before the key goes to GitHub.
@@ -82,7 +83,7 @@ Automatic updates are off for new users until they turn them on. They are on for
 
 ### 4. Installer for new machines
 
-`install.sh` in the release downloads, verifies and runs the same steps. The README shows the verified way first and the short `curl` way second. It adds the command link and the timer, and nothing else. Hooks and skills wait for guided setup in phase 4. On a device with the old bundle it changes nothing outside `app/`, until `--take-over` is given.
+`install.sh` in the release downloads, verifies and runs the same steps. The README shows the verified way first and the short `curl` way second. It adds the command link and the timer, and nothing else. Hooks and skills wait for guided setup in phase 4. It keeps an existing `fanout` command, so on a device with the old bundle it changes nothing that is in use.
 
 ### 5. Move the devices
 
