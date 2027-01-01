@@ -7,7 +7,7 @@ Contents
 1.  [Scope and trust](#scope-and-trust)
 1.  [Prepare the policy repository](#prepare-the-policy-repository)
 1.  [Install each receiver](#install-each-receiver)
-1.  [Automatic releases](#automatic-releases)
+1.  [Update the program](#update-the-program)
 1.  [Sync instructions and docs](#sync-instructions-and-docs)
 1.  [Publish and inspect changes](#publish-and-inspect-changes)
 1.  [Recover from failures](#recover-from-failures)
@@ -74,37 +74,17 @@ For WSL, run a Windows-local copy of [the task installer](/maintenance/install/w
 
 For daily skill checks, install a reviewed Vercel Skills CLI with Bun under `~/.local/lib/agent-ops/checker`. The receiver looks for `node_modules/.bin/skills` there and requires version 1.12.2 or newer. Use a compatible Node in the checker's `bin` directory or the service path. The interactive global CLI stays independent.
 
-## Automatic releases
+## Update the program
 
-Run `bash install/release.sh` once and enable the timer as shown above. Later versions arrive automatically.
+Fanout has its own [signed releases on GitHub](/fanout/README.md#install) and updates itself. This service does not install or update it.
 
-If you see `unit <name> has local edits`, save the edited file from `~/.config/systemd/user/` elsewhere. Move your settings into a drop-in with `systemctl --user edit <name>`. Restore the original unit from the installed build under `~/.local/lib/agent-ops/maintenance/<build>/systemd/` or `~/.local/lib/agent-ops/fanout/current/systemd/`. Run `systemctl --user daemon-reload`. Automatic updates preserve disabled timers.
+To update the maintenance service, pull the reviewed source and run `bash install/release.sh` from `maintenance/` again. It reruns the tests before it switches. If releases are off on the device, the script stops. Run `systemctl --user stop agent-ops-release.timer` if that timer exists, then `agent-ops releases on`, the script and `agent-ops releases off`. Start the timer again afterwards.
 
-1.  Merge a change to a watched path into `main`. The watched paths are `fanout/`, `maintenance/`, `package.json` and `bun.lock`. Every 30 minutes, the publisher on `wsl2` checks for changes. It runs the tests and sandbox verification. A test that fails twice or a failed verification holds the release.
-1.  The publisher builds one bundle. It waits for fanout to go idle, installs the bundle and starts the soak. Later merges wait until the soak ends.
-1.  Promotion requires 24 clean hours and 10 finished job attempts since the start. At least one job outside upkeep must succeed. After 72 hours, one successful job and 24 clean hours suffice.
-1.  The publisher uploads that same bundle and signs `release.json`. Each receiver checks the signature, size and SHA-256. It waits for idle fanout and updates only the components it already runs. If a local check fails, it keeps or restores the old build.
+If you see `unit <name> has local edits`, save the edited file from `~/.config/systemd/user/` elsewhere. Move your settings into a drop-in with `systemctl --user edit <name>`. Restore the original unit from the installed build under `~/.local/lib/agent-ops/maintenance/<build>/systemd/`. Run `systemctl --user daemon-reload`.
 
-An open fanout crash on the candidate or a new `fanout doctor` failure holds the release and restores the last public build. High-severity incidents and medium-severity tooling, dispatch or cost incidents restart the clock. So can three failed jobs on a previously working harness with no success during the soak. Provider outages alone do not count. Seven days without a clean 24 hours also triggers a hold and restore.
+### Turn off the old publisher
 
-Run these commands on `wsl2` with the publisher key.
-
-- Run `agent-ops release` or `agent-ops release status` to inspect the candidate and reason. Run `agent-ops devices` to check each receiver's build and state.
-- A new commit under any watched path clears a hold without an incident. If you resolved the reported incident, run `fanout incident resolve <id> --note "what changed"`. Once you resolve all blocking incidents, the publisher reinstalls the candidate and restarts the soak.
-- Run `agent-ops release now` to skip the wait for an urgent or already proven change. It switches to the newest commit on `main` and drops the 24 hours and the job count for that build only. The tests, its own maintenance run, one successful job outside upkeep, the crash check and the doctor check still apply. A serious incident brings the 24 hours back.
-- Run `agent-ops release revert` to sign the previous public bundle under a new revision. This requires two public releases. Receivers move back on their next sync. If a revert returns `waiting` while paused, it continues after `agent-ops resume`.
-- If the publisher reports `main was rewritten`, inspect the new history first. Run `agent-ops release accept-main` only if you trust the new tip.
-- Run `agent-ops pause` to hold settings, docs and releases on this device. Recovery still runs. You can still use `revert` and `accept-main`. Run `agent-ops resume` to continue.
-
-### Turn off releases on one device
-
-Run `agent-ops releases off` on the device. Wait for any release or recovery to finish first.
-If the command names `agent-ops-recover.service`, restore the updated unit and reload it as described above.
-
-The switch file is `~/.config/agent-ops/maintenance/releases-off`.
-Settings, docs, catalog, inventory and notices keep running.
-Check with `agent-ops releases status` or look for `releases: moved` in `agent-ops devices`.
-Run `agent-ops releases on` to remove the switch and resume releases.
+Earlier versions built and published fanout from the `wsl2` workstation after a waiting period. GitHub does that now. Run `agent-ops releases off` on every device, and wait for any release or recovery to finish first. `agent-ops devices` then shows `releases: moved`. Settings, docs, inventory and notices keep running.
 
 ## Sync instructions and docs
 

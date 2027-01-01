@@ -5,6 +5,7 @@ One CLI dispatches a chunk of bulk work to the right worker model from any harne
 Contents
 
 1.  [Install](#install)
+1.  [Worker credentials](#worker-credentials)
 1.  [Commands](#commands)
 1.  [Data layout](#data-layout)
 1.  [Catalog layers](#catalog-layers)
@@ -15,14 +16,13 @@ Contents
 
 ## Install
 
-Build from the repository root. Replace `BUILD_ID` with the build ID printed by the first command.
+Follow [the install steps](/README.md#installation). The program lives in `~/.local/lib/agent-ops/app` and needs neither Bun nor DuckDB. `fanout update` installs the newest signed release, `--check` only looks, `--rollback` returns to the previous version and `auto on` updates hourly. A version that fails its self-check is never switched to.
 
-```bash
-bash fanout/install/build.sh
-bash ~/.local/lib/agent-ops/fanout/BUILD_ID/install.sh
-```
+To hear about every fallback and paid job in Claude Code, add two command hooks to `~/.claude/settings.json`: `SessionStart` runs `~/.local/lib/agent-ops/app/active/fanout-session-hook` and `Stop` runs `fanout-stop-hook` from the same folder. Use absolute paths. To build from source, run `bun install`, then `bun fanout/install/compile.ts --out <dir>`. `fanout/install/clean/run.sh` tests a packed build in a container. Every merge to `main` that changes a shipped file is tested, signed and published by [the release workflow](/.github/workflows/release.yml).
 
-The single download needs neither Bun nor DuckDB. `bun fanout/install/compile.ts --out <dir>` builds it, and `fanout/install/clean/run.sh` tests it in a container. Devices do not use it yet. For the bundle above, the installer links the built copy onto `PATH`, adds the skill links, and wires a daily upkeep timer. Roll back by running an older build's `install.sh`.
+## Worker credentials
+
+Codex, Antigravity and OpenCode use their own sign-in. Claude needs a long-lived token: run `claude setup-token` and save the result as `CLAUDE_OAUTH_TOKEN` in `~/.config/tolong/secrets.env` (mode `600`). Automatic routing keeps Claude in reserve, after the other subscriptions and before paid workers. Run `fanout doctor` to see what each of the other workers still needs.
 
 ## Commands
 
@@ -32,8 +32,8 @@ The single download needs neither Bun nor DuckDB. `bun fanout/install/compile.ts
 - `fanout status [--brief]`, `fanout ack <job>`, `fanout verdict <job> accepted|rejected`.
 - `fanout report [--since 30d]` — DuckDB analytics over the ledger.
 - `fanout usage [--watch [minutes]] [--json]` — inspect [account quotas and API spend](#account-quotas-and-api-spend). Watch mode defaults to ten minutes.
-- `fanout insights [--since 7d]`: how much context Claude Code sessions read, this period against the one before, plus success, cache hits and cost per worker harness. The single download keeps an index of these counts in `<data dir>/index`, so a repeat run reads only the transcripts that changed. It stores no message text.
-- `fanout doctor`, `fanout upkeep`, `fanout benchmarks import <file>`.
+- `fanout insights [--since 7d]`: how much context Claude Code sessions read, this period against the one before, plus success, cache hits and cost per worker harness. It keeps an index of these counts in `<data dir>/index`, so a repeat run reads only the transcripts that changed. It stores no message text.
+- `fanout doctor`, `fanout update`, `fanout upkeep`, `fanout benchmarks import <file>`.
 
 ## Data layout
 
@@ -62,7 +62,7 @@ The adapter skips candidates with an unsupported model family, an inactive or mi
 
 `fanout usage` records snapshots in `usage/YYYY-MM.jsonl`. The board reads subscription windows through each CLI. It shows Claude model windows such as Fable whenever reported. The **Runs Out** estimate weights recent days more heavily for weekly quotas and uses the current window for five-hour quotas.
 
-Fanout pins `CODEX_HOME` for worker launches and quota checks, including calls from a nested session. The `codex` account uses `~/.codex` and `codex2` uses `~/.codex-2`. They have separate quota and cooldown records. So do `claude` (short name `cc`) and `claude2` (`cc2`), which need [one token each](/README.md#supported-workers). OpenAI API spend belongs to OMP's `openai-api` row.
+Fanout pins each account to its own login, including calls from a nested session. Every account has separate quota and cooldown records. OpenAI API spend belongs to OMP's `openai-api` row.
 
 OpenRouter supplies provider readings through its API. AgentRun uses its configured CLI. For Meta, River and the two OMP providers, monthly spend comes from this machine's ledger. OMP reports costs in assistant message usage. Set a balance in USD with `fanout usage --credit openai-api=20` if the provider currently shows $20 left. Use `anthropic-api`, `meta` or `river` for the other rows. Fanout saves the amount and timestamp in `~/.config/agent-ops/usage.json` and subtracts subsequent local spend. Refresh the baseline after top-ups or activity outside this ledger, including another machine sharing the key.
 
@@ -72,8 +72,8 @@ Add `fanout/src/adapters/<name>.ts` implementing the adapter contract (`fanout/s
 
 ## Upkeep
 
-`fanout upkeep` runs daily from a systemd timer. It uses only free or subscription models, never spends paid USD, and refreshes benchmarks, learned patterns, and the auto catalog.
+`fanout upkeep` runs once a day, from a systemd timer if you have one and otherwise when you use fanout. It uses only free or subscription models, never spends paid USD, and refreshes benchmarks, learned patterns, and the auto catalog. Benchmarks need a free [Artificial Analysis](https://artificialanalysis.ai/data-api) key, saved as `AA_API_KEY` in `~/.config/tolong/secrets.env`.
 
-[Harness maintenance](/maintenance/README.md) has a separate installer and timer. It checks signed preferences and local skill inventories. It leaves fanout dispatch, quota accounting and API credentials under their existing owners. See [automatic releases](/maintenance/README.md#automatic-releases) for the soak and rollback procedure.
+[Harness maintenance](/maintenance/README.md) has a separate installer and timer. It checks signed preferences and local skill inventories. It leaves fanout dispatch, quota accounting and API credentials under their existing owners.
 
 Benchmark data: [Artificial Analysis](https://artificialanalysis.ai/).
