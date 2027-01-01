@@ -60,6 +60,10 @@ def _download(url, archive, size):
 
         run('git', 'init', '-b', 'main', source)
         commit = snapshot(source/'.git', source)
+        # Stands in for `bun install`. The checkout is committed, so the link stays out of it.
+        (source/'node_modules').symlink_to((root/'node_modules').resolve())
+        with (source/'.git/info/exclude').open('a') as stream:
+            stream.write('node_modules\n')
         bundles = []
         for day in (2, 3):
             env['FANOUT_NOW'] = f'2027-01-0{day}'

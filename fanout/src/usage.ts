@@ -83,7 +83,7 @@ export function setCredit(id: string, usd: number): void {
 }
 
 /** A small fixed env: the caller's API keys and session variables would change which account a CLI uses. */
-function cliEnv(extra: Record<string, string> = {}): Record<string, string> {
+export function cliEnv(extra: Record<string, string> = {}): Record<string, string> {
   const out: Record<string, string> = {}
   for (const k of [
     'PATH',

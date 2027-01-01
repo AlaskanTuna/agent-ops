@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install agent-ops for the current user: sh install.sh [version]
-# It writes only to ~/.local/lib/agent-ops/app, one link in ~/.local/bin and one systemd user timer.
+# It writes only to ~/.local/lib/agent-ops/app, one link in ~/.local/bin, one systemd user timer and an empty account record for new users.
 set -eu
 umask 077
 KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF9jE8rsYfAsp0Xe0rTpCIkDVt+BuIrYLuQACv8pllGi'
@@ -71,6 +71,8 @@ install_program() {
   sync -f "$app"
   ln -sfnT "versions/$version" "$app/active"
   sync -f "$app"
+  rm -rf "$stage"
+  trap - EXIT
   echo "Installed agent-ops $version."
 }
 
@@ -127,4 +129,24 @@ UNIT
 else
   echo 'No systemd user session here. Fanout checks for updates once a day when you use it.'
 fi
+
+data=${FANOUT_HOME:-$HOME/.local/share/agent-ops/fanout}
+history=false
+for file in "$data"/events/*.jsonl; do
+  if [ -s "$file" ]; then history=true; break; fi
+done
+if [ "$history" = false ] && [ ! -e "$HOME/.config/agent-ops/config.toml" ] &&
+  [ ! -L "$HOME/.config/agent-ops/config.toml" ] && [ ! -e "$data/accounts.json" ] && [ ! -L "$data/accounts.json" ]; then
+  mkdir -p "$data"
+  (set -C; printf '{}\n' >"$data/accounts.json")
+fi
 echo 'Updates are manual: fanout update. To make them automatic: fanout update auto on'
+echo 'Next: fanout setup'
+if [ -t 0 ] && [ -t 1 ]; then
+  printf 'Start setup now? [Y/n] '
+  if read -r answer; then
+    case "$answer" in
+      '' | y | Y | yes | Yes) exec 9>&-; exec "$app/active/fanout" setup ;;
+    esac
+  fi
+fi

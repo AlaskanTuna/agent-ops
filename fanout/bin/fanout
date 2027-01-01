@@ -10,6 +10,7 @@ else
   echo "fanout: bun not found (tried PATH and \$HOME/.bun/bin/bun)" >&2
   exit 2
 fi
+if [[ ${1-} == setup || $# == 0 ]]; then export BUN_RUNTIME_TRANSPILER_CACHE_PATH=0; fi
 if [ -f "$ROOT/fanout.js" ]; then
   exec "$BUN" "$ROOT/fanout.js" "$@"
 else

@@ -521,6 +521,8 @@ test('a new user installs, updates and rolls back', async () => {
   expect(state()).toMatchObject({ pending: '', highest: '0.2.0', auto: false, failed: [] })
   expect(read(home + '/systemctl.log')).toContain('enable --now agent-ops-update.timer')
   expect(read(home + '/config/systemd/user/agent-ops-update.service')).toContain('app/update.sh')
+  expect(JSON.parse(read(home + '/.local/share/agent-ops/fanout/accounts.json'))).toEqual({})
+  expect((await run(command, 'pick')).out).toContain('fanout setup')
   expect(readdirSync(app).filter((name) => name.startsWith('stage'))).toEqual([])
   expect(await ok('sh', 'install.sh')).toContain('already installed')
   release('0.2.1')
@@ -597,9 +599,11 @@ test('running the installer again repairs what was cut off', async () => {
   const command = home + '/.local/bin/fanout'
   rmSync(command)
   rmSync(home + '/config', { recursive: true })
+  rmSync(home + '/.local/share/agent-ops/fanout/accounts.json')
   await ok('sh', 'install.sh')
   expect(await ok(command, '--version')).toBe('fanout 0.2.0\n')
   expect(existsSync(home + '/config/systemd/user/agent-ops-update.timer')).toBe(true)
+  expect(existsSync(home + '/.local/share/agent-ops/fanout/accounts.json')).toBe(true)
   for (const file of ['active/fanout', 'state.json', 'update.sh']) {
     rmSync(app + '/' + file)
     writeFileSync(app + '/' + file, '')

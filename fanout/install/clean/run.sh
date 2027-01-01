@@ -15,3 +15,5 @@ docker run --rm --network none -v "$app:/app:ro" \
   -v "$here/check.sh:/fx/check.sh:ro" -v "$here/fake-worker.sh:/fx/fake-worker.sh:ro" \
   -v "$here/../../tests/fixtures/catalog.fake.csv:/fx/catalog.csv:ro" \
   agent-ops-clean bash /fx/check.sh
+docker run --rm --network none -v "$app:/app:ro" -v "$here/setup.sh:/fx/setup.sh:ro" \
+  agent-ops-clean timeout 300 bash /fx/setup.sh

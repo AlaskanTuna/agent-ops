@@ -45,6 +45,8 @@ export function primaryDataDir(): string {
   return process.env.FANOUT_HOME ?? join(homeDir(), '.local', 'share', 'agent-ops', 'fanout')
 }
 
+export const pendingPath = () => join(primaryDataDir(), 'setup-pending.json')
+
 export function dataDir(readOnly = false): string {
   if (resolvedDir) return resolvedDir
   const primary = primaryDataDir()

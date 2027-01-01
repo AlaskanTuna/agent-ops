@@ -1,7 +1,8 @@
 import { duckdbBackend, DUCKDB_MISSING } from '../duckdb'
 import { TOAST_SCRIPT } from '../notify'
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { settingsPath, skillPath } from '../setup/plan'
 import { adapterFor } from '../adapters/index'
 import { account, accountHome, configured, probeIds, spendingRefusal, secret, secretsFile } from '../accounts'
 import { dataDir, homeDir } from '../paths'
@@ -125,9 +126,18 @@ function checkPath(): Check {
   return { name: 'path', level: 'WARN', detail: 'fanout not found via the login profile' }
 }
 
+/** Claude's folder can be elsewhere. One outside the home folder is not supported. */
+function claudePath(find: () => string, usual: string): string {
+  try {
+    return find()
+  } catch {
+    return join(home(), usual)
+  }
+}
+
 function checkSkill(): Check {
   const dirs = [
-    join(home(), '.claude', 'skills'),
+    dirname(claudePath(() => skillPath(true), '.claude/skills/fanout')),
     join(home(), '.agents', 'skills'),
     join(home(), '.gemini', 'config', 'skills')
   ]
@@ -138,7 +148,7 @@ function checkSkill(): Check {
 
 function checkHooks(): Check {
   try {
-    const raw = readFileSync(join(home(), '.claude', 'settings.json'), 'utf8')
+    const raw = readFileSync(claudePath(settingsPath, '.claude/settings.json'), 'utf8')
     const parsed = JSON.parse(raw) as { hooks?: Record<string, unknown> }
     const hooks = parsed.hooks ?? {}
     const stop = JSON.stringify(hooks.Stop ?? null).includes('fanout-stop-hook')

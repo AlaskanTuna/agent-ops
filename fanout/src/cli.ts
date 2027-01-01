@@ -1,7 +1,8 @@
-import { accountCommand, AccountError, loadAccounts } from './accounts'
+import { lstatSync } from 'node:fs'
+import { accountCommand, AccountError, loadAccounts, configPath, recordPath, accountFiles } from './accounts'
 import { probeModels, probeTcp } from './commands/probe'
 import { SkipCandidate } from './adapters/types'
-import { dataDir } from './paths'
+import { dataDir, pendingPath, primaryDataDir } from './paths'
 import { buildVersion } from './build'
 import { maybeLazyUpkeep } from './upkeep/lazy'
 
@@ -31,12 +32,28 @@ async function loadCommands(): Promise<void> {
 }
 
 function usage(): string {
-  const names = Object.keys(commands).sort().join('|')
+  const names = [...Object.keys(commands), 'setup'].sort().join('|')
   return `usage: fanout <command> [options]\ncommands: ${names}`
 }
 
 async function main(): Promise<number> {
   const argv = process.argv.slice(2)
+  if (argv[0] === 'setup') return (await import('./setup')).setup(argv.slice(1))
+  if (
+    !process.env.FANOUT_DEPTH && // A worker gets its own refusal below.
+    (!argv.length || ['run', 'pick', 'upkeep'].includes(argv[0])) &&
+    !lstatSync(configPath(), { throwIfNoEntry: false }) &&
+    (lstatSync(pendingPath(), { throwIfNoEntry: false }) ||
+      ((!argv.length ||
+        !lstatSync(primaryDataDir(), { throwIfNoEntry: false }) ||
+        lstatSync(recordPath(), { throwIfNoEntry: false })) &&
+        !(await import('./setup')).history()))
+  ) {
+    accountFiles([], true)
+    if (!argv.length) (await import('./setup/screen')).start()
+    console.error('Run fanout setup to create config.toml on this machine.')
+    return 2
+  }
   if (argv[0] === '__query') return (await import('./duckdb')).runQuery()
   if (argv[0]?.startsWith('__probe-')) loadAccounts()
   if (argv[0] === '__probe-tcp') return probeTcp(Number(argv[1]), Number(argv[2]))

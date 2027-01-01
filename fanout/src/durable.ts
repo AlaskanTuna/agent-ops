@@ -1,4 +1,4 @@
-import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, fchmodSync, fsyncSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 
 /**
  * Write a small state file so a hard stop (WSL shutdown, power loss) leaves the
@@ -7,21 +7,18 @@ import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } fro
  */
 export function writeDurable(path: string, text: string, mode = 0o600): void {
   const tmp = `${path}.${process.pid}.tmp`
-  const fd = openSync(tmp, 'w', mode)
+  // A crash can leave this name behind, and process numbers come back.
+  rmSync(tmp, { force: true })
+  const fd = openSync(tmp, 'wx', mode)
   try {
-    writeSync(fd, text)
+    writeFileSync(fd, text)
+    fchmodSync(fd, mode)
     fsyncSync(fd)
-  } finally {
-    closeSync(fd)
-  }
-  try {
     renameSync(tmp, path)
   } catch (err) {
-    try {
-      unlinkSync(tmp)
-    } catch {
-      // the rename error is the one that matters
-    }
+    rmSync(tmp, { force: true })
     throw err
+  } finally {
+    closeSync(fd)
   }
 }

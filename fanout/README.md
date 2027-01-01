@@ -5,7 +5,7 @@ One CLI dispatches a chunk of bulk work to the right worker model from any harne
 Contents
 
 1.  [Install](#install)
-1.  [Worker credentials](#worker-credentials)
+1.  [Accounts](#accounts)
 1.  [Commands](#commands)
 1.  [Data layout](#data-layout)
 1.  [Catalog layers](#catalog-layers)
@@ -18,11 +18,19 @@ Contents
 
 Follow [the install steps](/README.md#installation). The program lives in `~/.local/lib/agent-ops/app` and needs neither Bun nor DuckDB. `fanout update` installs the newest signed release, `--check` only looks, `--rollback` returns to the previous version and `auto on` updates hourly. A version that fails its self-check is never switched to.
 
-To hear about every fallback and paid job in Claude Code, add two command hooks to `~/.claude/settings.json`: `SessionStart` runs `~/.local/lib/agent-ops/app/active/fanout-session-hook` and `Stop` runs `fanout-stop-hook` from the same folder. Use absolute paths. To build from source, run `bun install`, then `bun fanout/install/compile.ts --out <dir>`. `fanout/install/clean/run.sh` tests a packed build in a container. Every merge to `main` that changes a shipped file is tested, signed and published by [the release workflow](/.github/workflows/release.yml).
+`fanout setup` links the skill and adds two Claude Code hooks, which report every fallback and paid job. It keeps a backup of `~/.claude/settings.json` in `~/.local/share/agent-ops/fanout/backups/`. To build from source, run `bun install`, then `bun fanout/install/compile.ts --out <dir>`. `fanout/install/clean/run.sh` tests a packed build in a container. Every merge to `main` that changes a shipped file is tested, signed and published by [the release workflow](/.github/workflows/release.yml).
 
-## Worker credentials
+## Accounts
 
-Codex, Antigravity and OpenCode use their own sign-in. Claude needs a long-lived token: run `claude setup-token` and save the result as `CLAUDE_OAUTH_TOKEN` in `~/.config/tolong/secrets.env` (mode `600`). Automatic routing keeps Claude in reserve, after the other subscriptions and before paid workers. Run `fanout doctor` to see what each of the other workers still needs.
+`~/.config/agent-ops/config.toml` lists the accounts that can take work. Change it with `fanout setup`, or with these commands:
+
+```bash
+fanout account list
+fanout account add codex --id work --home ~/.codex-work  # sign in to that folder first
+fanout account remove work                               # keeps the login and the history
+```
+
+Each account has its own quota, cooldown and history. An account that can cost money runs only with `--paid`. `--reserve` uses an account after the other subscriptions, which suits the Claude account of your own sessions. A Claude account needs a token from `claude setup-token`, saved in the secrets file, by default `~/.config/agent-ops/secrets.env` (mode `600`). Antigravity keeps one login, so it has one account. An install from before v0.2.2 keeps its built-in accounts until you run `fanout account adopt`. `fanout doctor` shows what a worker still needs.
 
 ## Commands
 
@@ -33,7 +41,7 @@ Codex, Antigravity and OpenCode use their own sign-in. Claude needs a long-lived
 - `fanout report [--since 30d]` — DuckDB analytics over the ledger.
 - `fanout usage [--watch [minutes]] [--json]` — inspect [account quotas and API spend](#account-quotas-and-api-spend). Watch mode defaults to ten minutes.
 - `fanout insights [--since 7d]`: how much context Claude Code sessions read, this period against the one before, plus success, cache hits and cost per worker harness. It keeps an index of these counts in `<data dir>/index`, so a repeat run reads only the transcripts that changed. It stores no message text.
-- `fanout doctor`, `fanout update`, `fanout upkeep`, `fanout benchmarks import <file>`.
+- `fanout setup`, `fanout account`, `fanout doctor`, `fanout update`, `fanout upkeep`, `fanout benchmarks import <file>`.
 
 ## Data layout
 
@@ -72,7 +80,7 @@ Add `fanout/src/adapters/<name>.ts` implementing the adapter contract (`fanout/s
 
 ## Upkeep
 
-`fanout upkeep` runs once a day, from a systemd timer if you have one and otherwise when you use fanout. It uses only free or subscription models, never spends paid USD, and refreshes benchmarks, learned patterns, and the auto catalog. Benchmarks need a free [Artificial Analysis](https://artificialanalysis.ai/data-api) key, saved as `AA_API_KEY` in `~/.config/tolong/secrets.env`.
+`fanout upkeep` runs once a day, from a systemd timer if you have one and otherwise when you use fanout. It uses only free or subscription models, never spends paid USD, and refreshes benchmarks, learned patterns, and the auto catalog. Benchmarks need a free [Artificial Analysis](https://artificialanalysis.ai/data-api) key, saved as `AA_API_KEY` in the secrets file.
 
 [Harness maintenance](/maintenance/README.md) has a separate installer and timer. It checks signed preferences and local skill inventories. It leaves fanout dispatch, quota accounting and API credentials under their existing owners.
 

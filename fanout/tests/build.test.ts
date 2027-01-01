@@ -1,5 +1,17 @@
 import { test, expect } from 'bun:test'
-import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -193,6 +205,9 @@ test('a dirty tree is refused', () => {
 test('the build stamp matches the commit', () => {
   const clone = seedClone()
   const out = tmp()
+  // The guide runs `bun install` first. The link stands in for that.
+  symlinkSync(realpathSync(join(ROOT, 'node_modules')), join(clone, 'node_modules'))
+  appendFileSync(join(clone, '.git/info/exclude'), 'node_modules\n')
   const p = Bun.spawnSync(['bash', join(clone, 'fanout/install/build.sh'), '--out', out], {
     cwd: clone,
     stdout: 'pipe',
