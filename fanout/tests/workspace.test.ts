@@ -256,3 +256,25 @@ test('a fallback uses the brief the job started with', async () => {
   expect(r.code).toBe(0)
   expect(readFileSync(seen, 'utf8')).toContain('The original brief.')
 }, 30000)
+
+test('a link into a repository git refuses does not reach the real files', async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['ok'] })
+  mkdirSync(join(sb.repo, 'app'))
+  const link = join(sb.home, 'link')
+  symlinkSync(join(sb.repo, 'app'), link)
+  breakGit(sb, '--show-toplevel')
+  const r = await sb.fanout(['run', '--brief', sb.brief(), '--dir', link, '--kind', 'transcribe'])
+  expect(r.code).toBe(1)
+  expect(r.stdout).toContain('FAILED no safe copy')
+  expect(existsSync(join(sb.repo, 'app', 'out.txt'))).toBe(false)
+}, 30000)
+
+test('a job whose files are all ignored says so', async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['ok'] })
+  writeFileSync(join(sb.repo, '.gitignore'), 'out.txt\nseen.txt\n')
+  const r = await sb.fanout([...RUN(sb), '--no-nudge'])
+  expect(r.stdout).toContain('outcome=no_effect')
+  expect(r.stdout).toContain('NOTE the repository ignores what the worker wrote, so no patch has it: out.txt, seen.txt')
+}, 30000)

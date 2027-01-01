@@ -178,4 +178,18 @@ test('--max-attempts 1 means one attempt, also after an unknown failure', async 
   ])
   expect(r.code).toBe(1)
   expect(sb.ledger().filter((e) => e.event === 'job_start').length).toBe(1)
+  // One unexplained failure does not put the model in cooldown.
+  expect(sb.ledger().filter((e) => e.event === 'limit_hit')).toEqual([])
+}, 30000)
+
+test('a read-only job in a very large plain folder still falls back', async () => {
+  const sb = sandbox().at('2026-11-15T01:00:00Z')
+  const plain = join(sb.home, 'plain')
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+  mkdirSync(plain)
+  for (let i = 0; i < 5001; i++) writeFileSync(join(plain, `f${i}`), '')
+  sb.script({ 'fake/f1-a': ['rate_limited'], 'fake/f2-a': ['rate_limited'] })
+  const r = await sb.fanout(['run', '--brief', sb.brief(), '--dir', plain, '--kind', 'review'])
+  expect(r.code).toBe(0)
+  expect(r.stdout).toContain('FALLBACK fake/')
 }, 30000)

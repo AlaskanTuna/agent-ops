@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { dataDir, runDir } from './paths'
@@ -17,6 +17,8 @@ export interface Workspace {
   /** The repository has submodules, which a worktree leaves empty. */
   submodules?: boolean
   changedFiles(): string[] | 'unknown'
+  /** Files the worker wrote that the repository ignores. They never reach the patch. */
+  ignoredFiles(): string[]
   finish(job: string): { patch?: string }
   /** Drop a workspace no worker ran in, so the next candidate can use the same name. */
   discard(): void
@@ -54,7 +56,13 @@ function toplevel(dir: string): string | undefined {
 
 /** Git can refuse a folder it does not trust, which is not the same as no repository. */
 function insideGit(dir: string): boolean {
-  for (let d = resolve(dir); ; d = dirname(d)) {
+  let start = resolve(dir)
+  try {
+    start = realpathSync(start)
+  } catch {
+    // a missing folder keeps the path as given
+  }
+  for (let d = start; ; d = dirname(d)) {
     if (existsSync(join(d, '.git'))) return true
     if (dirname(d) === d) return false
   }
@@ -125,6 +133,12 @@ function gitWorkspace(o: GitOpts): Workspace {
             .replace(/^"(.*)"$/, '$1')
         )
       return o.attached ? files.filter((f) => !isUnder(f, fanoutDir)) : files
+    },
+    ignoredFiles() {
+      // A new worktree holds no ignored file, so each one here came from the worker.
+      const st = git(o.worktree, ['status', '--porcelain=v1', '--ignored'])
+      const files = st.out.split('\n').filter((l) => l.startsWith('!! '))
+      return files.map((l) => l.slice(3)).filter((f) => !isUnder(f, fanoutDir))
     },
     discard() {
       git(o.top, ['worktree', 'remove', '--force', o.worktree])
@@ -204,8 +218,9 @@ function plainWorkspace(dir: string, job: string, attach: Attachment[]): Workspa
       for (const k of before.keys()) {
         if (!after.has(k)) changed.push(k)
       }
-      return attach.length > 0 ? changed.filter((f) => !isUnder(f, inputsDir)) : changed
+      return changed.filter((f) => !f.startsWith(`${INPUTS_DIR}-`))
     },
+    ignoredFiles: () => [],
     discard() {
       if (attach.length > 0) removeAttachments(dir, inputsDir)
     },

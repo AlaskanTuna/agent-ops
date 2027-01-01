@@ -178,3 +178,20 @@ test('a second attempt in a plain dir names its own inputs folder', async () => 
     expect(probe).toContain(`Read .fanout/inputs-${end?.job}/target.txt.`)
   } else throw new Error('the second attempt did not run the probe')
 })
+
+test("another job's inputs in a plain dir do not count as this job's edits", async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['rate_limited'] })
+  const plain = join(sb.home, 'plain')
+  mkdirSync(plain)
+  const target = file(sb, 'target.txt', 'TARGET-BODY\n')
+  // The stand-in adds a second job's inputs while the first worker runs.
+  const other = join(plain, '.fanout', 'inputs-OTHER')
+  const real = Bun.which('bun')
+  const act = `case "$*" in *fake-worker*rate_limited*) mkdir -p "${other}"; echo x > "${other}/y";; esac`
+  sb.bin('bun', `#!/bin/sh\n${act}\nexec "${real}" "$@"\n`)
+  const r = await sb.fanout(['run', '--brief', sb.brief(), '--dir', plain, '--kind', 'transcribe', '--attach', target])
+  expect(existsSync(other)).toBe(true)
+  expect(r.stdout).toContain('FALLBACK fake/f1-a')
+  expect(r.code).toBe(0)
+})

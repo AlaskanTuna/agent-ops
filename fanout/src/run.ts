@@ -557,6 +557,10 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
     }
     /** End the chain on a signal that arrived while no worker was running. */
     const interrupted = (): { code: number; block: string; root: string } => {
+      if (activeTrial) {
+        releaseTrial(activeTrial)
+        activeTrial = undefined
+      }
       const failedText = `FAILED interrupted by ${signal} before the next attempt`
       if (attempts.length === 0) recordNoAttempt(root, dir, failedText)
       const block = liveBlock(root, { ...(preFallback ? { preFallback } : {}), notes, failedText }, liveValues())
@@ -716,7 +720,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           releaseTrial(activeTrial)
           activeTrial = undefined
         }
-        const failedText = `FAILED no safe copy: ${err.message}. Nothing was run. Fix the repository, or pass --in-place to let the worker edit ${dir} directly.`
+        const failedText = `FAILED no safe copy: ${err.message}. ${attempts.length === 0 ? 'Nothing was run' : 'The chain stopped'}. Fix the repository, or pass --in-place to let the worker edit ${dir} directly.`
         if (attempts.length === 0) recordNoAttempt(root, dir, failedText)
         const block = liveBlock(root, { ...(preFallback ? { preFallback } : {}), notes, failedText }, liveValues())
         console.log(block)
@@ -768,10 +772,6 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       }
       if (signal) {
         ws.discard()
-        if (activeTrial) {
-          releaseTrial(activeTrial)
-          activeTrial = undefined
-        }
         return interrupted()
       }
       if (ws.submodules) {
@@ -912,6 +912,12 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       if (outcome === 'ok' && kindInfo(o.kind).writes) {
         const changed = ws.changedFiles()
         if (Array.isArray(changed) && changed.length === 0) outcome = 'no_effect'
+        const ignored = outcome === 'no_effect' ? ws.ignoredFiles() : []
+        if (ignored.length > 0) {
+          notes.push(
+            `NOTE the repository ignores what the worker wrote, so no patch has it: ${ignored.slice(0, 3).join(', ')}`
+          )
+        }
       }
       // Only the nudged retry was told it may answer NO_CHANGE_NEEDED.
       const noChange =
@@ -967,6 +973,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         if (ws.mode !== 'plain') return undefined
         const changed = ws.changedFiles()
         if (changed !== 'unknown' && changed.length === 0) return undefined
+        if (changed === 'unknown' && !kindInfo(o.kind).writes) return undefined
         const may = changed === 'unknown' ? 'may have changed' : 'changed'
         stopNote = `NOTE attempt ${attempt} ${may} files outside git; not retrying`
         attempts.push({ harness: next.row.harness, model: next.row.model, outcome })
@@ -1114,7 +1121,8 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         outcome === 'auth_error' ||
         outcome === 'model_unavailable' ||
         outcome === 'worker_error' ||
-        outcome === 'unknown'
+        // One unexplained failure is no proof that the model is unavailable.
+        (outcome === 'unknown' && (unknownCounts.get(rowKey) ?? 0) > 1)
       ) {
         const scope = classified.scope ?? defaultScope(outcome)
         const at =
