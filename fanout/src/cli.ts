@@ -1,6 +1,7 @@
 import { probeModels, probeTcp } from './commands/probe'
 import { SkipCandidate } from './adapters/types'
-import { VERSION } from './version'
+import { dataDir } from './paths'
+import { buildVersion } from './build'
 import { maybeLazyUpkeep } from './upkeep/lazy'
 
 export type Handler = (args: string[]) => number | Promise<number>
@@ -38,6 +39,23 @@ async function main(): Promise<number> {
   if (argv[0] === '__query') return (await import('./duckdb')).runQuery()
   if (argv[0] === '__probe-tcp') return probeTcp(Number(argv[1]), Number(argv[2]))
   if (argv[0] === '__probe-models') return probeModels()
+  if (argv[0] === 'self-check') {
+    try {
+      dataDir(true)
+      const catalog = (await import('./catalog')).loadCatalog()
+      if (catalog.fatal || !catalog.rows.length) throw Error()
+      const { readEvents } = await import('./events')
+      readEvents(0)
+      const { DuckDBInstance } = await import('@duckdb/node-api')
+      using db = await DuckDBInstance.create(':memory:', { threads: '1' })
+      console.log('Self-check passed.')
+      return 0
+    } catch {
+      console.error('Self-check failed.')
+      return 1
+    }
+  }
+  registerCommand('update', async (args) => (await import('./update')).update(args))
   await loadCommands()
   if (argv.length === 0) {
     console.error(usage())
@@ -60,7 +78,7 @@ async function main(): Promise<number> {
   })
   if (renamed) console.error('NOTE claude-fanout was renamed openrouter-fanout; use the new name')
   if (name === '--version' || name === '-V') {
-    console.log(`fanout ${VERSION}`)
+    console.log(`fanout ${buildVersion()}`)
     return 0
   }
   const cmd = commands[name]
@@ -68,7 +86,7 @@ async function main(): Promise<number> {
     console.error(usage())
     return 2
   }
-  if (name !== 'upkeep') await maybeLazyUpkeep()
+  if (name !== 'upkeep' && name !== 'update') await maybeLazyUpkeep()
   return await cmd(rest)
 }
 

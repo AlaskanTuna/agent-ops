@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, existsSync, statSync } from 'node:fs'
 import { nowMs } from '../clock'
-import { dataDir, usingFallbackDir } from '../paths'
+import { appDir, dataDir, usingFallbackDir } from '../paths'
 import { selfArgv } from '../self'
 import { readStatusJson } from './index'
 import { upkeepLockLive } from './lock'
@@ -24,6 +24,14 @@ function olderThan(value: unknown, ageMs: number, now: number): boolean {
 export async function maybeLazyUpkeep(): Promise<void> {
   try {
     if (process.env.FANOUT_NO_LAZY === '1') return
+    const app = appDir()
+    if (
+      existsSync(app + '/update.sh') &&
+      !existsSync((process.env.XDG_RUNTIME_DIR ?? '/run/user/' + process.getuid!()) + '/systemd/private') &&
+      (!existsSync(app + '/daily') || Date.now() - statSync(app + '/daily').mtimeMs >= DAY_MS)
+    ) {
+      spawn('sh', [app + '/update.sh', 'daily'], { detached: true, stdio: 'ignore' }).unref()
+    }
     if (usingFallbackDir()) return
     void dataDir()
     const st = readStatusJson()

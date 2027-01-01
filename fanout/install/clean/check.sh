@@ -28,6 +28,8 @@ echo 'Rename foo in a.txt to bar, nothing else.' >"$HOME/brief.txt"
 job=(--brief "$HOME/brief.txt" --dir "$HOME/repo" --kind transcribe)
 
 has "$(fanout --version)" 'fanout ' version
+has "$(fanout self-check)" 'Self-check passed.' self-check
+[ -z "$(ls -A "$FANOUT_HOME")" ] || fail 'self-check wrote files'
 has "$(fanout pick "${job[@]}")" 'PICK harness=fake model=f1-a' pick
 
 echo '{"fake/f1-a": ["rate_limited"]}' >"$FANOUT_FAKE_SCRIPT"

@@ -37,9 +37,14 @@ function writableDir(dir: string): boolean {
   }
 }
 
-export function dataDir(): string {
+export function appDir() {
+  return join(homeDir(), '.local/lib/agent-ops/app')
+}
+
+export function dataDir(readOnly = false): string {
   if (resolvedDir) return resolvedDir
   const primary = process.env.FANOUT_HOME ?? join(homeDir(), '.local', 'share', 'agent-ops', 'fanout')
+  if (readOnly) return (resolvedDir = primary)
   if (writableDir(primary)) {
     resolvedDir = primary
     return resolvedDir
