@@ -168,3 +168,17 @@ test('--notify-test sends one notification', async () => {
   expect(r.code).toBe(0)
   expect(readFileSync(stubOut, 'utf8')).toBe('fanout: test|notifications work\n')
 }, 30000)
+
+test('without FANOUT_HOME the ledger and learned checks read the default data folder', async () => {
+  const sb = sandbox()
+  green(sb)
+  delete sb.env.FANOUT_HOME
+  const data = join(sb.home, '.local', 'share', 'agent-ops', 'fanout')
+  mkdirSync(join(data, 'learned'), { recursive: true })
+  mkdirSync(join(data, 'events'), { recursive: true })
+  writeFileSync(join(data, 'learned', 'patterns.json'), '{broken')
+  writeFileSync(join(data, 'events', '2026-11.jsonl'), '{"v":99}\n')
+  const r = await sb.fanout(['doctor'])
+  expect(r.stdout).toContain('patterns.json is not valid JSON')
+  expect(r.stdout).toContain('1 future-version events skipped')
+}, 30000)

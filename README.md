@@ -90,7 +90,7 @@ The diagram follows one `fanout` job from a lead agent to the worker and the led
 The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [architecture.json](/docs/readme/architecture.json).
 
 1. **Pick.** Candidates are ranked by tier, then billing (subscription and free before paid), then estimated cost, then benchmark score. After 20 judged jobs for a model and task kind, your own success rate outranks the benchmarks.
-1. **Run.** In a Git repository each attempt gets a fresh worktree. Private tasks exclude workers marked public-only.
+1. **Run.** In a Git repository each attempt gets a fresh worktree. If none can be made, the job stops instead of editing your files. Private tasks exclude workers marked public-only.
 1. **Fall back.** A limit puts the model or account in cooldown, with a backoff that doubles from 15 minutes to 4 hours, and the chunk moves on. Escalation increases effort before moving up a tier.
 1. **Report.** The result block, a Claude Code Stop hook and a desktop toast all make sure the user hears about every fallback and every paid job.
 1. **Maintain itself.** A daily systemd timer discovers new and retired models, refreshes Artificial Analysis benchmarks, smoke-tests new models and learns new error patterns from real failures.

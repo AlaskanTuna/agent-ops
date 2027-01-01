@@ -153,22 +153,28 @@ export class ClaudeCliAdapter implements Adapter {
   }
 
   classify(r: RunOutput, nowMs: number): Classified {
-    if (r.timedOut) return { outcome: 'timeout' }
+    const base = baseClassify(this, r, nowMs)
+    if (r.timedOut) return base
+    const told = this.reported(r)
+    // The reported status decides the outcome. A rule that agrees also knows the scope and the reset time.
+    if (!told || told.outcome === base.outcome) return base
+    // 403 is a refused key, except where the provider's own rules say it means spent credit.
+    if (told.outcome === 'auth_error' && base.outcome === 'credits_exhausted') return base
+    return base.until === undefined ? told : { ...told, until: base.until }
+  }
+
+  /** What Claude Code's own result line says went wrong. */
+  private reported(r: RunOutput): Classified | undefined {
     const line = lastJsonLine(r.stdout)
-    if (line) {
-      const status = typeof line.api_error_status === 'number' ? line.api_error_status : undefined
-      if (status !== undefined || line.is_error === true) {
-        if (status === 401) return { outcome: 'auth_error', scope: 'account' }
-        if (status === 402 || status === 403) return { outcome: 'credits_exhausted', scope: 'account' }
-        if (status === 429) return { outcome: 'rate_limited', scope: 'model' }
-        if (status === 413 || status === 422) return { outcome: 'job_error' }
-        if (status === 400 && /effort/i.test(JSON.stringify(line))) return { outcome: 'model_unavailable' }
-        if (line.subtype === 'error_max_turns') return { outcome: 'job_error' }
-      } else if (line.subtype === 'error_max_turns') {
-        return { outcome: 'job_error' }
-      }
-    }
-    return baseClassify(this, r, nowMs)
+    if (!line) return undefined
+    const status = typeof line.api_error_status === 'number' ? line.api_error_status : undefined
+    if (status === 401 || status === 403) return { outcome: 'auth_error', scope: 'account' }
+    if (status === 402) return { outcome: 'credits_exhausted', scope: 'account' }
+    if (status === 429) return { outcome: 'rate_limited', scope: 'model' }
+    if (status === 413 || status === 422) return { outcome: 'job_error' }
+    if (status === 400 && /effort/i.test(JSON.stringify(line))) return { outcome: 'model_unavailable' }
+    if (line.subtype === 'error_max_turns') return { outcome: 'job_error' }
+    return undefined
   }
 
   usage(stdout: string): Usage | undefined {

@@ -12,7 +12,7 @@ import type {
   Usage
 } from './types'
 import { SkipCandidate } from './types'
-import type { Rule } from '../classify'
+import { classify as classifyOut, type Rule } from '../classify'
 
 import fakeJson from '../../tests/fixtures/patterns/fake.json'
 
@@ -86,8 +86,8 @@ export class FakeAdapter implements Adapter {
     if (!Number.isFinite(n) || n < 0) return 'unmeasured' as const
     return { calls: Math.floor(n) }
   }
-  classify(_r: RunOutput, _nowMs: number): Classified {
-    return { outcome: 'unknown' }
+  classify(r: RunOutput, nowMs: number): Classified {
+    return classifyOut(this, r, nowMs)
   }
 
   usage(stdout: string): Usage | undefined {

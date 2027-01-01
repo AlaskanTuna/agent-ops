@@ -172,3 +172,18 @@ test('repo is a name, not a path', async () => {
 })
 
 void RUN
+
+test('a key the worker prints never reaches the logs or the ledger', async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['echo_secret'] })
+  const key = 'not-a-real-key-12345678'
+  sb.env.FAKE_SECRET = key
+  const r = await sb.fanout(['run', '--brief', sb.brief(), '--dir', sb.repo, '--kind', 'transcribe'])
+  expect(r.code).toBe(0)
+  const logs = join(sb.home, 'logs')
+  const text = readdirSync(logs).map((f) => readFileSync(join(logs, f), 'utf8'))
+  expect(text.filter((t) => t.includes(key))).toEqual([])
+  expect(text.join('')).toContain('key [secret] end\n[secret]\n')
+  expect(text.join('')).toContain('err [secret]')
+  expect(JSON.stringify(sb.ledger())).not.toContain(key)
+}, 30000)

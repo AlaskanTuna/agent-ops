@@ -819,3 +819,24 @@ test('preflight names a key OpenRouter refuses, and an unreachable OpenRouter do
     w.stop()
   }
 }, 30000)
+
+test('a refused key is not a success when the worker exits 0', async () => {
+  const sb = sandbox().at('2026-11-15T01:00:00Z')
+  const w = startProxy(sb)
+  try {
+    const denied = { type: 'result', subtype: 'error', is_error: true, api_error_status: 401, error: 'x' }
+    const file = join(sb.home, 'denied.json')
+    writeFileSync(file, JSON.stringify(denied))
+    stubbed(sb, file, '0')
+    sb.catalog([HEADER, RIVER_DEEP, FAKE_A].join('\n') + '\n')
+    const r = await sb.fanout(
+      ['run', '--brief', sb.brief(), '--dir', sb.repo, '--kind', 'inventory', '--harness', 'river'],
+      { env: proxyEnv(w) }
+    )
+    const [end] = jobEnds(sb, 'river')
+    expect(end).toMatchObject({ outcome: 'auth_error' })
+    expect(r.stdout).toContain('FALLBACK river/')
+  } finally {
+    w.stop()
+  }
+})

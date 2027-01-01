@@ -143,3 +143,47 @@ test('an unborn repo works', async () => {
   expect(patch).toContain('+++ b/seen.txt')
   expect(patch).toMatch(/first\.txt/)
 }, 30000)
+
+/** Put a git in front of the real one that fails for one subcommand. */
+function breakGit(sb: ReturnType<typeof sandbox>, word: string): void {
+  const real = Bun.which('git')
+  sb.bin('git', `#!/bin/sh\nfor a in "$@"; do [ "$a" = "${word}" ] && exit 128; done\nexec "${real}" "$@"\n`)
+}
+
+for (const [what, word] of [
+  ['the worktree', 'worktree'],
+  ['the snapshot', 'write-tree'],
+  ['the repository check', '--show-toplevel']
+]) {
+  test(`a repo is never edited in place when ${what} fails`, async () => {
+    const sb = sandbox()
+    sb.script({ 'fake/f1-a': ['ok'] })
+    breakGit(sb, word)
+    const r = await sb.fanout(RUN(sb))
+    expect(r.code).toBe(1)
+    expect(r.stdout).toContain('FAILED no safe copy')
+    expect(r.stdout).toContain('--in-place')
+    expect(existsSync(join(sb.repo, 'out.txt'))).toBe(false)
+    expect(sb.ledger().filter((e) => e.event === 'job_start')).toEqual([])
+    expect(sb.ledger().filter((e) => e.event === 'chain_end')).toMatchObject([{ outcome: 'no_attempt' }])
+  }, 30000)
+}
+
+test('--in-place lets a job edit the folder when no copy can be made', async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['ok'] })
+  breakGit(sb, 'worktree')
+  const r = await sb.fanout([...RUN(sb), '--in-place'])
+  expect(r.code).toBe(0)
+  expect(r.stdout).toContain('NOTE no safe copy')
+  expect(existsSync(join(sb.repo, 'out.txt'))).toBe(true)
+}, 30000)
+
+test('--in-place still uses a worktree when one can be made', async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['ok'] })
+  const r = await sb.fanout([...RUN(sb), '--in-place'])
+  expect(r.code).toBe(0)
+  expect(line(r, 'WORKTREE=')).toContain('-a1')
+  expect(existsSync(join(sb.repo, 'out.txt'))).toBe(false)
+}, 30000)

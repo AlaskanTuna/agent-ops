@@ -33,6 +33,7 @@ export async function runRun(rawArgs: string[]): Promise<number> {
   let noNudge = false
   let maxTurns: number | undefined
   let bypass = false
+  let inPlace = false
   let dryRun = false
   const allow: string[] = []
   const attach: string[] = []
@@ -60,6 +61,7 @@ export async function runRun(rawArgs: string[]): Promise<number> {
     } else if (a === '--allow') allow.push(args.shift() ?? '')
     else if (a === '--attach') attach.push(args.shift() ?? '')
     else if (a === '--bypass') bypass = true
+    else if (a === '--in-place') inPlace = true
     else if (a === '--dry-run') dryRun = true
     else if (a === '--tier') {
       const t = Number(args.shift() ?? '')
@@ -149,6 +151,7 @@ export async function runRun(rawArgs: string[]): Promise<number> {
     allow,
     attach,
     bypass,
+    inPlace,
     dryRun
   })
   const fanoutLine = /^FANOUT job=([0-9A-HJKMNP-TV-Z]{26}) /m.exec(block)

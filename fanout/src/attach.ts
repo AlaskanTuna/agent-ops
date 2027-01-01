@@ -54,17 +54,17 @@ export function attachedLine(attachments: Attachment[]): string {
   return `Attached inputs (read-only copies): ${attachments.map((a) => `${INPUTS_DIR}/${a.name}`).join(', ')}`
 }
 
-/** Copy each attachment under `<cwd>/.fanout/inputs/`. Symlinks are followed. */
-export function copyAttachments(cwd: string, attachments: Attachment[]): void {
-  const dest = join(cwd, INPUTS_DIR)
+/** Copy each attachment under `<cwd>/<inputsDir>/`. Symlinks are followed. */
+export function copyAttachments(cwd: string, attachments: Attachment[], inputsDir = INPUTS_DIR): void {
+  const dest = join(cwd, inputsDir)
   mkdirSync(dest, { recursive: true })
   for (const a of attachments) cpSync(a.src, join(dest, a.name), { recursive: true, dereference: true })
 }
 
-/** Remove the copied inputs, and `.fanout` itself when nothing else is in it. */
-export function removeAttachments(cwd: string): void {
+/** Remove one job's copied inputs, and `.fanout` itself when nothing else is in it. */
+export function removeAttachments(cwd: string, inputsDir: string): void {
   try {
-    rmSync(join(cwd, INPUTS_DIR), { recursive: true, force: true })
+    rmSync(join(cwd, inputsDir), { recursive: true, force: true })
     const root = join(cwd, '.fanout')
     if (readdirSync(root).length === 0) rmSync(root, { recursive: true, force: true })
   } catch {
