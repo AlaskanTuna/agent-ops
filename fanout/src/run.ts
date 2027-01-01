@@ -505,13 +505,13 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
   process.once('SIGTERM', onTerm)
   process.once('SIGINT', onInt)
   try {
-    // The worker reads its brief from this copy, which also names the attached inputs.
-    let workerBrief = o.brief
-    if (attachments.length > 0) {
-      workerBrief = join(dataDir(), 'logs', `${root}.brief`)
-      mkdirSync(join(dataDir(), 'logs'), { recursive: true, mode: 0o700 })
-      writeDurable(workerBrief, `${briefText.replace(/\s+$/, '')}\n\n${attachedLine(attachments)}\n`)
-    }
+    // Every attempt reads this copy: the caller may reuse or delete its own file. It also names the attached inputs.
+    const workerBrief = join(dataDir(), 'logs', `${root}.brief`)
+    mkdirSync(join(dataDir(), 'logs'), { recursive: true, mode: 0o700 })
+    writeDurable(
+      workerBrief,
+      attachments.length > 0 ? `${briefText.replace(/\s+$/, '')}\n\n${attachedLine(attachments)}\n` : briefText
+    )
     briefFile = workerBrief
     const { caller, session, terminal } = detectCaller()
     const repo = repoName(dir)
@@ -555,7 +555,17 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         return false
       }
     }
+    /** End the chain on a signal that arrived while no worker was running. */
+    const interrupted = (): { code: number; block: string; root: string } => {
+      const failedText = `FAILED interrupted by ${signal} before the next attempt`
+      if (attempts.length === 0) recordNoAttempt(root, dir, failedText)
+      const block = liveBlock(root, { ...(preFallback ? { preFallback } : {}), notes, failedText }, liveValues())
+      console.log(block)
+      writeBlock(root, block)
+      return { code: signal === 'SIGTERM' ? 143 : 130, block, root }
+    }
     for (;;) {
+      if (signal) return interrupted()
       const next = nextCandidate(list, tried, skippedHarness, deferred)
       if (!next) {
         const now = nowMs()
@@ -569,7 +579,8 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         if (target && !waited && !o.pin && target.until - now < 30 * 60 * 1000) {
           const waitS = Math.max(1, Math.round((target.until - now) / 1000))
           console.error(`WAIT ${waitS}s until ${formatLocalHM(target.until)}`)
-          await sleepClock(waitS * 1000)
+          await sleepClock(waitS * 1000, () => signal !== undefined)
+          if (signal) continue
           waited = true
           notes.push(
             `NOTE waited ${waitS}s for ${target.harness}/${target.model} to reset (${formatLocalHM(target.until)})`
@@ -755,6 +766,18 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         }
         continue
       }
+      if (signal) {
+        ws.discard()
+        if (activeTrial) {
+          releaseTrial(activeTrial)
+          activeTrial = undefined
+        }
+        return interrupted()
+      }
+      if (ws.submodules) {
+        const note = 'NOTE this repository has submodules; the worker cannot see or change the files inside them'
+        if (!notes.includes(note)) notes.push(note)
+      }
       for (const sk of pendingSkips.splice(0)) {
         notes.push(
           `FALLBACK ${sk.from} not started (${sk.reason}) -> ${next.row.harness}/${next.row.model}. Tell the user, then run: fanout ack ${root}`
@@ -939,10 +962,37 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       appendEvent(endEvent)
       const rowKey = `${next.row.harness}/${next.row.model}`
       recordFirstUse(next.row, outcome, caller, session, repo)
+      // Outside a worktree the edits are in the user's own files, so another attempt would run on top of them.
+      const dirtyStop = (): string | undefined => {
+        if (ws.mode !== 'plain') return undefined
+        const changed = ws.changedFiles()
+        if (changed !== 'unknown' && changed.length === 0) return undefined
+        const may = changed === 'unknown' ? 'may have changed' : 'changed'
+        stopNote = `NOTE attempt ${attempt} ${may} files outside git; not retrying`
+        attempts.push({ harness: next.row.harness, model: next.row.model, outcome })
+        finishAttempt()
+        const block = liveBlock(
+          root,
+          { ...(preFallback ? { preFallback } : {}), notes: [...notes, stopNote], failedText: '' },
+          liveValues()
+        )
+        console.log(block)
+        writeBlock(root, block)
+        return block
+      }
       const hitTurnCap =
         outcome === 'job_error' &&
         (/max.?turns/i.test(classified.pattern ?? '') || /error_max_turns/.test(out.stdout.slice(-4096)))
-      if (hitTurnCap && o.maxTurns === undefined && !turnRetried && next.row.billing !== 'per_call' && turnsNow < 500) {
+      if (
+        hitTurnCap &&
+        o.maxTurns === undefined &&
+        !turnRetried &&
+        next.row.billing !== 'per_call' &&
+        turnsNow < 500 &&
+        attempt < maxAttempts
+      ) {
+        const stopBlock = dirtyStop()
+        if (stopBlock !== undefined) return { code: 1, block: stopBlock, root }
         const raised = Math.min(500, turnsNow * 3)
         notes.push(
           `NOTE ${next.row.harness}/${next.row.model} hit its ${turnsNow}-turn limit; retrying once with ${raised} turns`
@@ -1020,7 +1070,9 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       if (outcome === 'unknown') {
         const seen = (unknownCounts.get(rowKey) ?? 0) + 1
         unknownCounts.set(rowKey, seen)
-        if (seen === 1) {
+        if (seen === 1 && attempt < maxAttempts) {
+          const stopBlock = dirtyStop()
+          if (stopBlock !== undefined) return { code: 1, block: stopBlock, root }
           attempts.push({ harness: next.row.harness, model: next.row.model, outcome })
           pendingReason = 'retry'
           finishAttempt({ tried: false, release: false })
@@ -1028,6 +1080,8 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         }
       }
       if (outcome === 'timeout') {
+        const dirty = dirtyStop()
+        if (dirty !== undefined) return { code: 1, block: dirty, root }
         const prior = attempts.filter((a) => a.outcome === 'timeout').length
         attempts.push({ harness: next.row.harness, model: next.row.model, outcome })
         finishAttempt()
@@ -1089,34 +1143,9 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           repo
         })
       }
-      if (
-        (outcome === 'rate_limited' ||
-          outcome === 'quota_exhausted' ||
-          outcome === 'credits_exhausted' ||
-          outcome === 'auth_error' ||
-          outcome === 'model_unavailable' ||
-          outcome === 'worker_error' ||
-          outcome === 'unknown') &&
-        ws.mode === 'plain'
-      ) {
-        const changed = ws.changedFiles()
-        if (changed !== 'unknown' && changed.length > 0) {
-          stopNote = `NOTE attempt ${attempt} changed files outside git; not retrying`
-          attempts.push({ harness: next.row.harness, model: next.row.model, outcome })
-          finishAttempt()
-          const block = liveBlock(
-            root,
-            {
-              ...(preFallback ? { preFallback } : {}),
-              notes: [...notes, stopNote],
-              failedText: ''
-            },
-            liveValues()
-          )
-          console.log(block)
-          writeBlock(root, block)
-          return { code: 1, block, root }
-        }
+      if (outcome !== 'ok') {
+        const stopBlock = dirtyStop()
+        if (stopBlock !== undefined) return { code: 1, block: stopBlock, root }
       }
       if (
         outcome === 'rate_limited' ||

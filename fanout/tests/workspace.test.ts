@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { sandbox } from './helpers/sandbox'
 
@@ -186,4 +186,73 @@ test('--in-place still uses a worktree when one can be made', async () => {
   expect(r.code).toBe(0)
   expect(line(r, 'WORKTREE=')).toContain('-a1')
   expect(existsSync(join(sb.repo, 'out.txt'))).toBe(false)
+}, 30000)
+
+test('a linked folder is copied, never edited through the link', async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['ok'] })
+  mkdirSync(join(sb.repo, 'app'))
+  writeFileSync(join(sb.repo, 'app', 'b.txt'), 'b\n')
+  const link = join(sb.home, 'deep', 'er', 'link')
+  mkdirSync(join(sb.home, 'deep', 'er'), { recursive: true })
+  symlinkSync(join(sb.repo, 'app'), link)
+  const r = await sb.fanout(['run', '--brief', sb.brief(), '--dir', link, '--kind', 'transcribe'])
+  expect(r.code).toBe(0)
+  expect(readFileSync(line(r, 'PATCH='), 'utf8')).toContain('+++ b/app/out.txt')
+  expect(existsSync(join(sb.repo, 'app', 'out.txt'))).toBe(false)
+}, 30000)
+
+test('a folder the repository ignores is refused, because its edits would be lost', async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['ok'] })
+  writeFileSync(join(sb.repo, '.gitignore'), 'scratch/\n')
+  mkdirSync(join(sb.repo, 'scratch'))
+  const args = ['run', '--brief', sb.brief(), '--dir', join(sb.repo, 'scratch'), '--kind', 'transcribe']
+  const r = await sb.fanout(args)
+  expect(r.code).toBe(1)
+  expect(r.stdout).toContain('FAILED no safe copy: the repository ignores this folder')
+  const again = await sb.fanout([...args, '--in-place'])
+  expect(again.code).toBe(0)
+  expect(existsSync(join(sb.repo, 'scratch', 'out.txt'))).toBe(true)
+}, 30000)
+
+test('a failing checkout hook does not block the copy', async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['ok'] })
+  writeFileSync(join(sb.repo, '.git', 'hooks', 'post-checkout'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+  const r = await sb.fanout(RUN(sb))
+  expect(r.code).toBe(0)
+  expect(line(r, 'WORKTREE=')).toContain('-a1')
+}, 30000)
+
+test('a patch keeps bytes that are not UTF-8', async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['latin1'] })
+  const r = await sb.fanout(RUN(sb))
+  expect(r.code).toBe(0)
+  git(sb.repo, ['apply', line(r, 'PATCH=')])
+  expect([...readFileSync(join(sb.repo, 'latin1.txt'))]).toEqual([0x63, 0x61, 0x66, 0xe9, 0x0a])
+}, 30000)
+
+test('a repository with submodules says their files stay out of reach', async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['ok'] })
+  writeFileSync(join(sb.repo, '.gitmodules'), '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n')
+  const r = await sb.fanout(RUN(sb))
+  expect(r.stdout).toContain('NOTE this repository has submodules')
+}, 30000)
+
+test('a fallback uses the brief the job started with', async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['rate_limited'], 'fake/f1-b': ['ok_save_brief'], 'fake2/f1-c': ['ok_save_brief'] })
+  const brief = sb.brief('The original brief.')
+  const seen = join(sb.home, 'seen-briefs')
+  sb.env.FAKE_OUT = seen
+  // The stand-in deletes the caller's file as soon as the first worker starts.
+  const real = Bun.which('bun')
+  sb.bin('bun', `#!/bin/sh\ncase "$*" in *fake-worker*) rm -f "${brief}";; esac\nexec "${real}" "$@"\n`)
+  const r = await sb.fanout(['run', '--brief', brief, '--dir', sb.repo, '--kind', 'transcribe'])
+  expect(existsSync(brief)).toBe(false)
+  expect(r.code).toBe(0)
+  expect(readFileSync(seen, 'utf8')).toContain('The original brief.')
 }, 30000)

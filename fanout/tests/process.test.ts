@@ -188,3 +188,22 @@ test('SIGINT stops the chain cleanly', async () => {
   const end = sb.ledger().find((e) => e.event === 'job_end')
   expect(end).toMatchObject({ event: 'job_end', outcome: 'worker_error', detail: 'interrupted by SIGINT' })
 }, 15000)
+
+test('SIGTERM during a reset wait ends the chain at once and starts no other worker', async () => {
+  const sb = sandbox()
+  delete sb.env.FANOUT_NO_SLEEP
+  sb.script({ 'fake/f1-a': ['rate_limited_soon', 'ok'] })
+  sb.catalog(sb.fixtureCatalog().split('\n').slice(0, 2).join('\n') + '\n')
+  const p = sb.start(RUN(sb))
+  await waitFor(() => sb.ledger().some((e) => e.event === 'limit_hit'))
+  await Bun.sleep(700)
+  const sent = Date.now()
+  process.kill(p.pid, 'SIGTERM')
+  const r = await p.done()
+  expect(r.code).toBe(143)
+  expect(Date.now() - sent).toBeLessThan(5000)
+  expect(r.stderr).toContain('WAIT ')
+  expect(r.stdout).toContain('FAILED interrupted by SIGTERM')
+  expect(sb.ledger().filter((e) => e.event === 'job_start').length).toBe(1)
+  expect(readdirSync(join(sb.home, 'run')).filter((f) => f.endsWith('.lease'))).toEqual([])
+}, 20000)

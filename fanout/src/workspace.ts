@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { dataDir, runDir } from './paths'
 import { rememberRepo } from './repos'
 import { type Attachment, INPUTS_DIR, copyAttachments, removeAttachments } from './attach'
@@ -14,6 +14,8 @@ export interface Workspace {
   inputsDir: string
   /** Why a Git folder is edited in place, when the user allowed it. */
   inPlace?: string
+  /** The repository has submodules, which a worktree leaves empty. */
+  submodules?: boolean
   changedFiles(): string[] | 'unknown'
   finish(job: string): { patch?: string }
   /** Drop a workspace no worker ran in, so the next candidate can use the same name. */
@@ -139,7 +141,7 @@ function gitWorkspace(o: GitOpts): Workspace {
       try {
         mkdirSync(join(dataDir(), 'patches'), { recursive: true, mode: 0o700 })
         const patchPath = join(dataDir(), 'patches', `${job}.patch`)
-        writeFileSync(patchPath, diff.stdout.toString(), { mode: 0o600 })
+        writeFileSync(patchPath, diff.stdout, { mode: 0o600 })
         return { patch: patchPath }
       } catch {
         return {}
@@ -228,9 +230,14 @@ export function openWorkspace(
   }
   const top = toplevel(dir)
   if (!top) return insideGit(dir) ? unsafe('git cannot read this repository') : plainWorkspace(dir, job, attach)
+  // Git resolves links itself. A path computed here could lead out of the worktree and back to the real files.
+  const prefix = git(dir, ['rev-parse', '--show-prefix'])
+  if (prefix.code !== 0) return unsafe('git cannot read this repository')
+  const rel = prefix.out.replace(/\/$/, '')
+  if (rel && git(top, ['check-ignore', '-q', '--', rel]).code === 0)
+    return unsafe('the repository ignores this folder, so its edits would be lost')
   const sha = snapshot(top, root)
   if (!sha) return unsafe('git could not snapshot this repository')
-  const rel = relative(top, dir) === '' ? '' : relative(top, dir)
   mkdirSync(join(dataDir(), 'worktrees'), { recursive: true, mode: 0o700 })
   try {
     mkdirSync(runDir(), { recursive: true, mode: 0o700 })
@@ -238,7 +245,7 @@ export function openWorkspace(
     // ignore
   }
   const worktree = join(dataDir(), 'worktrees', `${job}-a${attempt}`)
-  const wt = git(top, ['worktree', 'add', '--detach', worktree, sha])
+  const wt = git(top, ['-c', 'core.hooksPath=/dev/null', 'worktree', 'add', '--detach', worktree, sha])
   if (wt.code !== 0) return unsafe('git could not add a worktree')
   try {
     writeFileSync(`${worktree}.fanout-repo`, top)
@@ -248,5 +255,5 @@ export function openWorkspace(
   rememberRepo(top)
   const ws = gitWorkspace({ top, rel, sha, worktree, attached: attach.length > 0 })
   if (attach.length > 0) copyAttachments(ws.cwd, attach)
-  return ws
+  return existsSync(join(top, '.gitmodules')) ? { ...ws, submodules: true } : ws
 }

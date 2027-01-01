@@ -153,7 +153,10 @@ export class ClaudeCliAdapter implements Adapter {
   }
 
   classify(r: RunOutput, nowMs: number): Classified {
-    const base = baseClassify(this, r, nowMs)
+    // Rules read only the end of the output, and a long result line can push the status out of it.
+    const status = r.timedOut ? undefined : lastJsonLine(r.stdout)?.api_error_status
+    const seen = typeof status === 'number' ? { ...r, stdout: `${r.stdout}\napi_error_status: ${status}` } : r
+    const base = baseClassify(this, seen, nowMs)
     if (r.timedOut) return base
     const told = this.reported(r)
     // The reported status decides the outcome. A rule that agrees also knows the scope and the reset time.

@@ -192,6 +192,21 @@ async function main(): Promise<number> {
       usage()
       return 0
     }
+    case 'writes_then_unknown':
+      writeFileSync('partial.txt', 'partial\n')
+      process.stderr.write('kaboom 42\n')
+      return 1
+    case 'writes_then_turns':
+      writeFileSync('partial.txt', 'partial\n')
+      process.stdout.write('error_max_turns\n')
+      return 1
+    case 'writes_then_timeout':
+      writeFileSync('partial.txt', 'partial\n')
+      await sleep(60)
+      return 0
+    case 'latin1':
+      writeFileSync('latin1.txt', Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]))
+      return 0
     case 'echo_secret': {
       // A worker that prints its key on both streams, once split across two writes.
       const key = process.env.FAKE_SECRET ?? ''
