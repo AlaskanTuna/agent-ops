@@ -243,7 +243,7 @@ test('a second Codex login lists its own models after consent and appears next',
     [confirm, enter],
     [job, enter]
   ])
-  expect(r.out).toContain('Next up  Codex (second account)')
+  expect(r.out).toContain('Next up  Codex 2')
 })
 
 test('extra Claude logins are distinct, worker folders stay out and Antigravity gets no sign-in claim', async () => {
@@ -261,8 +261,8 @@ esac`
   m.bin('agy', 'exit 1')
   const before = m.snapshot()
   const r = await m.tty([['Which accounts', stop]])
-  expect(r.out).toContain('Claude Code (work)')
-  expect(r.out).not.toContain('Claude Code (copy)')
+  expect(r.out).toContain('Claude Code 2')
+  expect(r.out).not.toContain('Claude Code 3')
   expect(r.out).not.toContain('fanout)')
   expect(r.out).toContain('Antigravity is installed')
   expect(m.snapshot()).toEqual(before)

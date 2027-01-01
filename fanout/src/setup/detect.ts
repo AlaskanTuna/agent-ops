@@ -180,9 +180,7 @@ export async function detect() {
       agent,
       id,
       home: '~/' + folder,
-      name:
-        names[agent] +
-        (main ? '' : folder === '.' + agent + '-2' ? ' (second account)' : ' (' + folder.slice(agent.length + 2) + ')'),
+      name: names[agent] + (main ? '' : ' ' + (Math.max(1, logins.filter((a) => a.agent === agent).length) + 1)),
       ...(agent === 'claude'
         ? { reserve: true, token: known?.[1].token ?? id.toUpperCase().replaceAll('-', '_') + '_OAUTH_TOKEN' }
         : {})

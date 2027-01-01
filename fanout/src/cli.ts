@@ -32,13 +32,17 @@ async function loadCommands(): Promise<void> {
 }
 
 function usage(): string {
-  const names = [...Object.keys(commands), 'setup'].sort().join('|')
+  const names = [...Object.keys(commands), 'setup', 'sync', 'join'].sort().join('|')
   return `usage: fanout <command> [options]\ncommands: ${names}`
 }
 
 async function main(): Promise<number> {
   const argv = process.argv.slice(2)
+  if (argv[0] === 'sync') return (await import('./commands/sync')).sync(argv.slice(1))
+  if (argv[0] === 'join') return (await import('./commands/join')).joinCommand(argv.slice(1))
   if (argv[0] === 'setup') return (await import('./setup')).setup(argv.slice(1))
+  if (argv[0] && !argv[0].startsWith('__') && argv[0] !== 'self-check')
+    await (await import('./sync/timer')).maybeLazySync()
   if (
     !process.env.FANOUT_DEPTH && // A worker gets its own refusal below.
     (!argv.length || ['run', 'pick', 'upkeep'].includes(argv[0])) &&

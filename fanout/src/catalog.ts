@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, lstatSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { parseCsv } from './csv'
 import { orderEfforts } from './effort'
 import { readBenchmarks, type BenchmarkMap } from './benchmarks'
@@ -204,6 +205,39 @@ export interface LoadedCatalog {
 
 const PRIVATE_UNREADABLE = 'REFUSED cannot read ~/.config/agent-ops/catalog.csv'
 
+function readSharedRows(warnings: string[]): Record<string, string>[] {
+  try {
+    const path = join(dirname(privateCatalogPath()), 'catalog.shared.csv')
+    const info = lstatSync(path, { throwIfNoEntry: false })
+    if (!info) return []
+    if (!info.isFile() || info.size > 20 * 1024 ** 2) throw Error()
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path))
+    return sharedRows(text)
+  } catch {
+    warnings.push('WARN unreadable or invalid ~/.config/agent-ops/catalog.shared.csv. Using local catalogs.')
+    return []
+  }
+}
+
+export function sharedRows(text: string) {
+  const rows = parseCsv(text)
+  if (!rows.length || text.includes('\0') || text.split('"').length % 2 === 0) throw Error()
+  return rows.map((r) => {
+    const { harness, model, tier, status, data_class } = r
+    if (!harness || !model || (tier && !/^[123]$/.test(tier))) throw Error()
+    if (status && !STATUSES.includes(status as RowStatus)) throw Error()
+    if (data_class && data_class !== 'any' && data_class !== 'public-only') throw Error()
+    const row: Record<string, string> = { harness, model }
+    for (const field of ['tier', 'status', 'efforts', 'note', 'price_in', 'price_cached', 'price_out', 'price_call']) {
+      if (!r[field]) continue
+      if (field.startsWith('price_') && !(Number.isFinite(+r[field]) && +r[field] >= 0)) throw Error()
+      row[field] = r[field]
+    }
+    if (data_class === 'public-only') row.data_class = data_class
+    return row
+  })
+}
+
 function readPrivateRows(): { rows: Record<string, string>[]; fatal?: string } {
   const path = privateCatalogPath()
   if (!existsSync(path)) return { rows: [] }
@@ -252,6 +286,11 @@ export function loadCatalog(history = false): LoadedCatalog {
     const levels = splitPipe(r.efforts_supported ?? '')
     if (r.harness && r.model && levels.length > 0) autoSupported.set(`${r.harness}/${r.model}`, orderEfforts(levels))
   }
+  const shared = new Map(readSharedRows(warnings).map((r) => [`${r.harness}/${r.model}`, r]))
+  function applyShared(row: CatalogRow) {
+    const override = shared.get(`${row.harness}/${row.model}`) ?? shared.get(`${row.harness}/*`)
+    if (override) mergeInto(row, override)
+  }
   const layers: { raw: Record<string, string>[]; replace: boolean; silent: boolean }[] = [
     { raw: autoRaw, replace: true, silent: true },
     { raw: defaultRaw, replace: true, silent: false },
@@ -260,6 +299,8 @@ export function loadCatalog(history = false): LoadedCatalog {
   const rows = new Map<string, { row: CatalogRow; specLayer: number; waiting?: boolean }>()
   const wildcards: { raw: Record<string, string>[]; layer: number }[] = []
   layers.forEach(({ raw, replace, silent }, layer) => {
+    // Keep the discovery layer so siblings still inherit billing and restrictions.
+    if (raw === privateRows.rows && shared.size) for (const { row } of rows.values()) applyShared(row)
     const layerWildcards: Record<string, string>[] = []
     for (const r of raw) {
       if (!r.harness || !r.model) continue
@@ -333,6 +374,7 @@ export function loadCatalog(history = false): LoadedCatalog {
       const key = `${a.id}/${row.model}`
       const specific = privateRows.rows.filter((r) => r.harness === a.id && r.model === row.model)
       const copy = { ...row, harness: a.id }
+      applyShared(copy)
       for (const r of specific) mergeInto(copy, r)
       if (!rows.has(key) || rows.get(key)?.waiting || specific.length)
         rows.set(key, { row: copy, specLayer: specific.length ? 2 : 0 })
@@ -349,6 +391,7 @@ export function loadCatalog(history = false): LoadedCatalog {
     entry.row.aliases = [...primary.row.aliases]
     entry.row.climb = [...primary.row.climb]
     entry.row.effortsSupported = effortsSupported.length > 0 ? effortsSupported : [...primary.row.effortsSupported]
+    applyShared(entry.row)
   }
   applyWildcards((h) => agentOf(h) !== h)
   const out: CatalogRow[] = []

@@ -1,3 +1,4 @@
+import { syncLines } from './sync/screens'
 import { openIncidents } from './commands/incident'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -99,7 +100,7 @@ function noticeLines(now: number): string[] {
 }
 
 export function briefLines(now: number, full = false): string[] {
-  const lines = noticeLines(now)
+  const lines = [...noticeLines(now), ...syncLines(now)]
   const state = readState(now)
   for (const key of [...state.cooldowns.keys()].sort()) {
     const c = state.cooldowns.get(key)

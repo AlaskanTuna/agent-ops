@@ -1,3 +1,4 @@
+import { readState } from '../sync/state'
 import * as p from '@clack/prompts'
 import { accounts, accountCommand, accountHome, type Account } from '../accounts'
 import { runDoctor } from '../upkeep/doctor'
@@ -98,6 +99,7 @@ export async function menu() {
     ),
     'This machine is set up'
   )
+  const shared = readState('setup')
   const action = await ask(
     p.select({
       message: 'What do you want to change?',
@@ -106,10 +108,12 @@ export async function menu() {
         { value: 'paid', label: 'Add a pay-as-you-go provider', hint: 'needs an API key' },
         { value: 'test', label: 'Run the test job' },
         { value: 'doctor', label: 'Check for problems' },
+        { value: 'share', label: shared ? 'Check sync' : 'Share this setup' },
         { value: 'exit', label: 'Nothing, exit' }
       ]
     })
   )
+  if (action === 'share') return (await import('../commands/sync')).sync(shared ? [] : ['init'])
   if (action === 'account') await change(list)
   if (action === 'paid') await paid(list)
   if (action === 'test') await firstJob(list)
