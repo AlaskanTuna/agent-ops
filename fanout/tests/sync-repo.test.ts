@@ -138,3 +138,45 @@ test('only fetch and push allow slow transfers past two minutes', () => {
     spawn.mockRestore()
   }
 })
+
+test('a later fetch downloads only what changed, and old versions do not pile up', () => {
+  const home = temp(),
+    remote = join(home, 'remote.git')
+  const opts = { home, address: remote, state: join(home, 'state'), config: join(home, 'keys') }
+  const source = new Repo(opts)
+  const git = (dir: string, ...args: string[]) =>
+    Bun.spawnSync(['git', '-C', dir, ...args], { cwd: home }).stdout.toString()
+  Bun.spawnSync(['git', 'init', '--bare', '--initial-branch=main', remote], { cwd: home })
+  const files = Array.from({ length: 150 }, (_, i) => ({ name: 'setup/' + i, path: join(home, 'f' + i) }))
+  for (const { path } of files) writeFileSync(path, path + Math.random())
+  let head: string | undefined
+  function publish() {
+    head = source.commit(head, files)
+    source.push(head)
+  }
+  publish()
+  const reader = new Repo({ ...opts, state: join(home, 'reader') })
+  const dir = join(home, 'reader/repo.git')
+  // Count every stored copy: a full download again would store all 150 files twice.
+  const stored = () => {
+    const count = git(dir, 'count-objects', '-v')
+    return Number(/^count: (\d+)/m.exec(count)![1]) + Number(/^in-pack: (\d+)/m.exec(count)![1])
+  }
+  reader.fetch()
+  const full = stored()
+  expect(full).toBeGreaterThan(150)
+  reader.fetch()
+  expect(stored()).toBe(full)
+  for (let i = 0; i < 3; i++) {
+    writeFileSync(files[0].path, 'edit ' + i)
+    publish()
+    expect(reader.fetch()).toBe(head)
+  }
+  expect(stored()).toBeLessThan(full + 20)
+  writeFileSync(join(dir, 'objects/pack/tmp_pack_left'), 'x')
+  reader.fetch()
+  expect(existsSync(join(dir, 'objects/pack/tmp_pack_left'))).toBeFalse()
+  reader.tidy(true)
+  expect(stored()).toBeLessThanOrEqual(full)
+  expect(git(dir, 'ls-tree', '-r', '--name-only', head!).trim().split('\n').length).toBe(150)
+})
