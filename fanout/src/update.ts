@@ -135,12 +135,14 @@ function replace(from: string, to: string) {
 }
 
 function load() {
+  // The same values as in update.sh, for a file that is missing, damaged, or emptied by a power cut.
+  const fresh = { pending: '', highest: '', hash: '', auto: false, failed: [] as string[] }
   try {
     const state = JSON.parse(read('state.json'))
-    if (Array.isArray(state?.failed)) return state
-  } catch {}
-  // Missing, damaged, or emptied by a power cut. update.sh starts again from the same values.
-  return { pending: '', highest: '', hash: '', auto: false, failed: [] as string[] }
+    return state && typeof state === 'object' && !Array.isArray(state) ? { ...fresh, ...state } : fresh
+  } catch {
+    return fresh
+  }
 }
 
 // v0.2.5 runs the new program only for self-check, once before and once after switching.
