@@ -17,10 +17,16 @@ links() {
         elif [ "$name" = agent-ops ] && [ -L "$path" ] &&
             [ "${current%/*/*}" = "$HOME/.local/lib/agent-ops/maintenance" ] &&
             [ "${current##*/}" = maintain.py ]; then
-            if [ -L "$units/timers.target.wants/agent-ops-maintain.timer" ] ||
-                systemctl --user is-enabled agent-ops-maintain.timer >/dev/null 2>&1; then
+            timers=
+            for timer in agent-ops-maintain.timer agent-ops-release.timer; do
+                if [ -L "$units/timers.target.wants/$timer" ] ||
+                    systemctl --user is-enabled "$timer" >/dev/null 2>&1; then
+                    timers="$timers $timer"
+                fi
+            done
+            if [ -n "$timers" ]; then
                 if [ ! -f maintain-notified ]; then
-                    echo 'Kept the old launcher. Run systemctl --user disable --now agent-ops-maintain.timer then ~/.local/bin/fanout update.'
+                    echo "Kept the old launcher. Run systemctl --user disable --now$timers then ~/.local/bin/fanout update."
                     touch maintain-notified
                 fi
             else

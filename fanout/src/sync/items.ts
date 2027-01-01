@@ -377,15 +377,16 @@ export function scan(home = homeDir(), sourceCatalog: boolean | string = true, p
   if (sourceCatalog)
     attempt(settingsId, () => {
       const source = sourceSettings(home)
-      if (!source) return
       const { data } = source
+      for (const name of source.skipped) omitted[name] = 'unsupported value or name'
+      if (!data) return
       modified[settingsId] = source.modified
       total += data.length
       count++
       requireSource(data.length <= fileLimit && total <= totalLimit && count <= 10000, 'settings too large')
       items[settingsId] = { kind: 'file', files: { '': { mode: 0o644, sha256: manifestHash(data) } } }
       readers.set(settingsId, () => {
-        requireSource(sourceSettings(home)?.data.equals(data), 'settings changed')
+        requireSource(sourceSettings(home).data?.equals(data), 'settings changed')
         return data
       })
     })

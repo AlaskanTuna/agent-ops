@@ -255,15 +255,16 @@ enabled = false
   })
   write(codex, 'model_verbosity = "low"')
   await expect(read()).rejects.toThrow(SyncError)
-  for (const bad of [
-    'developer_instructions = "@HOME@"',
-    'model_verbosity = "private',
-    `[[skills.config]]\npath = "${home}/.agents/skills/../../escape/SKILL.md"\nenabled = false`
-  ]) {
+  for (const bad of ['developer_instructions = "@HOME@"', 'model_verbosity = "private']) {
     write(codex, bad)
     const next = scan(home)
     expect(next.items[shared]).toBeUndefined()
     expect(next.omitted[shared]).toBeTruthy()
     expect(next.omitted[shared]).not.toContain('private')
   }
+  rmSync(join(home, '.omp'), { recursive: true })
+  write(codex, `[[skills.config]]\npath = "${home}/.agents/skills/../../escape/SKILL.md"\nenabled = false`)
+  const next = scan(home)
+  expect(next.items[shared]).toBeUndefined()
+  expect(next.omitted['Codex: skill ../../escape']).toBeTruthy()
 })

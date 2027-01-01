@@ -738,6 +738,60 @@ test('an interrupted settings undo rolls back before push and stays applied afte
   expect(readFileSync(path, 'utf8')).toBe('model_verbosity = "low"')
 })
 
+test('an interrupted settings undo puts the values back after another program wrote the config', async () => {
+  const { opts, remote } = fixture()
+  const id = '.codex/config.toml'
+  const path = write(id, 'model_verbosity = "low"\ndeveloper_instructions = "old"\n')
+  await publish(opts)
+  write(id, 'model_verbosity = "high"\n')
+  await publish(opts)
+  const before = (await remote()).items
+  cutPush('before', 'undo')
+  const { backup } = JSON.parse(readFileSync(join(opts.state, 'source.json'), 'utf8')).undo
+  const left = write('.codex/.agent-ops-settings-' + backup, 'a full copy')
+  const undone = readFileSync(path, 'utf8')
+  expect(undone).toContain('"low"')
+  write(id, undone + '[projects.demo]\ntrust_level = "trusted"\n')
+  expect((await publish(opts)).state).toBe('current')
+  expect(existsSync(left)).toBeFalse()
+  expect(Bun.TOML.parse(readFileSync(path, 'utf8'))).toMatchObject({
+    model_verbosity: 'high',
+    projects: { demo: { trust_level: 'trusted' } }
+  })
+  expect((await remote()).items).toEqual(before)
+  write(id, 'model_verbosity = "medium"\n')
+  expect((await publish(opts)).state).toBe('published')
+}, 15000)
+
+test('an unsupported model or skill name is left out by name and blocks neither settings nor undo', async () => {
+  const { opts, remote, reader } = fixture()
+  const id = '.config/agent-ops/settings.shared.json'
+  const yml = '.omp/agent/config.yml'
+  const models = 'enabledModels:\n  - demo/a\n'
+  write('.omp/agent/models.yml', 'providers:\n  demo:\n    apiKey: fixture\n')
+  write(yml, models)
+  await publish(opts)
+  write(yml, models + '  - ollama/qwen3:8b\n  - demo/b\n')
+  write(
+    '.codex/config.toml',
+    `model_verbosity = "low"\n[[skills.config]]\npath = "${home}/.codex/skills/.system/x/SKILL.md"\nenabled = false\n`
+  )
+  const result = await publish(opts)
+  expect(result.state).toBe('published')
+  expect(Object.keys(result.omitted)).toEqual(
+    expect.arrayContaining(['OMP: ollama/qwen3:8b', 'Codex: skill .codex/skills/.system/x'])
+  )
+  const [data] = await reader.blobs((await remote()).head, ['setup/' + id])
+  expect(JSON.parse(data.toString())).toEqual({
+    codex: { model_verbosity: 'low' },
+    omp: { enabledModels: ['demo/a', 'demo/b'] }
+  })
+  await undo(opts)
+  expect(Bun.YAML.parse(readFileSync(join(home, yml), 'utf8'))).toEqual({
+    enabledModels: ['demo/a', 'ollama/qwen3:8b']
+  })
+}, 15000)
+
 test('undo leaves a dropped setting alone without sharing it again on the next scan', async () => {
   const { opts, remote } = fixture()
   await publish(opts)

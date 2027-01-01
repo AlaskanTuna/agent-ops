@@ -915,6 +915,42 @@ test('OMP skips missing providers and holds unsupported YAML without editing it'
   expect(b.read(yaml)).toBe('theme: mine\nenabledModels:\n  - anthropic/a\n')
 })
 
+test('a config that cannot be replaced is held, and everything else still arrives', () => {
+  const a = source(),
+    b = device()
+  a.file(toml, 'model_verbosity = "low"\n')
+  b.file(toml, 'model_verbosity = "low"\n')
+  b.json('join', a.init(), '--yes', '--take-all')
+  a.file(toml, 'model_verbosity = "high"\n')
+  a.file(doc, 'newer')
+  a.json('sync', 'now')
+  chmodSync(b.path('.codex'), 0o500)
+  try {
+    const result = b.json('sync', 'now')
+    expect(result.held).toEqual([shared + ' (Codex: cannot write configuration)'])
+    expect(b.read(doc)).toContain('newer')
+  } finally {
+    chmodSync(b.path('.codex'), 0o700)
+  }
+  expect(b.json('sync', 'now').held).toEqual([])
+  expect(b.read(toml)).toBe('model_verbosity = "high"\n')
+})
+
+test('a new source holds settings that differ from the shared ones instead of publishing them', () => {
+  const a = source(),
+    b = device()
+  a.file(yaml, 'enabledModels:\n  - anthropic/a\n  - openai/c\n')
+  b.file(yaml, '')
+  b.file(providers, 'providers:\n  anthropic:\n    apiKey: fixture\n')
+  b.json('join', a.init(), '--yes', '--take-all')
+  const before = JSON.parse(a.read(state + 'source.json')).manifest.items[shared]
+  b.json('sync', 'init', '--new-key', '--share')
+  expect(JSON.parse(b.read(state + 'source.json')).manifest.items[shared]).toEqual(before)
+  expect(b.json('sync').message).toContain(shared)
+  b.json('sync', 'ok', shared)
+  expect(JSON.parse(b.read(state + 'source.json')).manifest.items[shared]).not.toEqual(before)
+})
+
 test('init and publish catch assignments inside quoted instructions without printing their values', () => {
   const a = source()
   const value = 'mix' + '8'.repeat(9)

@@ -30,7 +30,7 @@ import {
   scan
 } from './items'
 import { Repo, type Folders } from './repo'
-import { settingsId, applySettings, rollbackConfig, sourceSettings } from './settings'
+import { settingsId, applySettings, removeTemporary, rollbackConfig, sourceSettings } from './settings'
 import { move } from './apply'
 import { diskHash } from './hash'
 import { invalidNotes, render } from './render'
@@ -59,6 +59,7 @@ interface Active {
     localSettings?: string
     backup: string
     steps: UndoStep[]
+    settings?: string
     configs?: { id: string; before: string; after: string }[]
   }
   manifest?: Manifest
@@ -189,6 +190,7 @@ async function fetchSource(ctx: Context) {
           stop('Receiver state does not match the previous setup')
         active.protected = [...receiver.held, ...receiver.kept]
         if (m.items[catalogId] || !gone(ctx.home, catalogId)) active.protected.push(catalogId)
+        if (localSettings(ctx.home) !== settingsHash(m.items[settingsId])) active.protected.push(settingsId)
       }
       record(ctx, m, { commit: head, revision: m.revision, hash }, remote.publicKey)
       return head
@@ -495,6 +497,15 @@ export function accept(id: string, options: Folders): Promise<Result> {
   return guarded(() => run(options, id))
 }
 
+function localSettings(home: string) {
+  try {
+    const { data } = sourceSettings(home)
+    return data ? manifestHash(data) : ''
+  } catch {
+    return
+  }
+}
+
 function gone(home: string, id: string) {
   if (id === settingsId) return true
   try {
@@ -530,7 +541,16 @@ function rollback({ active, save }: Context, { home, state }: Folders) {
   if (!journal) return
   if (!/^\d+-\w+$/.test(journal.backup)) stop('Invalid undo journal')
   const backup = join(state, 'backups', journal.backup)
-  for (const config of journal.configs ?? []) rollbackConfig(config.id, backup, config.before, config.after)
+  removeTemporary(journal.backup)
+  const edited = (journal.configs ?? []).filter((c) => !rollbackConfig(c.id, backup, c.before, c.after))
+  if (edited.length && journal.settings) {
+    // Another program wrote the config since. Put back only the shared values, in the file as it is now.
+    const earlier = Buffer.from(journal.settings)
+    applySettings(earlier, true, nowMs() + '-undo', () => {})
+    const { data } = sourceSettings(home)
+    // A setting that only the undone revision had cannot be taken out this way. It must not look like a new edit.
+    if (!data?.equals(earlier)) active.localSettings = data ? manifestHash(data) : ''
+  }
   for (const { id, before, after } of journal.steps) {
     itemKind(id)
     const path = destination(home, id)
@@ -656,6 +676,7 @@ async function restore(options: Folders, dropEdits: boolean) {
       }
       if (restoreSettings && manifest.items[settingsId]) {
         const data = readFileSync(join(folder, settingsId))
+        active.undo.settings = sourceSettings(home).data?.toString()
         const result = applySettings(data, true, basename(backup), (id, before, after) => {
           active.undo!.configs ??= []
           active.undo!.configs.push({ id, before, after })
@@ -667,7 +688,7 @@ async function restore(options: Folders, dropEdits: boolean) {
         // A dropped or unavailable setting stays local after undo.
         const actual = sourceSettings(home)
         const item = manifest.items[settingsId]
-        const digest = actual ? manifestHash(actual.data) : ''
+        const digest = actual.data ? manifestHash(actual.data) : ''
         if (digest !== settingsHash(item)) active.undo!.localSettings = digest
       }
       await push(ctx, head, options, folder, manifest.items, new Set(Object.keys(manifest.items)))

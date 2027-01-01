@@ -48,6 +48,9 @@ function localFile(home: string, id: string) {
   return { path, info, text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(path)) }
 }
 
+const levels = ['low', 'medium', 'high']
+const server = /^[\w.-]+$/
+const roleModel = /^[\w-]+\/[\w-][\w.-]*(?::[a-z]+)?$/
 const model = /^[\w-]+\/[\w-][\w.-]*$/
 const skill = /^(?:\.(?:codex|claude)\/skills\/)?[\w-]+(?:\/[\w-]+)*$/
 const strings = (v: unknown, pattern: RegExp) =>
@@ -56,16 +59,16 @@ const strings = (v: unknown, pattern: RegExp) =>
 function validate(settings: Settings) {
   const { codex, omp } = settings
   if (codex) {
-    if (codex.model_verbosity !== undefined) valid(['low', 'medium', 'high'].includes(codex.model_verbosity))
+    if (codex.model_verbosity !== undefined) valid(levels.includes(codex.model_verbosity))
     if (codex.developer_instructions !== undefined) valid(typeof codex.developer_instructions === 'string')
-    if (codex.disable_mcp !== undefined) valid(strings(codex.disable_mcp, /^[\w.-]+$/))
+    if (codex.disable_mcp !== undefined) valid(strings(codex.disable_mcp, server))
     if (codex.disable_skills !== undefined) valid(strings(codex.disable_skills, skill))
   }
   if (omp) {
     if (omp.enabledModels !== undefined) valid(strings(omp.enabledModels, model))
     for (const role of roles) {
       const value = omp[role]
-      if (value !== undefined) valid(typeof value === 'string' && /^[\w-]+\/[\w-][\w.-]*(?::[a-z]+)?$/.test(value))
+      if (value !== undefined) valid(typeof value === 'string' && roleModel.test(value))
     }
   }
   return settings
@@ -75,40 +78,56 @@ function yaml(text: string): Omp {
   return (Bun.YAML.parse(text) ?? {}) as Omp
 }
 
-export function sourceSettings(home: string) {
+// One name that cannot travel stays behind alone. The other settings still go.
+export function sourceSettings(home: string): { modified: number; data?: Buffer; skipped: string[] } {
   const settings: Settings = {}
+  const skipped: string[] = []
+  function keep(ok: boolean, name: string) {
+    if (!ok) skipped.push(name)
+    return ok
+  }
   const toml = localFile(home, codexFile)
   const config = localFile(home, ompFile)
   if (toml) {
     const parsed = Bun.TOML.parse(toml.text) as Codex
     const codex: NonNullable<Settings['codex']> = {}
-    if (parsed.model_verbosity !== undefined) codex.model_verbosity = parsed.model_verbosity
+    if (parsed.model_verbosity !== undefined && keep(levels.includes(parsed.model_verbosity), 'Codex: model_verbosity'))
+      codex.model_verbosity = parsed.model_verbosity
     if (parsed.developer_instructions !== undefined) {
       valid(typeof parsed.developer_instructions === 'string')
       codex.developer_instructions = portableHome(Buffer.from(parsed.developer_instructions), home).toString()
     }
-    for (const [name, server] of Object.entries(parsed.mcp_servers ?? {}))
-      if (server.enabled === false) (codex.disable_mcp ??= []).push(name)
+    for (const [name, entry] of Object.entries(parsed.mcp_servers ?? {}))
+      if (entry.enabled === false && keep(server.test(name), 'Codex: MCP ' + name))
+        (codex.disable_mcp ??= []).push(name)
     for (const entry of parsed.skills?.config ?? []) {
       if (entry.enabled !== false || !entry.path?.startsWith(home + '/')) continue
       const path = entry.path.slice(home.length + 1)
       if (!/^\.(agents|codex|claude)\/skills\/.*\/SKILL\.md$/.test(path)) continue
       const name = path.replace(/^\.agents\/skills\//, '').slice(0, -'/SKILL.md'.length)
-      codex.disable_skills ??= []
-      codex.disable_skills.push(name)
+      if (keep(skill.test(name), 'Codex: skill ' + name)) (codex.disable_skills ??= []).push(name)
     }
     if (Object.keys(codex).length) settings.codex = codex
   }
   if (config) {
     const { modelRoles, enabledModels } = yaml(config.text)
     const omp: Settings['omp'] = {}
-    for (const key of roles) if (modelRoles?.[key] !== undefined) omp[key] = modelRoles[key]
-    if (enabledModels !== undefined) omp.enabledModels = enabledModels
+    for (const key of roles) {
+      const value = modelRoles?.[key]
+      if (value !== undefined && keep(roleModel.test(value), 'OMP: ' + key)) omp[key] = value
+    }
+    if (enabledModels !== undefined) {
+      valid(Array.isArray(enabledModels))
+      const shared = enabledModels.filter((name) => keep(model.test(name), 'OMP: ' + name))
+      if (shared.length || !enabledModels.length) omp.enabledModels = shared
+    }
     if (Object.keys(omp).length) settings.omp = omp
   }
-  if (!settings.codex && !settings.omp) return
+  const modified = Math.max(toml?.info.ctimeMs ?? 0, config?.info.ctimeMs ?? 0)
+  if (!settings.codex && !settings.omp) return { modified, skipped }
   return {
-    modified: Math.max(toml?.info.ctimeMs ?? 0, config?.info.ctimeMs ?? 0),
+    modified,
+    skipped,
     data: Buffer.from(JSON.stringify(validate(settings), null, 2) + '\n')
   }
 }
@@ -228,6 +247,8 @@ function parseSettings(data: Buffer): Settings {
   return validate(settings)
 }
 
+const temporary = (path: string, name: string) => join(dirname(path), '.agent-ops-settings-' + name)
+
 export function applySettings(
   data: Buffer | undefined,
   take: boolean,
@@ -289,15 +310,25 @@ export function applySettings(
         ensureDir(dirname(backup))
         const personal = text !== '' && previous[id] !== sha256(text)
         if (personal) markPersonal(transaction, [id])
-        const temp = join(dirname(path), '.agent-ops-settings-' + transaction)
-        writeDurable(temp, result, info.mode & 0o777)
+        const temp = temporary(path, transaction)
+        // A read-only or mounted config holds its own settings back. Nothing else waits for it.
+        const wrote = (work: () => void) => {
+          try {
+            work()
+            return true
+          } catch {
+            held.push(tool + ': cannot write configuration')
+            return false
+          }
+        }
         try {
+          if (!wrote(() => writeDurable(temp, result, info.mode & 0o777))) break
           if (localFile(home, id)?.text !== text) continue
           writeDurable(backup, text)
           flush(dirname(backup))
           if (localFile(home, id)?.text !== text) continue
           beforeReplace?.(id, sha256(text), sha256(result))
-          renameSync(temp, path)
+          if (!wrote(() => renameSync(temp, path))) break
           flush(dirname(path))
         } finally {
           rmSync(temp, { force: true })
@@ -382,13 +413,18 @@ function editOmp(
         expected.modelRoles ??= {}
         expected.modelRoles[role] = value
       }
-    } else if (allowed.length && change(key, expected.enabledModels, allowed)) {
-      expected.enabledModels = allowed
+    } else if (allowed.length) {
+      // Models that cannot be shared are this machine's own. They stay, after the shared ones.
+      const own = expected.enabledModels?.filter((name) => !model.test(name)) ?? []
+      const current = expected.enabledModels?.filter((name) => model.test(name))
+      if (!change(key, current, allowed)) continue
+      const list = [...allowed, ...own]
+      expected.enabledModels = list
       for (const [n, i] of indices.entries()) {
-        if (allowed[n]) replace(i, allowed[n])
+        if (list[n]) replace(i, list[n])
         else lines[i] = lines[i].includes('#') ? '  ' + lines[i].slice(lines[i].indexOf('#')) : ''
       }
-      for (const name of allowed.slice(indices.length)) extra.push('  - ' + name)
+      for (const name of list.slice(indices.length)) extra.push('  - ' + name)
     }
     if (extra.length && start === -1) extra.unshift(key + ':')
     append(end, extra)
@@ -398,12 +434,19 @@ function editOmp(
   return result
 }
 
+export function removeTemporary(name: string) {
+  for (const id of [codexFile, ompFile]) rmSync(temporary(join(homeDir(), id), name), { force: true })
+}
+
+// False when another program wrote the file after the undo did.
 export function rollbackConfig(id: string, backup: string, before: string, after: string) {
   valid(id === codexFile || id === ompFile)
   const file = localFile(homeDir(), id)
-  if (!file || sha256(file.text) !== after) return
+  if (!file || sha256(file.text) === before) return true
+  if (sha256(file.text) !== after) return false
   const original = readFileSync(join(backup, id), 'utf8')
   valid(sha256(original) === before)
   writeDurable(file.path, original, file.info.mode & 0o777)
   flush(dirname(file.path))
+  return true
 }

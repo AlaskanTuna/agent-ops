@@ -162,7 +162,7 @@ The download includes the runtime and DuckDB.
    sh install.sh
    ```
 
-   Both commands live in `~/.local/bin`. Add that folder to your `PATH` if needed. If the old launcher still runs on a timer, run `systemctl --user disable --now agent-ops-maintain.timer`, then rerun `sh install.sh`. The installer leaves unrelated files alone.
+   Both commands live in `~/.local/bin`. Add that folder to your `PATH` if needed. If an old launcher still runs on a timer, the installer prints the command that turns it off. Run it, then rerun `sh install.sh`. The installer leaves unrelated files alone.
 
 1. Set up your agents. The installer offers to start this for you.
 

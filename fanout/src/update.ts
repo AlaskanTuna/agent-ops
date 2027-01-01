@@ -147,7 +147,12 @@ function load() {
 
 // v0.2.5 runs the new program only for self-check, once before and once after switching.
 export function finishUpgrade() {
-  if (process.cwd() === appDir() && load().pending && programDir() === fs.realpathSync('active')) repairLinks(true)
+  if (process.cwd() === appDir() && load().pending && programDir() === fs.realpathSync('active'))
+    try {
+      repairLinks(true)
+    } catch {
+      // A link says nothing about this version. The hourly check tries again.
+    }
 }
 
 function repairLinks(silent: boolean) {

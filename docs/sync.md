@@ -69,7 +69,7 @@ Each machine checks every 30 minutes, or once an hour when you use fanout on a m
 
 ## When something is held
 
-One held item never stops the rest. If a receiver reports an unknown item, update agent-ops there. The receiver checks the signature and all paths before skipping unfamiliar items.
+One held item never stops the rest. If a receiver reports an unknown item, update agent-ops there. From v0.2.5 or older, update the receivers before the source: those versions refuse a setup with Codex or OMP settings and say `Invalid setup manifest`. After a rollback to one of them, sync stops until you update again. The receiver checks the signature and all paths before skipping unfamiliar items.
 
 On a receiver, `agent-ops sync` shows how many of your versions it saved in
 `~/.local/share/agent-ops/sync/backups/`. It keeps those backups indefinitely

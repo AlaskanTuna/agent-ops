@@ -207,6 +207,13 @@ test('the v0.2.5 updater only runs the new self-check before and after switching
   expect(readlinkSync(command)).toBe(bin)
 })
 
+test('a command folder that cannot be written does not fail the self-check', async () => {
+  mkdirSync(home + '/.local/bin', { mode: 0o500 })
+  writeFileSync(app + '/state.json', JSON.stringify({ pending: '0.2.5' }))
+  await ok('sh', '-c', 'cd "$1" && active/fanout self-check', 'sh', app)
+  expect(existsSync(home + '/.local/bin/agent-ops')).toBe(false)
+})
+
 test('a silent update leaves the timer instructions for the next user command', async () => {
   const command = home + '/.local/bin/agent-ops'
   mkdirSync(home + '/.local/bin')
@@ -214,7 +221,7 @@ test('a silent update leaves the timer instructions for the next user command', 
   executable(home + '/systemctl', 'exit 0')
   writeFileSync(app + '/state.json', JSON.stringify({ pending: '0.2.5' }))
   await ok('sh', '-c', 'cd "$1" && active/fanout self-check', 'sh', app)
-  expect(await ok(bin, '--version')).toContain('disable --now agent-ops-maintain.timer')
+  expect(await ok(bin, '--version')).toContain('disable --now agent-ops-maintain.timer agent-ops-release.timer')
   expect(await ok(bin, '--version')).not.toContain('disable --now')
 })
 
