@@ -35,6 +35,7 @@ function usage(): string {
 
 async function main(): Promise<number> {
   const argv = process.argv.slice(2)
+  if (argv[0] === '__query') return (await import('./duckdb')).runQuery()
   if (argv[0] === '__probe-tcp') return probeTcp(Number(argv[1]), Number(argv[2]))
   if (argv[0] === '__probe-models') return probeModels()
   await loadCommands()

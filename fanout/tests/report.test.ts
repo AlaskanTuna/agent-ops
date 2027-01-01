@@ -1,6 +1,5 @@
 import { test, expect } from 'bun:test'
-import { appendFileSync, mkdtempSync, symlinkSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { sandbox } from './helpers/sandbox'
 
@@ -234,18 +233,15 @@ test('--since excludes older events', async () => {
   expect(row).toMatchObject({ jobs: '1' })
 })
 
-test('no duckdb: exit 1 with the message, and run still works', async () => {
-  const sb = sandbox().at('2026-11-15T01:00:00Z')
-  // A minimal PATH with only bun: duckdb is absent, so the report must fail
-  // without touching the ledger. (pathWithout scans the whole machine PATH,
-  // which takes ~50 s here.)
-  const dir = mkdtempSync(join(tmpdir(), 'fanout-no-duckdb-'))
-  symlinkSync(process.execPath, join(dir, 'bun'))
-  const r = await sb.fanout(['report'], { env: { PATH: dir } })
-  expect(r.code).toBe(1)
-  expect(r.stderr).toContain('duckdb not found; reports are unavailable (the ledger and run are unaffected)')
-  const run = await sb.fanout(runArgs(sb))
-  expect(run.code).toBe(0)
+test('report and insights name the query error when there are no matching files', async () => {
+  const sb = sandbox()
+  mkdirSync(join(sb.home, 'events', 'empty.jsonl'), { recursive: true })
+  for (const command of ['report', 'insights']) {
+    const r = await sb.fanout([command], { env: { CLAUDE_CONFIG_DIR: sb.home } })
+    expect(r.code).toBe(1)
+    expect(r.stderr.trim()).toMatch(/^DuckDB query failed: .+Error.+$/)
+    expect(r.stderr).not.toContain('not available')
+  }
 })
 
 test('an empty ledger prints the header and a zero TOTAL row', async () => {

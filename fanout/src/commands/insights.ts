@@ -13,8 +13,8 @@ function usage(): string {
 
 interface Row {
   period: string
-  sessions: number
-  turns: number
+  sessions: number | string
+  turns: number | string
   ctx_tokens: number
   output_tokens: number
   cache_hit_pct: number

@@ -127,13 +127,13 @@ test('an unwritable data directory fails', async () => {
   expect(r.stdout).toContain('FAIL data-dir:')
 }, 30000)
 
-test('a missing duckdb warns', async () => {
+test('the library passes without the duckdb command', async () => {
   const sb = sandbox()
   green(sb)
   unlinkSync(join(sb.home, 'bin', 'duckdb'))
   const r = await sb.fanout(['doctor'], { env: { PATH: minPath(sb) } })
   expect(r.code).toBe(0)
-  expect(r.stdout).toContain('WARN duckdb:')
+  expect(r.stdout).toContain('PASS duckdb: library')
 }, 30000)
 
 test('a missing AA key warns without printing a value', async () => {

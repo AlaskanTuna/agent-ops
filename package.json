@@ -20,5 +20,8 @@
     "lint-staged": "^17.6.0",
     "prettier": "3.9.9",
     "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "2.0.1-r.2"
   }
 }

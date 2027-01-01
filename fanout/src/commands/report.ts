@@ -85,12 +85,6 @@ export async function runReport(rawArgs: string[]): Promise<number> {
       return 2
     }
   }
-  try {
-    await duckdbJson('SELECT 1 AS ok')
-  } catch {
-    console.error(DUCKDB_MISSING)
-    return 1
-  }
   let files: string[] = []
   try {
     files = readdirSync(join(dataDir(), 'events')).filter((f) => f.endsWith('.jsonl'))
@@ -98,19 +92,13 @@ export async function runReport(rawArgs: string[]): Promise<number> {
     files = []
   }
   let rows: AggRow[] = []
-  if (files.length > 0) {
+  try {
     const template = reportSql as string
     const cutoff = new Date(nowMs() - sinceDays * 86400_000).toISOString()
     const sql = template
-      .replaceAll('__EVENTS_GLOB__', join(dataDir(), 'events', '*.jsonl'))
+      .replaceAll('__EVENTS_GLOB__', join(dataDir(), 'events', '*.jsonl').replaceAll("'", "''"))
       .replaceAll('__SINCE_TS__', cutoff)
-    let raw: Record<string, unknown>[]
-    try {
-      raw = await duckdbJson(sql)
-    } catch {
-      console.error(DUCKDB_MISSING)
-      return 1
-    }
+    const raw = await duckdbJson(files.length ? sql : 'SELECT 1 AS ok')
     rows = raw
       .filter((r) => typeof r.harness === 'string' && typeof r.model === 'string' && typeof r.kind === 'string')
       .map((r) => ({
@@ -130,6 +118,9 @@ export async function runReport(rawArgs: string[]): Promise<number> {
         tokens_out: num(r.tokens_out)
       }))
       .map((r) => ({ ...r, cost_usd: backfillCost(r) }))
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : DUCKDB_MISSING)
+    return 1
   }
   console.log(HEADER)
   for (const r of rows) console.log(line(r))

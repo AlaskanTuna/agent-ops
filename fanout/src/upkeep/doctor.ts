@@ -1,3 +1,4 @@
+import { duckdbBackend, DUCKDB_MISSING } from '../duckdb'
 import { TOAST_SCRIPT } from '../notify'
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -99,12 +100,10 @@ async function checkAdapters(): Promise<Check[]> {
 
 function checkDuckdb(): Check {
   try {
-    const p = Bun.spawnSync(['duckdb', '--version'], { stdout: 'ignore', stderr: 'ignore' })
-    if (p.exitCode === 0) return { name: 'duckdb', level: 'PASS', detail: 'duckdb --version exits 0' }
-  } catch {
-    // fall through to the warning
+    return { name: 'duckdb', level: 'PASS', detail: duckdbBackend() }
+  } catch (err) {
+    return { name: 'duckdb', level: 'WARN', detail: err instanceof Error ? err.message : DUCKDB_MISSING }
   }
-  return { name: 'duckdb', level: 'WARN', detail: 'duckdb not found on PATH' }
 }
 
 function checkPath(): Check {

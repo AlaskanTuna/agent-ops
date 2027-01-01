@@ -1,5 +1,14 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sandbox, waitFor } from './helpers/sandbox'
@@ -10,7 +19,7 @@ const cli = join(import.meta.dir, '../src/cli.ts')
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 beforeAll(() => {
-  const build = Bun.spawnSync([process.execPath, 'build', '--compile', cli, '--outfile', binary])
+  const build = Bun.spawnSync([process.execPath, join(import.meta.dir, '../install/compile.ts'), '--out', dir])
   expect(build.exitCode, build.stderr.toString()).toBe(0)
   writeFileSync(join(dir, 'BUILD'), 'id=test-build\n')
 }, 30000)
@@ -111,3 +120,88 @@ for (const [mode, command] of Object.entries({ source: [process.execPath, cli], 
     }
   })
 }
+
+test('compiled library and installed JS bundle give identical reports and insights', async () => {
+  const ts = '2026-12-15T01:00:00Z'
+  const sb = sandbox().at(ts)
+  const job = { ts, job: 'a', harness: 'fake', model: 'f1-a', kind: 'transcribe' }
+  sb.seed([
+    { ...job, event: 'job_start' },
+    { ...job, event: 'job_end', outcome: 'ok', cost_usd: 1 }
+  ])
+  const project = join(sb.home, 'projects', 'p')
+  mkdirSync(project, { recursive: true })
+  const turn = {
+    type: 'assistant',
+    timestamp: ts,
+    sessionId: 's',
+    message: { id: 'a', model: 'm', usage: { input_tokens: 5000 } }
+  }
+  writeFileSync(join(project, 'a.jsonl'), JSON.stringify(turn) + '\n')
+  sb.env.CLAUDE_CONFIG_DIR = sb.home
+  const out = join(dir, 'bundle')
+  const build = await run(['bash', join(import.meta.dir, '../install/build.sh'), '--allow-dirty', '--out', out], sb.env)
+  expect(build.code, build.stderr).toBe(0)
+  const bundle = [process.execPath, join(out, readdirSync(out)[0], 'fanout.js')]
+  const env = { ...sb.env, PATH: join(sb.home, 'bin'), FAKE_SECRET: 'private' }
+  for (const [command, expected] of [
+    ['report', 'fake\tf1-a\ttranscribe\t1\t1'],
+    ['insights', '5k']
+  ]) {
+    const native = await run([binary, command], env)
+    expect(native.code, native.stderr).toBe(0)
+    expect(native.stdout).toContain(expected)
+    expect((await run([...bundle, command], env)).code).toBe(1)
+    const fallback = await run([...bundle, command], sb.env)
+    expect(fallback).toEqual(native)
+  }
+  sb.bin('duckdb', '#!/bin/sh\n[ -z "$FAKE_SECRET$HOME$FANOUT_HOME" ] || exit 1\necho "[{}]"\n')
+  expect((await run([...bundle, 'doctor'], env)).stdout).toContain('PASS duckdb: command')
+  sb.bin('duckdb', '#!/bin/sh\necho "bad query" >&2\necho "details" >&2\nexit 1\n')
+  expect((await run([...bundle, 'report'], env)).stderr).toBe('DuckDB query failed: bad query\n')
+}, 30000)
+
+test('missing or damaged native bindings leave pick working', async () => {
+  const sb = sandbox()
+  const env = { ...sb.env, PATH: join(sb.home, 'bin') }
+  symlinkSync(Bun.which('git')!, join(env.PATH, 'git'))
+  const lib = join(dir, 'lib')
+  const backup = join(dir, 'backup')
+  renameSync(lib, backup)
+  try {
+    for (const damaged of [false, true]) {
+      if (damaged) {
+        mkdirSync(lib)
+        writeFileSync(join(lib, 'duckdb.node'), 'broken')
+      }
+      const result = await run([binary, 'report'], env)
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('DuckDB is not available')
+      expect((await run([binary, 'doctor'], env)).stdout).toContain('WARN duckdb:')
+      const pick = await run([binary, 'pick', '--brief', sb.brief(), '--dir', sb.repo, '--kind', 'transcribe'], env)
+      expect(pick.code, pick.stderr).toBe(0)
+    }
+  } finally {
+    rmSync(lib, { recursive: true, force: true })
+    renameSync(backup, lib)
+  }
+})
+
+test('the query child sees PATH without the caller’s secret', async () => {
+  const sb = sandbox()
+  sb.env.PATH = join(sb.home, 'bin')
+  writeFileSync(join(sb.home, '.env'), 'FAKE_SECRET=from-file\n')
+  const entry = join(sb.home, 'entry.ts')
+  writeFileSync(
+    entry,
+    `
+    if (process.argv[2] === '__query') {
+      console.error(JSON.stringify([process.env.PATH, process.env.FAKE_SECRET, process.env.HOME]))
+      process.exit(1)
+    }
+    await import(${JSON.stringify(cli)})
+  `
+  )
+  const result = await run([process.execPath, entry, 'report'], { ...sb.env, FAKE_SECRET: 'private' })
+  expect(result.stderr).toContain(JSON.stringify([sb.env.PATH, null, null]))
+})

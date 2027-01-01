@@ -61,7 +61,8 @@ else
 fi
 
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-"$BUN" build "$ROOT/fanout/src/cli.ts" --target bun --outfile "$DEST/fanout.js"
+"$BUN" build "$ROOT/fanout/src/cli.ts" --target bun --external @duckdb/node-api \
+  --define 'process.env.FANOUT_JS_BUNDLE="1"' --outfile "$DEST/fanout.js"
 
 cp "$ROOT/fanout/bin/fanout" "$ROOT/fanout/bin/fanout-stop-hook" "$ROOT/fanout/bin/fanout-session-hook" "$DEST/"
 chmod +x "$DEST/fanout" "$DEST/fanout-stop-hook" "$DEST/fanout-session-hook"

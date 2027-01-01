@@ -4,7 +4,9 @@
 --   __FROM_TS__      start of the earlier period (ISO)
 --   __MID_TS__       start of the current period (ISO)
 -- One API response is written once per content block, so lines are grouped by message id.
-SET threads = 3;
+-- Each thread reserves buffers for the longest allowed line, so these three keep memory under 1 GB.
+SET threads = 2;
+SET preserve_insertion_order = false;
 WITH raw AS (
   SELECT
     sessionId AS sid,
@@ -17,7 +19,7 @@ WITH raw AS (
     '__TRANSCRIPTS__',
     format = 'newline_delimited',
     ignore_errors = true,
-    maximum_object_size = 200000000,
+    maximum_object_size = 33554432,
     columns = {type: 'VARCHAR', "timestamp": 'VARCHAR', sessionId: 'VARCHAR', isSidechain: 'BOOLEAN', message: 'JSON'}
   )
   WHERE type = 'assistant'
