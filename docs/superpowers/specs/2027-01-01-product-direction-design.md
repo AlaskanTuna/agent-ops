@@ -91,7 +91,9 @@ agent-ops sends no usage data to its maintainer or anyone else. All records stay
 - **Index:** one DuckDB file built from the ledger and from harness transcripts. It stores counts, times, models and token totals, never prompt text. It reads only files that changed since the last run. It can be deleted and rebuilt at any time.
 - **DuckDB stays, and ships with agent-ops.** Users no longer install it. In a test on 2.5 GB of real transcripts, the first build took 4.5 seconds and used about 1 GB of memory. A weekly query then took 0.01 seconds. SQLite took 24 seconds for a similar build.
 - **DuckDB never affects routing.** It loads only for reports and analysis. If it is missing, damaged or unsupported, `pick`, `run` and `sync` still work.
-- **One process at a time.** DuckDB locks its file while a process writes to it. A second report waits briefly, then says the index is busy. Memory and threads are capped.
+- **One process at a time.** DuckDB locks its file while a process writes to it. A second report waits briefly, then says the index is busy. Memory, threads and temporary disk space are capped. Because a cap can fail, reports run in a separate process.
+- **Changed files:** the index notices files that were replaced, shortened or deleted, because ledger repair rewrites files. A test compares it with a full rebuild.
+- **Loading it safely:** the library is checked against the signed file list first. DuckDB may not download extensions. Supported systems need glibc; the lowest version is set by testing on the oldest Ubuntu LTS still supported. Alpine is not supported yet.
 
 Issues #1 to #4 (skill, memory, usage and tool-error audits) can use this index later. They are not in this plan.
 
@@ -121,7 +123,7 @@ Issues #1 to #4 (skill, memory, usage and tool-error audits) can use this index 
 
 ### One command
 
-`agent-ops` is the public command. `fanout` keeps working as an alias. Until phase 4 the new commands live under `fanout`, because the Python launcher owns the name `agent-ops`. Routing and sync never depend on each other.
+`agent-ops` is the public command. `fanout` keeps working as an alias. Until phase 6 the new commands live under `fanout`, because the Python launcher owns the name `agent-ops`. Routing and sync never depend on each other.
 
 ### Harnesses, providers and accounts
 
@@ -133,23 +135,23 @@ Today `codex2` and `claude2` are harnesses in code. They become accounts and kee
 
 The worker interface keeps its current abilities: upstream identity, allowed environment, defaults, proxy detection and per-call measurement. Privacy and billing rules depend on them.
 
-Only configured accounts get work or probes. Paid routes need an explicit yes. Existing providers stay, but are off until the user turns them on.
+Only configured accounts get work or probes. Paid routes need an explicit yes. Local config alone owns accounts, keys, endpoints and permission to spend. Shared preferences can never turn on or loosen any of these. An account ID is never reused for another login. Existing providers stay, but are off until the user turns them on.
 
 ### Sync
 
 The source machine publishes signed snapshots to the user's own private Git repository. Other machines pull. Plain Git was rejected because any one stolen machine could then change agents on all the others. Direct SSH push was rejected because it cannot reach a sleeping laptop.
 
-- **Enrolment:** `init` creates a join code with the setup ID, address, full key fingerprint and current revision. The user carries it to the new machine outside the repository. Each machine gets its own read-only access.
+- **Joining:** `init` and `sync code` make a join code with the setup ID, repository address, full key fingerprint, key number, revision and manifest hash. The new machine refuses a setup that does not match or is older. The code gives no access by itself. Each machine gets its own read-only key, as the [onboarding design](2027-01-01-onboarding-design.md) describes.
 - **What syncs:** instruction files, shared docs, chosen skills, named settings and routing preferences.
-- **What does not:** secrets, logins, history, accounts, permission grants, hooks and MCP servers. `join` lists hooks and MCP servers by name so the user can add them by hand. They often hold secrets or paths that fit one machine only.
-- **Skills:** whole folders with their file modes, including third-party ones. `init` lists every skill and marks those with scripts, hooks or tool permissions, so the user knows what they share.
+- **What does not:** secrets, logins, history, accounts, and the hooks, permissions and MCP servers in a harness's own settings. `join` lists those hooks and MCP servers by name so the user can add them by hand. They often hold secrets or paths that fit one machine only.
+- **Skills:** whole folders with their file modes, including third-party ones and any scripts, hooks or permissions inside them. Leaving those out would break the promise of the same setup. `init` marks such skills. When a later edit adds one of these, the other machines show a notice and still apply it. Links that leave the folder and special files are refused.
 - **Differences:** stay on the machine that differs. The shared setup names no machine.
 - **Missing harness:** its part waits and applies when the harness appears.
-- **Conflicts:** hold only the item that changed on both sides, and continue with the rest. A skill is applied as one unit. Related settings are checked together.
+- **Conflicts:** hold only the item that changed on both sides, and continue with the rest. A file that agent-ops did not put there counts as the user's. A skill is applied as one unit. Related settings are checked together.
 - **One publisher** at first.
-- **Lost machine:** revoke its Git access and sign out its AI accounts. If it was the publisher, replace the key on every machine. An offline machine trusts the old key until then, and the guide must say so.
+- **Lost machine:** revoke its Git key and sign out its AI accounts. If it was the publisher, make a new key with a higher key number and join each machine again. An offline machine trusts the old key until then, and the guide must say so.
 
-The new code must match today's journal, backups, recheck before write and crash recovery.
+The new code must match today's journal, backups, recheck before write and crash recovery. For each item it records the last shared version, what was written and the file mode. It remembers the highest revision seen for each key.
 
 ### Publishing is automatic
 
@@ -157,19 +159,25 @@ Running `sync init` is the user's consent to share their own setup with their ow
 
 These checks stay, because they catch accidents without asking anyone: possible secrets, broken links and the removal of more than three files hold the change and show a notice.
 
-`sync undo` on the source publishes the previous setup again. Every machine also keeps its own backup.
+`sync undo` restores the source files first, then publishes them as a newer revision, so the next automatic publish cannot bring the bad edit back. Every machine also keeps its own backup. `sync pause` stops a machine at once.
 
-**Accepted risk:** agents obey these files. If an agent writes a harmful instruction on the source, it reaches the other machines within about two hours. The owner accepts this for their own machines, and the README must tell other users.
+The publisher checks, signs and verifies the same frozen copy, never the live files. It runs with a fixed environment and Git hooks turned off. Its signing key and its Git key are separate, used for nothing else, and readable only by the user.
+
+**Accepted risk:** agents obey these files. Anything that runs as the user on the source machine can change the setup, or use the key, and reach the other machines within about two hours. The owner accepts this for their own machines, and the README must tell other users.
 
 ### Releases
 
 A merge to `main` at green CI builds, tests, signs and publishes from GitHub Actions. There is no soak. Undo a release by reverting it, which makes a new release.
 
 - **Signing:** a new release-only SSH key in a GitHub environment limited to `main`. The device's `signers` line limits it to the release namespace. Devices can then verify with OpenSSH alone. Build attestations are published too, for anyone who wants to check the origin.
+- **Separate jobs:** one job builds and tests the archive and has no secrets. Another checks that archive's hash and origin, signs it and publishes it. It never runs code from the archive. Releases run one at a time, and a newer merge never cancels a release halfway.
 - **Alternative considered:** attestations only. There is no key to steal, but every user would need `gh` or a new library. Revisit this if that changes.
 - **The setup key never goes to GitHub.**
 - **Public updates:** the signed manifest is part of the public release. New users are notified and run one command. Automatic updates are a choice.
-- **On each device:** verify before activating, check after, return to the old version on failure, and never retry a version that failed. Recovery does not depend on the new version working.
+- **On each device:** verify before activating, run a short check that spends nothing, then switch. Check again after. Return to the old version on failure, and never retry a version that failed. The program and the DuckDB library always switch together.
+- **Recovery:** a small launcher that rarely changes starts the active version. It keeps the previous version and can return to it without systemd, a network or a working new version.
+- **First install:** the recommended steps check the signature before running anything. The key fingerprint is in the README and in the release. The short `curl` command stays as the quick way, and the README says it trusts GitHub and HTTPS.
+- **Key loss or theft:** keep one offline copy. The guide explains how to replace the key and what users must do.
 
 **Honest limit:** someone who controls the GitHub account can ship code to every machine that updates automatically. Released code runs as the user, so separate keys reduce this risk but do not remove it. Today's laptop publisher also signs whatever reaches `main` and passes, so it does not prevent this either. Use a passkey or hardware key, protected `main`, and actions pinned by hash.
 
@@ -177,28 +185,40 @@ A merge to `main` at green CI builds, tests, signs and publishes from GitHub Act
 
 **Block a release:** routing with the fake harness, accounts, ledger, signing, sync between temporary homes, update and rollback from the last public version, a clean install, and old data that must still load.
 
-**Every harness passes one shared contract:** not installed, two accounts kept apart, no key in arguments, recorded success and failures classified correctly, unknown usage never shown as zero, and setup applied twice changes nothing. Keep provider tests that cover real differences.
+**Every harness passes one shared contract:** not installed, two accounts kept apart, no key in arguments, logs or incidents, recorded success and failures classified correctly, unknown usage never shown as zero, and setup applied twice changes nothing. Keep provider tests that cover real differences.
 
-**Only warn:** a weekly job installs the newest CLIs without logins and checks that the commands agent-ops uses still exist. No test uses the maintainer's accounts, docs or devices.
+**Only warn, and only after phase 7:** a weekly job installs the newest CLIs without logins and checks that the commands agent-ops uses still exist. No test uses the maintainer's accounts, docs or devices.
 
 ### Herdr Chibi
 
-It stays a separate project and works without agent-ops. It shares two documented data formats: account usage and job events. It reads the account list, so any number of accounts appears. It uses the same release pattern and keeps its current signing key, so existing users need no transition. It keeps installing when Herdr closes.
+It stays a separate project and works without agent-ops. It shares two documented data formats: account usage and job events. It reads the account list, so any number of accounts appears. It uses the same release pattern and keeps its current signing key, so existing users need no transition. Moving that key to GitHub is a real change in who can ship to them, so an offline copy must exist first. The collector and sidebar learn to read any account list before agent-ops starts sending one. It keeps installing when Herdr closes.
+
+## Moving the live devices
+
+Today's updater refuses downloads over 20 MB and expects two Python-era parts. It cannot install the new version. The publishing machine does not use it at all. So the move is a planned one-time step on each device, done by the maintainer's agent over SSH.
+
+1. Add separate off switches to the Python for releases, docs, settings and catalog. This is the only change allowed to the Python. Today one timer runs docs and releases together.
+2. Finish or stop waiting work, under the existing locks.
+3. Install the new version beside the old one, with the new release key.
+4. Move one channel at a time: releases first, and docs, settings and catalog in the sync phase. Cover systemd timers, the Windows sign-in task, manual runs and the check that runs on use. The Windows task keeps calling the old command until the last phase.
+5. Prove an update, a rollback and another update before the next device.
+
+The old version stays installed and able to run until every channel has moved.
 
 ## Phases
 
-Each ships alone and has a way back.
+Each ships alone, has its own plan and has a way back.
 
-| Phase                      | Work                                                                                                                                    | Done when                                                                                                                           |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| **0. Fix what is unsafe**  | The defects below                                                                                                                       | Each defect has a test that failed before the fix                                                                                   |
-| **1. Release from GitHub** | Both projects. One download with DuckDB inside, public signed manifest, `update` in TypeScript. Retire laptop publishing and both soaks | A merge reaches every device with the laptop publisher off. A changed file is rejected, and a broken version rolls back             |
-| **2. Any accounts**        | Config, `setup`, tool detection, install command, harness contract, DuckDB index. Chibi reads the account list                          | A container with only one harness gets only its routes. A third account needs no code. Reports match today's output                 |
-| **3. Sync for anyone**     | New sync in TypeScript: `init`, `join`, any device name, more harnesses, per-item conflicts                                             | A fresh machine joins with one command. Lost key, stale join and interrupted apply are tested. The Python test checklist is covered |
-| **4. One program**         | Delete the Python. `agent-ops` becomes the one command                                                                                  | The program runs on a clean machine with no Python, Bun or DuckDB installed, and all devices use it                                 |
-| **5. Outside users**       | New README. Invite 3 to 5 people on Linux or WSL2                                                                                       | Three finish setup without help                                                                                                     |
-
-**Order rules:** keep the whole current Python receiver installable until phase 4. Nothing new is added to the Python. Move one channel at a time: releases, docs, settings, then catalog. Each channel has its own off switch, so two writers never run together. A change that breaks a device rolls back by itself.
+| Phase                                 | Work                                                                                                      | Done when                                                                                   |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| **0. Fix what is unsafe**             | The defects below                                                                                         | Each defect has a test that failed before the fix                                           |
+| **1. Chibi releases from GitHub**     | The small project goes first and proves the release pattern                                               | A merge publishes with the laptop off, and a v1.2.0 install updates to it                   |
+| **2. One download**                   | Compile agent-ops with DuckDB beside it. Replace code that expects Bun or a separate DuckDB. Report index | Every command, background job and hook works on a clean machine with no Bun or DuckDB       |
+| **3. agent-ops releases from GitHub** | Signing, launcher, `update`, the device move. Retire the laptop publisher and soak                        | A merge reaches every device. A changed file is rejected, and a broken version rolls back   |
+| **4. Any accounts**                   | Config, [guided setup](2027-01-01-onboarding-design.md), harness contract. Chibi reads the account list   | A new user finishes a first job in 5 minutes. A third account needs no code                 |
+| **5. Sync for anyone**                | `init`, `join`, publish, undo, per-item conflicts. Move the docs, settings and catalog channels           | A fresh machine joins with one command. Lost key, old code and interrupted apply are tested |
+| **6. One program**                    | Delete the Python. `agent-ops` becomes the one command                                                    | The Python test checklist is covered, and all devices run only the new program              |
+| **7. Outside users**                  | New README. Try two rivals. Invite 3 to 5 people on Linux or WSL2                                         | Three finish setup without help                                                             |
 
 **Later, if users ask:** macOS, MCP and hook sync, several publishers, the audits in issues #1 to #4.
 
@@ -207,8 +227,8 @@ Each ships alone and has a way back.
 Found in review and confirmed in the code.
 
 1. **A failed worktree falls back to the real folder.** `fanout/src/workspace.ts:196-209`. A job that writes must stop instead, unless the user allows it.
-2. **Attachment cleanup can delete the user's own `.fanout/inputs`.** `fanout/src/attach.ts:57-70`, when a job runs without a worktree.
-3. **Provider-specific error rules never run.** `fanout/src/run.ts:858` calls the shared classifier, so overrides such as `adapters/river.ts:120-132` are skipped.
+2. **Attachment cleanup can delete the user's own `.fanout/inputs`.** `fanout/src/attach.ts:57-70`, when a job runs without a worktree. Each job must use its own folder and delete only that.
+3. **Provider-specific error rules never run.** `fanout/src/run.ts:858` calls the shared classifier, so overrides such as `adapters/river.ts:120-132` are skipped. Keep the shared rules and the fake harness working. Test that a fake key echoed by a worker does not stay in logs.
 4. **Two `doctor` checks can pass without reading anything.** `fanout/src/upkeep/doctor.ts:220,248` look in the current folder when `FANOUT_HOME` is unset.
 
 ## Left to the builder

@@ -1,6 +1,6 @@
 # agent-ops onboarding
 
-Status: proposed. Part of the [product direction](2027-01-01-product-direction-design.md). Setup is built in phase 2, sharing and joining in phase 3.
+Status: proposed. Part of the [product direction](2027-01-01-product-direction-design.md). Setup is built in phase 4, sharing and joining in phase 5.
 
 ## Intent
 
@@ -44,7 +44,7 @@ Offer a new private GitHub repository when `gh` is signed in, or take any Git ad
 
 ### Another machine
 
-1. **Check the code.** It holds the repository address, the setup ID, the full key fingerprint and the revision. It is about 90 characters. It gives no access by itself.
+1. **Check the code.** It holds the repository address, the setup ID, the full key fingerprint, the key number, the revision and the manifest hash. It is about 150 characters, so it is copied, not typed. An old code is refused with the command that makes a new one. It gives no access by itself.
 2. **Get read access.** If `gh` is signed in, add a read-only key for this machine. If not, show one `agent-ops sync allow` command to paste on the first machine. There is no server between them, so a short pairing code is not possible.
 3. **Differences.** For each file that differs, take the shared one, keep mine, or show the difference. Back up before replacing.
 4. **Accounts, summary, test job,** as on the first machine. The summary names anything that is waiting for an agent that is not installed.
@@ -70,7 +70,7 @@ Offer a new private GitHub repository when `gh` is signed in, or take any Git ad
 - On a clean Linux container with one fake agent, a script finishes setup and a test job in under 5 minutes without editing a file.
 - Tests drive each journey through a real terminal: accept, cancel at every step, run again, 56 columns, no colour, and no terminal at all.
 - Cancelling before the summary leaves the home folder unchanged, byte for byte.
-- Three outside users finish without help (phase 5).
+- Three outside users finish without help (phase 7).
 
 ## Left to the builder
 
