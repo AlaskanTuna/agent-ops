@@ -83,7 +83,7 @@ The diagram follows one `fanout` job from a lead agent to the worker and the led
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="/docs/readme/architecture-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="/docs/readme/architecture-light.svg">
-  <img src="/docs/readme/architecture-light.svg" alt="agent-ops architecture: the developer asks a lead agent to fan out work; the fanout CLI ranks models from the catalog, runs worker CLIs per worktree against model providers, and appends events to a JSONL ledger that report hooks, daily upkeep and fanout report read. Signed updates reach the CLI from GitHub Releases.">
+  <img src="/docs/readme/architecture-light.svg" alt="agent-ops architecture: the developer asks a lead agent to fan out work; the fanout CLI ranks models from the catalog, runs worker CLIs per worktree against model providers, and appends events to a JSONL ledger that report hooks, daily upkeep and fanout report read. Signed updates reach the CLI from GitHub Releases. agent-ops sync publishes the shared setup, signed, to a private Git repository that other machines read.">
 </picture>
 
 The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [architecture.json](/docs/readme/architecture.json).
