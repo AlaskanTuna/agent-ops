@@ -65,10 +65,28 @@ jobs:
       - run: |
           home=$(mktemp -d)
           env -i HOME="$home" XDG_RUNTIME_DIR="$home" PATH="$PATH" bash fanout/install/verify.sh
+  # The download users will get, on a machine with no Bun and no DuckDB.
+  download:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - run: bash fanout/install/clean/run.sh
+      - run: bun test fanout/tests/compiled.test.ts -t probe
   # One name for the branch rule, whatever jobs are added above.
   ci:
     if: always()
-    needs: [static, fanout, maintenance, install]
+    needs: [static, fanout, maintenance, install, download]
     runs-on: ubuntu-24.04
     steps:
       - run: test "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = false

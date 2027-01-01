@@ -326,7 +326,7 @@ if guard report; then
   rout="$("$FANOUT" report 2>"$VHOME/report.err")" || rcode=$?
   if [ "$rcode" -eq 0 ]; then
     report_pass report "report runs"
-  elif grep -q 'duckdb not found' "$VHOME/report.err"; then
+  elif grep -q 'DuckDB is not available' "$VHOME/report.err"; then
     report_pass report "duckdb absent; ledger and run unaffected (note)"
   else
     report_fail report "$(tail -1 "$VHOME/report.err")"

@@ -55,7 +55,14 @@ export class FakeAdapter implements Adapter {
       writeCounters(counters)
     }
     const worker = process.env.FANOUT_FAKE_WORKER ?? join(import.meta.dir, '../../tests/helpers/fake-worker.ts')
-    const argv = ['bun', worker, scenario, i.briefPath, '--max-turns', String(i.maxTurns)]
+    const argv = [
+      ...(worker.endsWith('.ts') ? ['bun'] : []),
+      worker,
+      scenario,
+      i.briefPath,
+      '--max-turns',
+      String(i.maxTurns)
+    ]
     for (const a of i.allow) argv.push('--allow', a)
     const secrets: string[] = []
     const fakeSecret = process.env.FAKE_SECRET

@@ -15,6 +15,7 @@ import { killGroup, readStartTicks, runProcess, workerEnv } from './exec'
 import { acquireLease, leasePath } from './lease'
 import { reapStaleLeases } from './reaper'
 import { dataDir } from './paths'
+import { selfArgv } from './self'
 import { applyEffort, candidates, nextCandidate, nextRung, resolveModel, type PickInput } from './pick'
 import { formatLocalHM, noChangeDetail, noChangeNote, renderBlock, type PreFallback, type RenderExtra } from './result'
 import {
@@ -188,8 +189,8 @@ export async function runDetached(o: RunOptions, passthrough: string[]): Promise
   } catch {
     // log failures never break a run
   }
-  const script = process.argv[1] ?? ''
-  const child = spawn(process.execPath, [script, 'run', ...passthrough, '--root', root], {
+  const [exe, ...args] = selfArgv(['run', ...passthrough, '--root', root])
+  const child = spawn(exe, args, {
     cwd: process.cwd(),
     env: { ...process.env },
     detached: true,
