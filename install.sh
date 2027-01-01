@@ -22,17 +22,19 @@ case "$(uname -m)" in
   *) fail "$(uname -m) is not supported" ;;
 esac
 wanted=${1-}
-case "$wanted" in
-  '') from=/latest/download ;;
-  *[!0-9.]*) fail 'usage: sh install.sh [version, such as 0.2.0]' ;;
-  *) from=/download/v$wanted ;;
-esac
+if [ -z "$wanted" ]; then
+  from=/latest/download
+else
+  echo "$wanted" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || fail 'usage: sh install.sh [version, such as 0.2.0]'
+  from=/download/v$wanted
+fi
 app=$HOME/.local/lib/agent-ops/app
 
 mkdir -p "$app/versions" "$app/skill"
 exec 9>>"$app/lock"
 flock -n 9 || fail 'another install or update is running'
 install_program() {
+  rm -rf "$app"/stage.*
   stage=$(mktemp -d "$app/stage.XXXXXX")
   trap 'rm -rf "$stage"' EXIT
   trap 'exit 1' INT TERM
@@ -53,14 +55,18 @@ install_program() {
   echo "$3  $stage/archive" | sha256sum -c --quiet - >/dev/null 2>&1 || fail 'the download does not match the release'
   tar -xzf "$stage/archive" --no-same-owner -C "$stage"
   new=$stage/agent-ops-$version-linux-$arch
+  [ "$(sed -n 's/^version=//p' "$new/BUILD")" = "$version" ] && [ -z "$(find "$new" ! -type f ! -type d)" ] ||
+    fail 'the download is not what the release describes'
   timeout -k 5 60 "$new/fanout" self-check >/dev/null || fail 'the program does not run on this machine'
 
-  rm -rf "$app/versions/$version"
+  rm -rf "$app/versions/$version" "$app/previous" "$app/misses"
   mv "$new" "$app/versions/$version"
   cp "$app/versions/$version/update.sh" "$app/update.sh"
   cp "$app/versions/$version/skill/SKILL.md" "$app/skill/SKILL.md"
   hash=$(sha256sum "$stage/release.json" | cut -c1-64)
-  printf '{"pending":"","highest":"%s","hash":"%s","auto":false,"failed":[]}' "$version" "$hash" >"$app/state.json"
+  auto=false
+  grep -qs '"auto":true' "$app/state.json" && auto=true
+  printf '{"pending":"","highest":"%s","hash":"%s","auto":%s,"failed":[]}' "$version" "$hash" "$auto" >"$app/state.json"
   # Everything is on the disk before the link makes it count as installed.
   sync -f "$app"
   ln -sfnT "versions/$version" "$app/active"
@@ -68,8 +74,9 @@ install_program() {
   echo "Installed agent-ops $version."
 }
 
-# Running this again finishes or repairs an install that was cut off.
-if [ -s "$app/update.sh" ] && [ -s "$app/state.json" ] && timeout -k 5 60 "$app/active/fanout" self-check >/dev/null 2>&1; then
+# Running this again finishes or repairs an install that was cut off. Naming another version installs that one.
+installed=$(sed -n 's/^version=//p' "$app/active/BUILD" 2>/dev/null || :)
+if [ "${wanted:-$installed}" = "$installed" ] && [ -s "$app/update.sh" ] && [ -s "$app/state.json" ] && timeout -k 5 60 "$app/active/fanout" self-check >/dev/null 2>&1; then
   echo 'agent-ops is already installed. To update it: fanout update'
 else
   install_program

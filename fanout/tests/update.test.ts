@@ -10,6 +10,7 @@ import {
   readlinkSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync
 } from 'node:fs'
@@ -610,6 +611,37 @@ test('running the installer again repairs what was cut off', async () => {
   rmSync(app + '/active')
   expect((await run('sh', 'install.sh', '0.1.9')).out).toContain('asked for 0.1.9')
 }, 30000)
+
+test('naming a version replaces an install whose updater is broken', async () => {
+  newUser()
+  release('0.2.0', '[ "$1" != update ] || exit 42')
+  await ok('sh', 'install.sh')
+  const bad = app + '/active/fanout'
+  expect((await run(bad, 'update')).code).toBe(42)
+  mkdirSync(app + '/stage.killed')
+  release('0.2.1')
+  files['/download/v0.2.1/release.json'] = files[latest]
+  files['/download/v0.2.1/release.json.sig'] = files[latest + '.sig']
+  expect(await ok('sh', 'install.sh')).toContain('already installed')
+  expect(await ok('sh', 'install.sh', '0.2.1')).toContain('Installed agent-ops 0.2.1.')
+  expect(await ok(bad, 'update')).toBe('Already up to date.\n')
+  expect(readdirSync(app).filter((name) => name.startsWith('stage'))).toEqual([])
+  expect((await run('sh', 'install.sh', '1.0')).out).toContain('usage')
+}, 30000)
+
+test('a damaged version does not replace the recovery script, and updates are private', async () => {
+  release('0.2.1')
+  const damaged = app + '/versions/0.2.0/update.sh'
+  for (const damage of [() => writeFileSync(damaged, ''), () => {}]) {
+    rmSync(damaged, { force: true })
+    damage()
+    expect(await update('--check')).toContain('0.2.1 is available')
+    expect(read(script)).toBe(read(build + '/update.sh'))
+  }
+  await ok('sh', '-c', `umask 000; "${bin}" update`)
+  expect(statSync(app + '/state.json').mode & 0o077).toBe(0)
+  expect(statSync(app + '/versions/0.2.1').mode & 0o077).toBe(0)
+})
 
 // Last, because it stops the server.
 test('a network outage never counts as an updater crash', async () => {

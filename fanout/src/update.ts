@@ -124,6 +124,8 @@ function link(name: string, target: string) {
 }
 
 function replace(from: string, to: string) {
+  // A damaged version must not damage the copy that can undo it.
+  if (!fs.existsSync(from) || !fs.statSync(from).size) return
   if (fs.existsSync(to) && read(from) === read(to)) return
   fs.copyFileSync(from, to + '.next')
   run(['sync', to + '.next'])
@@ -226,6 +228,7 @@ export async function update(args: string[]) {
     return 2
   }
   let fd: number | undefined
+  process.umask(0o077)
   try {
     if (mode !== '--rollback' && !mode.startsWith('auto '))
       check(typeof RELEASE_KEY !== 'undefined' && RELEASE_KEY, 'Updates are not set up in this build.')

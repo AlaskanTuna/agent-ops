@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+umask 077
 cd "$HOME/.local/lib/agent-ops/app"
 [ /proc/self/fd/0 -ef lock ] || exec 0>>lock
 flock -n 0 || exit 0
