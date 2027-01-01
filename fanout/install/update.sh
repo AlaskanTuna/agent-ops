@@ -12,7 +12,7 @@ save() {
     sync .
 }
 json='{"pending":"","highest":"","hash":"","auto":false,"failed":[]}'
-if [ -f state.json ]; then json=$(cat state.json); fi
+case "$(cat state.json 2>/dev/null)" in '{"pending":"'*'"failed":['*']}'*) json=$(cat state.json) ;; esac
 pending=${json#*:\"}
 pending=${pending%%\"*}
 rest=${json#*,}
@@ -47,15 +47,16 @@ case ${1-} in
     daily)
         now=$(date +%s)
         last=$(stat -c %Y daily 2>/dev/null || echo 0)
-        [ "$((now-last))" -ge 86400 ] || exit 0
-        touch daily ;;
+        # A date in the future means that the clock was wrong.
+        [ "$now" -lt "$last" ] || [ "$((now-last))" -ge 86400 ] || exit 0 ;;
     '') ;;
     *) exit 2 ;;
 esac
+touch daily
 rm -f completed
 before=$(readlink active)
 code=0
-timeout -k 5 600 active/fanout update --auto || code=1
+timeout -k 5 880 active/fanout update --auto || code=1
 if [ -f completed ] || [ "$before" != "$(readlink active)" ]; then
     rm -f misses
     exit "$code"

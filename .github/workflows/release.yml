@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.next.outputs.version }}
+      last: ${{ steps.next.outputs.last }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,9 +30,10 @@ jobs:
         run: |
           set -euo pipefail
           last=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          echo "last=$last" >> "$GITHUB_OUTPUT"
           if [[ -z "$last" ]]; then
             echo version=0.2.0 >> "$GITHUB_OUTPUT"
-          elif ! git diff --quiet "$last" HEAD -- install.sh package.json bun.lock fanout ':!fanout/tests' ':!fanout/README.md'; then
+          elif ! git diff --quiet "$last" HEAD -- .github/workflows/release.yml install.sh package.json bun.lock fanout ':!fanout/tests' ':!fanout/README.md'; then
             [[ "$last" =~ ^v([0-9]+\.[0-9]+)\.([0-9]+)$ ]]
             echo "version=${BASH_REMATCH[1]}.$((BASH_REMATCH[2] + 1))" >> "$GITHUB_OUTPUT"
           fi
@@ -48,6 +50,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       ARCH: ${{ matrix.arch }}
+      LAST: ${{ needs.version.outputs.last }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,6 +66,19 @@ jobs:
           bun fanout/install/compile.ts --out "$RUNNER_TEMP/app" --version "$VERSION" --pack "$archive"
           bash fanout/install/clean/run.sh "$archive"
           cp install.sh "$RUNNER_TEMP/dist/"
+      # A new version must be able to read a real public release, or it could never update again.
+      - if: needs.version.outputs.last != ''
+        run: |
+          set -euo pipefail
+          HOME=$(mktemp -d)
+          export HOME
+          app="$HOME/.local/lib/agent-ops/app"
+          mkdir -p "$app/versions"
+          mv "$RUNNER_TEMP/app" "$app/versions/$VERSION"
+          ln -s "versions/$VERSION" "$app/active"
+          out=$("$app/active/fanout" update --check 2>&1 || true)
+          echo "$out"
+          [[ "$out" == 'Older release refused.' ]]
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.arch }}
@@ -171,17 +187,23 @@ jobs:
           fanout="$HOME/.local/bin/fanout"
           curl -fsSL --retry 5 -o install.sh "$site/latest/download/install.sh"
           patch=${VERSION##*.}
-          old=${VERSION%.*}.$((patch - 1))
-          if (( patch > 0 )) && curl -fsSIL -o /dev/null "$site/download/v$old/release.json"; then
+          old=none
+          if (( patch > 0 )); then
+            old=${VERSION%.*}.$((patch - 1))
+            code=$(curl -sSL --retry 5 -o /dev/null -w '%{http_code}' "$site/download/v$old/release.json")
+            if [[ "$code" == 404 ]]; then old=none; else [[ "$code" == 200 ]]; fi
+          fi
+          if [[ "$old" == none ]]; then
+            sh install.sh
+          else
             sh install.sh "$old"
             [[ "$("$fanout" --version)" == "fanout $old" ]]
             "$fanout" update
-            [[ "$("$fanout" --version)" == "fanout $VERSION" ]]
+          fi
+          [[ "$("$fanout" --version)" == "fanout $VERSION" ]]
+          [[ "$("$fanout" update)" == 'Already up to date.' ]]
+          if [[ "$old" != none ]]; then
             "$fanout" update --rollback
             [[ "$("$fanout" --version)" == "fanout $old" ]]
-          else
-            sh install.sh
-            [[ "$("$fanout" --version)" == "fanout $VERSION" ]]
-            "$fanout" update
           fi
           "$fanout" self-check

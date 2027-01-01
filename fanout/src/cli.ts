@@ -43,7 +43,8 @@ async function main(): Promise<number> {
     try {
       dataDir(true)
       const catalog = (await import('./catalog')).loadCatalog()
-      if (catalog.fatal || !catalog.rows.length) throw Error()
+      // A broken private catalog is the user's to fix. It says nothing about this version.
+      if (!catalog.fatal && !catalog.rows.length) throw Error()
       const { readEvents } = await import('./events')
       readEvents(0)
       const { DuckDBInstance } = await import('@duckdb/node-api')

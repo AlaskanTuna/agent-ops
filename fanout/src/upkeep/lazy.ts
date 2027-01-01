@@ -25,12 +25,11 @@ export async function maybeLazyUpkeep(): Promise<void> {
   try {
     if (process.env.FANOUT_NO_LAZY === '1') return
     const app = appDir()
-    if (
-      existsSync(app + '/update.sh') &&
-      !existsSync((process.env.XDG_RUNTIME_DIR ?? '/run/user/' + process.getuid!()) + '/systemd/private') &&
-      (!existsSync(app + '/daily') || Date.now() - statSync(app + '/daily').mtimeMs >= DAY_MS)
-    ) {
-      spawn('sh', [app + '/update.sh', 'daily'], { detached: true, stdio: 'ignore' }).unref()
+    // Covers a missing or stopped timer. The timer's own checks touch the same file.
+    if (existsSync(app + '/update.sh')) {
+      const age = existsSync(app + '/daily') ? Date.now() - statSync(app + '/daily').mtimeMs : DAY_MS
+      if (age < 0 || age >= DAY_MS)
+        spawn('sh', [app + '/update.sh', 'daily'], { detached: true, stdio: 'ignore' }).unref()
     }
     if (usingFallbackDir()) return
     void dataDir()

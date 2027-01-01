@@ -124,16 +124,29 @@ function link(name: string, target: string) {
 }
 
 function replace(from: string, to: string) {
+  if (fs.existsSync(to) && read(from) === read(to)) return
   fs.copyFileSync(from, to + '.next')
+  run(['sync', to + '.next'])
   fs.renameSync(to + '.next', to)
 }
 
+function load() {
+  try {
+    return JSON.parse(read('state.json'))
+  } catch {
+    // Missing, or emptied by a power cut. update.sh starts again from the same values.
+    return { pending: '', highest: '', hash: '', auto: false, failed: [] as string[] }
+  }
+}
+
 async function locked(mode: string, fd: number) {
-  const state = fs.existsSync('state.json')
-    ? JSON.parse(read('state.json'))
-    : { pending: '', highest: '', hash: '', auto: false, failed: [] }
+  let state = load()
   const restore = () => run(['sh', 'update.sh', 'rollback'], fd)
-  if (state.pending || mode === '--rollback') return restore().trim()
+  if (state.pending || mode === '--rollback') {
+    const restored = restore().trim()
+    if (!mode.startsWith('auto ')) return restored
+    state = load()
+  }
   if (mode.startsWith('auto ')) {
     state.auto = mode === 'auto on'
     save(state)
@@ -146,12 +159,13 @@ async function locked(mode: string, fd: number) {
   const current = buildVersion('active')
   check(compare(version, current) >= 0 && compare(version, state.highest) >= 0, 'Older release refused.')
   check(version !== state.highest || state.hash === digest, 'Release changed.')
-  check(!state.failed.includes(version), 'This version failed before.')
+  // A person may try again: the cause can be this machine, such as a power cut.
+  check(mode !== '--auto' || !state.failed.includes(version), 'This version failed before.')
   if (version === current || mode === '--check') {
     if (state.highest !== version) save({ ...state, highest: version, hash: digest })
     return version === current ? 'Already up to date.' : `Version ${version} is available.`
   }
-  const sum = await download('/download/v' + version + '/' + item.name, 'stage/archive', item.size, 300)
+  const sum = await download('/download/v' + version + '/' + item.name, 'stage/archive', item.size, 700)
   check(fs.statSync('stage/archive').size === item.size && sum === item.sha256, 'Archive does not match.')
   extract(top, fd)
   const dir = 'versions/' + version
@@ -176,7 +190,8 @@ async function locked(mode: string, fd: number) {
   state.highest = version
   state.hash = digest
   // A crash before the second self-check commits leaves the candidate quarantined.
-  state.failed.push(version)
+  const others = state.failed.filter((v: string) => v !== version)
+  state.failed = [...others, version]
   const ready = test(dir)
   save({ ...state, pending: ready ? old : '' })
   check(ready, 'Self-check failed.')
@@ -188,8 +203,7 @@ async function locked(mode: string, fd: number) {
     run(['sync', '-f', '.'])
     check(test('active'), 'Self-check failed.')
     remove('misses')
-    state.failed.pop()
-    save(state)
+    save({ ...state, failed: others })
   } catch (error) {
     restore()
     throw error
@@ -235,7 +249,7 @@ export async function update(args: string[]) {
     }
     if (!lock && ['', '--auto', '--check'].includes(mode) && programDir() === fs.realpathSync('active'))
       replace('active/update.sh', 'update.sh')
-    return 0
+    return lock && mode !== '--auto' ? 1 : 0
   } catch (error) {
     console.error(error instanceof Refusal ? error.message : 'Update failed.')
     return 1

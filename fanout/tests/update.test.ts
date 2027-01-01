@@ -294,8 +294,9 @@ for (const [problem, body] of Object.entries({
     'a candidate that ' + problem + ' is refused once',
     async () => {
       const { path } = release('0.2.1', body)
+      await update('auto', 'on')
       for (let i = 0; i < 2; i++) {
-        expect((await run(bin, 'update')).code).toBe(1)
+        expect((await run(bin, 'update', '--auto')).code).toBe(1)
         expect(active()).toBe('0.2.0')
         expect(state().failed).toContain('0.2.1')
       }
@@ -324,7 +325,7 @@ test('automatic checks are opt-in and replace the script only after a completed 
   expect(requests.length).toBe(n)
 })
 
-test('without a user systemd session, use starts at most one daily check', async () => {
+test('using fanout starts at most one check a day when no timer does', async () => {
   release('0.2.0')
   await update('auto', 'on')
   delete env.FANOUT_NO_LAZY
@@ -335,9 +336,13 @@ test('without a user systemd session, use starts at most one daily check', async
   await ok(bin, 'status', '--brief')
   await ok(script, 'daily')
   expect(requests).toEqual([latest, latest + '.sig'])
+  tool(['touch', '-d', '+3 days', app + '/daily'])
+  await ok(script, 'daily')
+  expect(requests).toHaveLength(4)
 })
 
 test('three consecutive updater crashes restore the old version with no working program', async () => {
+  await update('auto', 'on')
   release('0.2.1', '[ "$2" != --auto ] || kill -KILL $$')
   await update()
   for (let i = 0; i < 3; i++) {
@@ -346,7 +351,7 @@ test('three consecutive updater crashes restore the old version with no working 
   }
   expect(active()).toBe('0.2.0')
   expect(state().failed).toContain('0.2.1')
-  expect((await run(bin, 'update')).code).toBe(1)
+  expect((await run(bin, 'update', '--auto')).out).toContain('failed before')
   expect(read(app + '/skill/SKILL.md')).toBe(read(build + '/skill/SKILL.md'))
 })
 
@@ -376,7 +381,7 @@ exec /usr/bin/tar "$@"`
   const first = run(bin, 'update')
   try {
     await waitFor(() => existsSync(home + '/extracting'), 3000)
-    expect(await update('--check')).toMatch(/busy/i)
+    expect(await run(bin, 'update', 'auto', 'off')).toMatchObject({ code: 1, out: 'Update busy.\n' })
   } finally {
     rmSync(home + '/extracting', { force: true })
     await first
@@ -515,8 +520,7 @@ test('a new user installs, updates and rolls back', async () => {
   expect(read(home + '/systemctl.log')).toContain('enable --now agent-ops-update.timer')
   expect(read(home + '/config/systemd/user/agent-ops-update.service')).toContain('app/update.sh')
   expect(readdirSync(app).filter((name) => name.startsWith('stage'))).toEqual([])
-  const again = await run('sh', 'install.sh')
-  expect(again).toMatchObject({ code: 1, out: 'agent-ops: already installed. Run: fanout update\n' })
+  expect(await ok('sh', 'install.sh')).toContain('already installed')
   release('0.2.1')
   await ok(command, 'update')
   expect(await ok(command, '--version')).toBe('fanout 0.2.1\n')
@@ -561,6 +565,51 @@ test('the program, the installer and the workflow use the same public key', () =
   expect(keys[0]).toBeTruthy()
   expect(new Set(keys).size).toBe(1)
 })
+
+test('a version that failed for a local reason can be tried again by hand', async () => {
+  release('0.2.1')
+  await ok('sh', '-c', `mkdir -p "${home}/.config/agent-ops" && echo broken >"${home}/.config/agent-ops/catalog.csv"`)
+  writeFileSync(app + '/state.json', '{"pending":"","highest":"","hash":"","auto":true,"failed":["0.2.1"]}')
+  expect((await run(bin, 'update', '--auto')).out).toContain('failed before')
+  expect(active()).toBe('0.2.0')
+  await update()
+  expect(active()).toBe('0.2.1')
+  expect(state().failed).toEqual([])
+})
+
+test('an empty state file, as after a power cut, does not stop updates or rollback', async () => {
+  release('0.2.1')
+  writeFileSync(app + '/state.json', '')
+  await update()
+  expect(active()).toBe('0.2.1')
+  writeFileSync(app + '/state.json', '')
+  await ok(script, 'rollback')
+  expect(active()).toBe('0.2.0')
+  expect(state().failed).toEqual(['0.2.1'])
+})
+
+test('running the installer again repairs what was cut off', async () => {
+  newUser()
+  release('0.2.0')
+  await ok('sh', 'install.sh')
+  const command = home + '/.local/bin/fanout'
+  rmSync(command)
+  rmSync(home + '/config', { recursive: true })
+  await ok('sh', 'install.sh')
+  expect(await ok(command, '--version')).toBe('fanout 0.2.0\n')
+  expect(existsSync(home + '/config/systemd/user/agent-ops-update.timer')).toBe(true)
+  for (const file of ['active/fanout', 'state.json', 'update.sh']) {
+    rmSync(app + '/' + file)
+    writeFileSync(app + '/' + file, '')
+    expect(await ok('sh', 'install.sh')).toContain('Installed agent-ops 0.2.0.')
+    expect(await ok(command, '--version')).toBe('fanout 0.2.0\n')
+  }
+  const { manifest } = release('0.2.0')
+  files['/download/v0.1.9/release.json'] = Buffer.from(JSON.stringify(manifest))
+  files['/download/v0.1.9/release.json.sig'] = files[latest + '.sig']
+  rmSync(app + '/active')
+  expect((await run('sh', 'install.sh', '0.1.9')).out).toContain('asked for 0.1.9')
+}, 30000)
 
 // Last, because it stops the server.
 test('a network outage never counts as an updater crash', async () => {
