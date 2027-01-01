@@ -41,30 +41,30 @@ The risk of approach 1 is losing what the Python already handles, such as a cras
 
 ## Stack
 
-One TypeScript program, compiled to one file per platform. Users install nothing else except Git, OpenSSH and the agent CLIs they choose.
+One TypeScript program in one download per platform: the compiled program, with the DuckDB library beside it. Users install nothing else except Git, OpenSSH and the agent CLIs they choose.
 
-| Layer                         | Choice                                                  | Why                                                                                                           |
-| ----------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Language                      | TypeScript 7, strict                                    | Fanout already uses it                                                                                        |
-| Runtime                       | Bun 1.4, pinned, built with `bun build --compile`       | One file with no Bun or Python needed. Loading `.env` and `bunfig.toml` from the current folder is turned off |
-| Platforms                     | Linux and WSL2, x64 and arm64                           | macOS later                                                                                                   |
-| Commands                      | The existing parser                                     | No framework needed                                                                                           |
-| Checking config and manifests | Zod                                                     | These files cross a trust boundary                                                                            |
-| Editing user config           | `@decimalturn/toml-patch`, `yaml`, `jsonc-parser`       | Change one key and keep the user's comments                                                                   |
-| Job records                   | JSONL files, append only                                | Already in use. The source of truth                                                                           |
-| Reports                       | SQLite, built into Bun                                  | An index that can be deleted and rebuilt                                                                      |
-| Setup storage                 | The user's private Git repository, through system `git` | Works with any host                                                                                           |
-| Signing                       | Ed25519 SSH keys through `ssh-keygen`                   | Already in use and already installed                                                                          |
-| Secret check                  | Built-in patterns, plus gitleaks when installed         | A new user should not need gitleaks                                                                           |
-| Schedule                      | systemd user timers                                     | Without systemd, check when a command runs                                                                    |
-| Build and release             | GitHub Actions, GitHub Releases, build attestations     | Free for a public repository                                                                                  |
-| Tests                         | `bun test`, the fake harness, clean containers          | No accounts or quota needed                                                                                   |
-| Code checks                   | `tsc`, Prettier, commitlint, husky, gitleaks            | Already in use                                                                                                |
-| Optional                      | CLIProxyAPI, for providers that need it                 | Off unless the user turns it on                                                                               |
+| Layer                         | Choice                                                          | Why                                                                                             |
+| ----------------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Language                      | TypeScript 7, strict                                            | Fanout already uses it                                                                          |
+| Runtime                       | Bun 1.4, pinned, built with `bun build --compile`               | No Bun or Python needed. Loading `.env` and `bunfig.toml` from the current folder is turned off |
+| Platforms                     | Linux and WSL2, x64 and arm64                                   | macOS later                                                                                     |
+| Commands                      | The existing parser                                             | No framework needed                                                                             |
+| Checking config and manifests | Zod                                                             | These files cross a trust boundary                                                              |
+| Editing user config           | `@decimalturn/toml-patch`, `yaml`, `jsonc-parser`               | Change one key and keep the user's comments                                                     |
+| Job records                   | JSONL files, append only                                        | Already in use. The source of truth                                                             |
+| Reports and analysis          | DuckDB 2.0, through `@duckdb/node-api`, shipped in the download | The owner wants it for future features. It reads JSONL in place and is fast on large files      |
+| Setup storage                 | The user's private Git repository, through system `git`         | Works with any host                                                                             |
+| Signing                       | Ed25519 SSH keys through `ssh-keygen`                           | Already in use and already installed                                                            |
+| Secret check                  | Built-in patterns, plus gitleaks when installed                 | A new user should not need gitleaks                                                             |
+| Schedule                      | systemd user timers                                             | Without systemd, check when a command runs                                                      |
+| Build and release             | GitHub Actions, GitHub Releases, build attestations             | Free for a public repository                                                                    |
+| Tests                         | `bun test`, the fake harness, clean containers                  | No accounts or quota needed                                                                     |
+| Code checks                   | `tsc`, Prettier, commitlint, husky, gitleaks                    | Already in use                                                                                  |
+| Optional                      | CLIProxyAPI, for providers that need it                         | Off unless the user turns it on                                                                 |
 
-There is no server, hosted database, web dashboard or background daemon.
+There is no server, hosted database service, web dashboard or background daemon.
 
-**Tried on 1 January 2027:** fanout compiled for Linux x64 and arm64 at about 81 MB each. The x64 file started in 0.04 seconds with neither Bun nor Python on its path. The TOML and YAML libraries kept comments in a compiled program. The arm64 file was built but not run.
+**Tried on 1 January 2027:** fanout compiled for Linux x64 and arm64 at about 81 MB each, before DuckDB. The x64 file started in 0.04 seconds with neither Bun nor Python on its path. The TOML and YAML libraries kept comments in a compiled program. The arm64 file was built but not run. A test program loaded DuckDB from a `lib` folder beside it, with neither Bun nor DuckDB installed. That download is 65 MB compressed and 171 MB on disk, against 37 MB compressed without DuckDB. The test covered x64 with glibc only.
 
 ### Code layout
 
@@ -76,7 +76,7 @@ route/     pick, run, classify, cooldown, ledger
 sync/      init, publish, join, apply, undo
 trust/     sign, verify, revision check
 update/    download, verify, switch, roll back
-insight/   SQLite index, reports, usage
+insight/   DuckDB index, reports, usage
 schedule/  systemd, or check on use
 ```
 
@@ -87,32 +87,34 @@ Working files move only when a phase changes them.
 agent-ops sends no usage data to its maintainer or anyone else. All records stay on the machine. Network calls go only to GitHub, the user's Git host, and the providers and price or benchmark sources the user turned on.
 
 - **Ledger:** JSONL, one file per month. Jobs, outcomes, tokens, cost, verdicts and incidents. Never synced. The current format stays readable.
-- **Index:** one SQLite file built from the ledger and from harness transcripts. It stores counts, times, models and token totals, never prompt text. It reads only what is new since the last run.
-- **DuckDB goes.** It powers `report` and `insights` only, and each user must install it. In a test on 2.5 GB of real transcripts, SQLite took 24 seconds for the first build and made a 4.6 MB file. A weekly count then took 6 ms. DuckDB takes about 9 seconds on every `insights` run.
+- **Index:** one DuckDB file built from the ledger and from harness transcripts. It stores counts, times, models and token totals, never prompt text. It reads only files that changed since the last run. It can be deleted and rebuilt at any time.
+- **DuckDB stays, and ships with agent-ops.** Users no longer install it. In a test on 2.5 GB of real transcripts, the first build took 4.5 seconds and used about 1 GB of memory. A weekly query then took 0.01 seconds. SQLite took 24 seconds for a similar build.
+- **DuckDB never affects routing.** It loads only for reports and analysis. If it is missing, damaged or unsupported, `pick`, `run` and `sync` still work.
+- **One process at a time.** DuckDB locks its file while a process writes to it. A second report waits briefly, then says the index is busy. Memory and threads are capped.
 
 Issues #1 to #4 (skill, memory, usage and tool-error audits) can use this index later. They are not in this plan.
 
 ## What happens to each existing part
 
-| Part                                               | Plan                                                            |
-| -------------------------------------------------- | --------------------------------------------------------------- |
-| Pick, run, fallback, cooldowns, worktrees          | Keep, with the phase 0 fixes                                    |
-| Ledger, verdicts, incidents, `ack`                 | Keep                                                            |
-| Fanout skill and Claude Code hooks                 | Keep. `setup` offers to install the hooks                       |
-| Model catalog                                      | Keep. Shared rows travel with sync, and private rows stay local |
-| `usage` quota board                                | Keep. Each harness reports its own accounts                     |
-| `report`, `insights`                               | Keep the commands, move to SQLite                               |
-| Discovery, error-pattern learning, housekeeping    | Keep, for configured accounts only                              |
-| Benchmarks                                         | Keep, off until the user adds a key                             |
-| Daily model tests                                  | Keep, off by default because they spend quota                   |
-| Catalog push over SSH                              | Replace with sync                                               |
-| Signed settings and docs sync                      | Rewrite in TypeScript as one sync                               |
-| Device status                                      | Keep for the owner of the machines, read over SSH as now        |
-| Release install, rollback and recovery             | Rewrite in TypeScript as `update`                               |
-| Laptop publisher and soak                          | Delete. GitHub Actions replaces them                            |
-| Skill inventory, tool probes, skill-update checker | Delete. `doctor` and `sync status` cover what is needed         |
-| Transcript mining tool                             | Delete. It was a one-time tool                                  |
-| ModelScope, OpenRouter, River, Meta                | Keep as providers, off by default                               |
+| Part                                               | Plan                                                                                      |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Pick, run, fallback, cooldowns, worktrees          | Keep, with the phase 0 fixes                                                              |
+| Ledger, verdicts, incidents, `ack`                 | Keep                                                                                      |
+| Fanout skill and Claude Code hooks                 | Keep. `setup` offers to install the hooks                                                 |
+| Model catalog                                      | Keep. Shared rows travel with sync, and private rows stay local                           |
+| `usage` quota board                                | Keep. Each harness reports its own accounts                                               |
+| `report`, `insights`, DuckDB                       | Keep. DuckDB moves inside the download, with an index so reports do not reread everything |
+| Discovery, error-pattern learning, housekeeping    | Keep, for configured accounts only                                                        |
+| Benchmarks                                         | Keep, off until the user adds a key                                                       |
+| Daily model tests                                  | Keep, off by default because they spend quota                                             |
+| Catalog push over SSH                              | Replace with sync                                                                         |
+| Signed settings and docs sync                      | Rewrite in TypeScript as one sync                                                         |
+| Device status                                      | Keep for the owner of the machines, read over SSH as now                                  |
+| Release install, rollback and recovery             | Rewrite in TypeScript as `update`                                                         |
+| Laptop publisher and soak                          | Delete. GitHub Actions replaces them                                                      |
+| Skill inventory, tool probes, skill-update checker | Delete. `doctor` and `sync status` cover what is needed                                   |
+| Transcript mining tool                             | Delete. It was a one-time tool                                                            |
+| ModelScope, OpenRouter, River, Meta                | Keep as providers, off by default                                                         |
 
 ## Design
 
@@ -186,14 +188,14 @@ It stays a separate project and works without agent-ops. It shares two documente
 
 Each ships alone and has a way back.
 
-| Phase                      | Work                                                                                                                      | Done when                                                                                                                           |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| **0. Fix what is unsafe**  | The defects below                                                                                                         | Each defect has a test that failed before the fix                                                                                   |
-| **1. Release from GitHub** | Both projects. One compiled file, public signed manifest, `update` in TypeScript. Retire laptop publishing and both soaks | A merge reaches every device with the laptop publisher off. A changed file is rejected, and a broken version rolls back             |
-| **2. Any accounts**        | Config, `setup`, tool detection, install command, harness contract, SQLite reports. Chibi reads the account list          | A container with only one harness gets only its routes. A third account needs no code. Reports match DuckDB, then DuckDB goes       |
-| **3. Sync for anyone**     | New sync in TypeScript: `init`, `join`, any device name, more harnesses, per-item conflicts                               | A fresh machine joins with one command. Lost key, stale join and interrupted apply are tested. The Python test checklist is covered |
-| **4. One program**         | Delete the Python. `agent-ops` becomes the one command                                                                    | The program runs on a clean machine with neither Python nor Bun, and all devices use it                                             |
-| **5. Outside users**       | New README. Invite 3 to 5 people on Linux or WSL2                                                                         | Three finish setup without help                                                                                                     |
+| Phase                      | Work                                                                                                                                    | Done when                                                                                                                           |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **0. Fix what is unsafe**  | The defects below                                                                                                                       | Each defect has a test that failed before the fix                                                                                   |
+| **1. Release from GitHub** | Both projects. One download with DuckDB inside, public signed manifest, `update` in TypeScript. Retire laptop publishing and both soaks | A merge reaches every device with the laptop publisher off. A changed file is rejected, and a broken version rolls back             |
+| **2. Any accounts**        | Config, `setup`, tool detection, install command, harness contract, DuckDB index. Chibi reads the account list                          | A container with only one harness gets only its routes. A third account needs no code. Reports match today's output                 |
+| **3. Sync for anyone**     | New sync in TypeScript: `init`, `join`, any device name, more harnesses, per-item conflicts                                             | A fresh machine joins with one command. Lost key, stale join and interrupted apply are tested. The Python test checklist is covered |
+| **4. One program**         | Delete the Python. `agent-ops` becomes the one command                                                                                  | The program runs on a clean machine with no Python, Bun or DuckDB installed, and all devices use it                                 |
+| **5. Outside users**       | New README. Invite 3 to 5 people on Linux or WSL2                                                                                       | Three finish setup without help                                                                                                     |
 
 **Order rules:** keep the whole current Python receiver installable until phase 4. Nothing new is added to the Python. Move one channel at a time: releases, docs, settings, then catalog. Each channel has its own off switch, so two writers never run together. A change that breaks a device rolls back by itself.
 
