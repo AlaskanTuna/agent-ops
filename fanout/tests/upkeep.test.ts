@@ -188,3 +188,12 @@ test('status shows the last 24 hours of upkeep', async () => {
   expect(s.code).toBe(0)
   expect(s.stdout).toContain('UPKEEP (24h): fail failed, ok ok')
 }, 30000)
+
+test('the retired sync step stays readable but no longer runs', async () => {
+  const sb = sandbox().at(BASE)
+  sb.seed([{ ts: BASE, event: 'upkeep', step: 'sync', status: 'ok' }])
+  await sb.fanout(['upkeep', '--only', 'sync'])
+  expect(upkeepEvents(sb)).toHaveLength(1)
+  expect((await sb.fanout(['status', '--brief'])).stdout).toContain('sync ok')
+  expect((await sb.fanout(['report'])).code).toBe(0)
+})

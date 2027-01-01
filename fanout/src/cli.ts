@@ -1,3 +1,5 @@
+import { commandName } from './self'
+import { finishUpgrade, showLinkNotice, update } from './update'
 import { lstatSync } from 'node:fs'
 import { accountCommand, AccountError, loadAccounts, configPath, recordPath, accountFiles } from './accounts'
 import { probeModels, probeTcp } from './commands/probe'
@@ -33,11 +35,13 @@ async function loadCommands(): Promise<void> {
 
 function usage(): string {
   const names = [...Object.keys(commands), 'setup', 'sync', 'join'].sort().join('|')
-  return `usage: fanout <command> [options]\ncommands: ${names}`
+  return `usage: ${commandName} <command> [options]\ncommands: ${names}`
 }
 
 async function main(): Promise<number> {
   const argv = process.argv.slice(2)
+  if (!argv[0]?.startsWith('__') && !['self-check', 'hook', 'upkeep'].includes(argv[0]) && !argv.includes('--auto'))
+    showLinkNotice()
   if (argv[0] === 'sync') return (await import('./commands/sync')).sync(argv.slice(1))
   if (argv[0] === 'join') return (await import('./commands/join')).joinCommand(argv.slice(1))
   if (argv[0] === 'setup') return (await import('./setup')).setup(argv.slice(1))
@@ -55,7 +59,7 @@ async function main(): Promise<number> {
   ) {
     accountFiles([], true)
     if (!argv.length) (await import('./setup/screen')).start()
-    console.error('Run fanout setup to create config.toml on this machine.')
+    console.error('Run agent-ops setup to create config.toml on this machine.')
     return 2
   }
   if (argv[0] === '__query') return (await import('./duckdb')).runQuery()
@@ -72,6 +76,7 @@ async function main(): Promise<number> {
       readEvents(0)
       const { DuckDBInstance } = await import('@duckdb/node-api')
       using db = await DuckDBInstance.create(':memory:', { threads: '1' })
+      finishUpgrade()
       console.log('Self-check passed.')
       return 0
     } catch {
@@ -80,7 +85,7 @@ async function main(): Promise<number> {
     }
   }
   registerCommand('account', accountCommand)
-  registerCommand('update', async (args) => (await import('./update')).update(args))
+  registerCommand('update', update)
   await loadCommands()
   if (argv.length === 0) {
     console.error(usage())
@@ -104,7 +109,7 @@ async function main(): Promise<number> {
   })
   if (renamed) console.error('NOTE claude-fanout was renamed openrouter-fanout; use the new name')
   if (name === '--version' || name === '-V') {
-    console.log(`fanout ${buildVersion()}`)
+    console.log(`${commandName} ${buildVersion()}`)
     return 0
   }
   const cmd = commands[name]

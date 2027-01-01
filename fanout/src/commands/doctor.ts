@@ -1,8 +1,9 @@
+import { commandName } from '../self'
 import { registerCommand } from '../cli'
 import { runDoctor, sendTestNotice } from '../upkeep/doctor'
 
 function usage(): string {
-  return 'usage: fanout doctor [--notify-test]'
+  return `usage: ${commandName} doctor [--notify-test]`
 }
 
 export async function runDoctorCmd(rawArgs: string[]): Promise<number> {

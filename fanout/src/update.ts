@@ -2,7 +2,9 @@ import * as fs from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { appDir } from './paths'
 import { buildVersion } from './build'
-import { programDir } from './self'
+import { commandName, programDir } from './self'
+// @ts-expect-error Bun inlines the recovery script in the executable.
+import recovery from '../install/update.sh' with { type: 'text' }
 
 declare const RELEASE_KEY: string, RELEASE_BASE: string
 const limit = 600_000_000
@@ -133,11 +135,44 @@ function replace(from: string, to: string) {
 }
 
 function load() {
+  // The same values as in update.sh, for a file that is missing, damaged, or emptied by a power cut.
+  const fresh = { pending: '', highest: '', hash: '', auto: false, failed: [] as string[] }
   try {
-    return JSON.parse(read('state.json'))
+    const state = JSON.parse(read('state.json'))
+    return state && typeof state === 'object' && !Array.isArray(state) ? { ...fresh, ...state } : fresh
   } catch {
-    // Missing, or emptied by a power cut. update.sh starts again from the same values.
-    return { pending: '', highest: '', hash: '', auto: false, failed: [] as string[] }
+    return fresh
+  }
+}
+
+// v0.2.5 runs the new program only for self-check, once before and once after switching.
+export function finishUpgrade() {
+  if (process.cwd() === appDir() && load().pending && programDir() === fs.realpathSync('active'))
+    try {
+      repairLinks(true)
+    } catch {
+      // A link says nothing about this version. The hourly check tries again.
+    }
+}
+
+function repairLinks(silent: boolean) {
+  const message = run(['sh', '-c', recovery, 'update.sh', 'links']).trim()
+  const shown = fs.existsSync('link-shown') ? read('link-shown') : ''
+  // The hourly check says it once. An update by hand always does.
+  if (message && (!silent || message !== shown)) fs.writeFileSync('link-notice', message)
+  fs.writeFileSync('link-shown', message)
+  if (!silent) showLinkNotice()
+}
+
+export function showLinkNotice() {
+  const path = appDir() + '/link-notice'
+  try {
+    if (!fs.lstatSync(path, { throwIfNoEntry: false })?.isFile()) return
+    const message = read(path)
+    fs.unlinkSync(path)
+    console.error(message)
+  } catch {
+    // Another command may have shown it.
   }
 }
 
@@ -163,7 +198,7 @@ async function locked(mode: string, fd: number) {
   check(version !== state.highest || state.hash === digest, 'Release changed.')
   // A person may try again: the cause can be this machine, such as a power cut.
   if (mode === '--auto' && state.failed.includes(version))
-    return `Skipped ${version}: this machine went back from it. To try it again: fanout update`
+    return `Skipped ${version}: this machine went back from it. To try it again: agent-ops update`
   if (version === current || mode === '--check') {
     if (state.highest !== version) save({ ...state, highest: version, hash: digest })
     return version === current ? 'Already up to date.' : `Version ${version} is available.`
@@ -225,7 +260,7 @@ export async function update(args: string[]) {
     !['', '--check', '--rollback', '--auto', 'auto on', 'auto off'].includes(mode) ||
     args.length !== (mode ? mode.split(' ').length : 0)
   ) {
-    console.error('Usage: fanout update [--check|--rollback|auto on|auto off]')
+    console.error(`Usage: ${commandName} update [--check|--rollback|auto on|auto off]`)
     return 2
   }
   let fd: number | undefined
@@ -241,7 +276,9 @@ export async function update(args: string[]) {
     check(lock === 0 || lock === 1, 'Cannot lock updates.')
     let completed = false
     try {
-      console.log(lock ? 'Update busy.' : await locked(mode, fd))
+      const result = lock ? 'Update busy.' : await locked(mode, fd)
+      if (!lock && (mode === '' || mode === '--auto')) repairLinks(mode === '--auto')
+      console.log(result)
       completed = true
     } catch (error) {
       completed =

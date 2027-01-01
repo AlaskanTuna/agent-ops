@@ -43,7 +43,7 @@ export async function command(
       return 0
     }
     const error =
-      err instanceof SyncError ? err.message : 'Cannot access sync files. Check permissions and run fanout sync.'
+      err instanceof SyncError ? err.message : 'Cannot access sync files. Check permissions and run agent-ops sync.'
     if (json) console.log(JSON.stringify({ error }))
     else console.error(error)
     return 2
@@ -107,7 +107,7 @@ export async function access(url: string, key: string, write: boolean, interacti
 }
 
 export function removalWarning(ids: string[]) {
-  return ids.length + ' removed: ' + ids.join(', ') + '. Run fanout sync now to remove them everywhere'
+  return ids.length + ' removed: ' + ids.join(', ') + '. Run agent-ops sync now to remove them everywhere'
 }
 
 interface Notices {
@@ -121,7 +121,12 @@ interface Notices {
 const noticeFile = () => join(stateDir(), 'alerts.json')
 function notices(): Notices {
   const file = noticeFile()
-  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
+  try {
+    const value = JSON.parse(readFileSync(file, 'utf8'))
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value
+  } catch {}
+  // A damaged file only loses old notices. The next run writes new ones.
+  return {}
 }
 export function report(update: Notices) {
   const prior = notices()
@@ -132,7 +137,8 @@ export function report(update: Notices) {
 }
 
 export function failure(error: unknown) {
-  const message = error instanceof SyncError ? error.message : 'Sync failed. Check permissions and run fanout sync now.'
+  const message =
+    error instanceof SyncError ? error.message : 'Sync failed. Check permissions and run agent-ops sync now.'
   if (/Git (fetch|ls-remote) failed/i.test(message)) {
     const now = nowMs()
     report({ failed: Math.min(notices().failed ?? now, now), problem: undefined })
@@ -146,15 +152,15 @@ export function syncLines(now: number, full = false) {
     const held = all.filter((item) => item !== warning)
     const lines = []
     if (full) lines.push(...held.map((id) => 'Held: ' + id))
-    else if (held.length) lines.push(held.length + ' held: ' + held.join(', ') + ' (fanout sync)')
+    else if (held.length) lines.push(held.length + ' held: ' + held.join(', ') + ' (agent-ops sync)')
     if (problem) lines.push(problem)
     if (failed !== undefined && now - failed >= 2 * DAY_MS)
-      lines.push('Cannot fetch for two days. Run fanout sync now.')
+      lines.push('Cannot fetch for two days. Run agent-ops sync now.')
     const messages = [...lines, ...risks].map(clean)
     if (warning) messages.unshift(warning)
     if (full) return [...messages, ...omitted.map(clean)]
     return messages.map((s) => 'SYNC ' + s).slice(0, 10)
   } catch {
-    return ['SYNC Cannot read notices. Run fanout sync now.']
+    return ['SYNC Cannot read notices. Run agent-ops sync now.']
   }
 }

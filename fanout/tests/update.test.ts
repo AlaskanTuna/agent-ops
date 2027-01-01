@@ -170,31 +170,60 @@ exec "$here/real" "$@"`
   return publish(data, version)
 }
 
-test('the packed download upgrades a JS bundle, then rolls back offline', async () => {
-  const old = app + '/versions/0.2.0'
-  rmSync(old, { recursive: true })
-  const out = tool([
-    'bash',
-    join(import.meta.dir, '../install/build.sh'),
-    '--allow-dirty',
-    '--out',
-    home + '/bundle'
-  ]).toString()
-  renameSync(out.match(/BUILD .* -> (.*)/)![1], old)
+test('the packed download upgrades a fanout-only install and rolls back offline', async () => {
+  const command = home + '/.local/bin/agent-ops'
+  mkdirSync(home + '/.local/bin')
+  symlinkSync(bin, home + '/.local/bin/fanout')
   const { path } = publish(readFileSync(dir + '/real.tar.gz'))
-  const runner = build + '/fanout'
-  expect(await ok(bin, '--version')).toContain('0.1.0')
-  expect(await ok(runner, 'update', '--check')).toContain('0.2.1')
+  expect(await update('--check')).toContain('0.2.1')
   expect(requests).toEqual([latest, latest + '.sig'])
-  await ok(runner, 'update')
+  await update()
   expect(requests.at(-1)).toBe(path)
-  expect(await ok(bin, '--version')).toContain('0.2.1')
+  expect(readlinkSync(command)).toBe(bin)
+  expect(await ok(command, '--version')).toBe('agent-ops 0.2.1\n')
+  for (const sub of ['', 'setup', 'account', 'update', 'doctor', 'usage', 'status']) {
+    const args = sub ? [sub, '--bad'] : ['--bad']
+    expect((await run(command, ...args)).out.toLowerCase()).toContain('usage: agent-ops ' + sub)
+    expect((await run(bin, ...args)).out.toLowerCase()).toContain('usage: fanout ' + sub)
+  }
   expect(state().hash).toBe(hash(files[latest]))
   files = {}
-  await update('--rollback')
-  expect(await ok(bin, '--version')).toContain('0.1.0')
+  await ok(command, 'update', '--rollback')
+  for (const name of ['agent-ops', 'fanout'])
+    expect(await ok(home + '/.local/bin/' + name, '--version')).toContain('0.2.0')
   expect(state().failed).toContain('0.2.1')
 }, 20000)
+
+test('the v0.2.5 updater only runs the new self-check before and after switching', async () => {
+  mkdirSync(home + '/.local/bin')
+  symlinkSync(bin, home + '/.local/bin/fanout')
+  const command = home + '/.local/bin/agent-ops'
+  writeFileSync(app + '/versions/0.2.0/BUILD', 'version=0.2.5\n')
+  tool(['cp', '-al', build, app + '/versions/0.2.6'])
+  await ok('sh', '-c', 'cd "$1" && versions/0.2.6/fanout self-check', 'sh', app)
+  expect(existsSync(command)).toBe(false)
+  writeFileSync(app + '/state.json', JSON.stringify({ pending: '0.2.5' }))
+  await ok('sh', '-c', 'cd "$1" && ln -sfn versions/0.2.6 active && active/fanout self-check', 'sh', app)
+  expect(readlinkSync(command)).toBe(bin)
+})
+
+test('a command folder that cannot be written does not fail the self-check', async () => {
+  mkdirSync(home + '/.local/bin', { mode: 0o500 })
+  writeFileSync(app + '/state.json', JSON.stringify({ pending: '0.2.5' }))
+  await ok('sh', '-c', 'cd "$1" && active/fanout self-check', 'sh', app)
+  expect(existsSync(home + '/.local/bin/agent-ops')).toBe(false)
+})
+
+test('a silent update leaves the timer instructions for the next user command', async () => {
+  const command = home + '/.local/bin/agent-ops'
+  mkdirSync(home + '/.local/bin')
+  symlinkSync(home + '/.local/lib/agent-ops/maintenance/old/maintain.py', command)
+  executable(home + '/systemctl', 'exit 0')
+  writeFileSync(app + '/state.json', JSON.stringify({ pending: '0.2.5' }))
+  await ok('sh', '-c', 'cd "$1" && active/fanout self-check', 'sh', app)
+  expect(await ok(bin, '--version')).toContain('disable --now agent-ops-maintain.timer agent-ops-release.timer')
+  expect(await ok(bin, '--version')).not.toContain('disable --now')
+})
 
 test('self-check uses the shipped library and writes nothing', async () => {
   delete env.FANOUT_NO_LAZY
@@ -517,12 +546,13 @@ test('a new user installs, updates and rolls back', async () => {
   release('0.2.0')
   expect(await ok('sh', 'install.sh')).toContain('Installed agent-ops 0.2.0.')
   const command = home + '/.local/bin/fanout'
+  expect(readlinkSync(home + '/.local/bin/agent-ops')).toBe(bin)
   expect(await ok(command, '--version')).toBe('fanout 0.2.0\n')
   expect(state()).toMatchObject({ pending: '', highest: '0.2.0', auto: false, failed: [] })
   expect(read(home + '/systemctl.log')).toContain('enable --now agent-ops-update.timer')
   expect(read(home + '/config/systemd/user/agent-ops-update.service')).toContain('app/update.sh')
   expect(JSON.parse(read(home + '/.local/share/agent-ops/fanout/accounts.json'))).toEqual({})
-  expect((await run(command, 'pick')).out).toContain('fanout setup')
+  expect((await run(command, 'pick')).out).toContain('agent-ops setup')
   expect(readdirSync(app).filter((name) => name.startsWith('stage'))).toEqual([])
   expect(await ok('sh', 'install.sh')).toContain('already installed')
   release('0.2.1')
@@ -531,6 +561,42 @@ test('a new user installs, updates and rolls back', async () => {
   await ok(command, 'update', '--rollback')
   expect(await ok(command, '--version')).toBe('fanout 0.2.0\n')
 }, 30000)
+
+for (const action of ['install', 'update']) {
+  test(action + ' keeps the old launcher until its timer is off', async () => {
+    if (action === 'install') newUser()
+    release()
+    const command = home + '/.local/bin/agent-ops'
+    const old = home + '/.local/lib/agent-ops/maintenance/old/maintain.py'
+    mkdirSync(home + '/.local/bin', { recursive: true })
+    symlinkSync(old, command)
+    executable(home + '/systemctl', 'case "$*" in *is-enabled*) test ! -e "$HOME/off";; esac')
+    const apply = () => (action === 'install' ? ok('sh', 'install.sh') : update())
+    const first = await apply()
+    expect(first.match(/systemctl --user disable --now agent-ops-maintain.timer/g)).toHaveLength(1)
+    expect(first).not.toContain('Next: agent-ops setup')
+    expect(readlinkSync(command)).toBe(old)
+    expect(await apply()).not.toContain('disable --now')
+    writeFileSync(home + '/off', '')
+    await apply()
+    expect(readlinkSync(command)).toBe(bin)
+    expect(readlinkSync(home + '/.local/bin/fanout')).toBe(bin)
+  })
+}
+
+test('update leaves unrelated links alone and rollback can repair a missing link', async () => {
+  release()
+  const command = home + '/.local/bin/agent-ops'
+  mkdirSync(home + '/.local/bin')
+  symlinkSync(home + '/other/maintain.py', command)
+  expect(await update()).toContain('Kept the existing ' + command)
+  expect(readlinkSync(command)).toBe(home + '/other/maintain.py')
+  expect(await ok(bin, '--version')).not.toContain('Kept the existing')
+  rmSync(command)
+  await ok(script, 'rollback')
+  expect(readlinkSync(command)).toBe(bin)
+  expect(readlinkSync(home + '/.local/bin/fanout')).toBe(bin)
+})
 
 test('the installer refuses what it cannot verify, and keeps an existing command', async () => {
   newUser()
@@ -556,9 +622,11 @@ test('the installer refuses what it cannot verify, and keeps an existing command
   await refused('does not run on this machine')
   release('0.2.0')
   mkdirSync(home + '/.local/bin', { recursive: true })
+  executable(home + '/.local/bin/agent-ops', 'echo other')
   executable(home + '/.local/bin/fanout', 'echo mine')
   expect(await ok('sh', 'install.sh')).toContain('Kept the existing')
   expect(await ok(home + '/.local/bin/fanout')).toBe('mine\n')
+  expect(await ok(home + '/.local/bin/agent-ops')).toBe('other\n')
 }, 30000)
 
 test('the program, the installer and the workflow use the same public key', () => {

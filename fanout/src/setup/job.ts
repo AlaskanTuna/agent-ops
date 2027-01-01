@@ -28,7 +28,7 @@ export async function testJob(progress: (message: string) => void, signal: Abort
   rows = rows.filter((r) => !account(r.harness)?.paid)
   const ranked = candidates(rows, input).map((c) => c.row)
   const row = ranked[0] ?? rows.find((r) => r.status === 'trial' && !refusalReason(r, { ...input, named: r }))
-  if (!row) return { error: 'No free job is available. Run fanout setup to add a signed-in subscription account.' }
+  if (!row) return { error: 'No free job is available. Run agent-ops setup to add a signed-in subscription account.' }
   const next = ranked.find((r) => r.harness !== row.harness)
   const key = row.harness + '/' + row.model
   signal.throwIfAborted()
@@ -82,7 +82,7 @@ export async function testJob(progress: (message: string) => void, signal: Abort
     if (code !== 0 || outcome !== 'ok') {
       const reason =
         outcome?.replaceAll('_', ' ') ?? (out.includes('REFUSED') ? 'job refused' : 'agent could not start')
-      return { error: `${label(row.harness)}: ${reason}. Run fanout doctor, then fanout setup.` }
+      return { error: `${label(row.harness)}: ${reason}. Run agent-ops doctor, then agent-ops setup.` }
     }
     if (row.status === 'trial')
       appendLearned('state.jsonl', {

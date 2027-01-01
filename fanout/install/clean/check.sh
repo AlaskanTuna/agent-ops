@@ -19,7 +19,7 @@ export FANOUT_FAKE_SCRIPT="$HOME/script.json" FANOUT_NO_LAZY=1
 mkdir -p "$FANOUT_HOME" "$HOME/repo" "$HOME/.claude/projects/p"
 cd "$HOME/repo"
 git init -q
-git config user.email clean@example.invalid
+git config user.email clean
 git config user.name clean
 echo hello >a.txt
 git add a.txt
@@ -27,6 +27,9 @@ git commit -qm initial
 echo 'Rename foo in a.txt to bar, nothing else.' >"$HOME/brief.txt"
 job=(--brief "$HOME/brief.txt" --dir "$HOME/repo" --kind transcribe)
 
+ln -s /app/fanout "$HOME/agent-ops"
+export PATH="$HOME:$PATH"
+has "$(agent-ops --version)" 'agent-ops ' version
 has "$(fanout --version)" 'fanout ' version
 has "$(fanout self-check)" 'Self-check passed.' self-check
 [ -z "$(ls -A "$FANOUT_HOME")" ] || fail 'self-check wrote files'
@@ -58,7 +61,7 @@ grep -Eq '^ +sessions +1 ' <<<"$out" || fail insights "$out"
 [ "$(fanout insights)" = "$out" ] || fail 'insights from the saved index'
 
 fanout upkeep --only housekeeping >/dev/null || fail housekeeping
-has "$(fanout doctor || true)" 'PASS duckdb: library' doctor
+has "$(agent-ops doctor || true)" 'PASS duckdb: library' doctor
 fanout status >/dev/null || fail status
 fanout incident list >/dev/null || fail 'incident list'
 

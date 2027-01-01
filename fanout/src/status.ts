@@ -1,13 +1,13 @@
 import { syncLines } from './sync/screens'
 import { openIncidents } from './commands/incident'
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { formatUsd } from './cost'
 import { loadCatalog } from './catalog'
 import { readBenchmarksDoc } from './benchmarks'
 import { DAY_MS, LEDGER_WINDOW_MS, nowMs } from './clock'
 import { readEvents } from './events'
-import { homeDir, runDir } from './paths'
+import { runDir } from './paths'
 import { chains, paidTrialKeys, readLearned, readState, smokeSummary, type Chain } from './state'
 
 function localHM(ms: number): string {
@@ -70,37 +70,8 @@ export function unreportedSummary(chain: Chain): string {
   return parts.join('; ')
 }
 
-function noticeLines(now: number): string[] {
-  try {
-    const file = join(homeDir(), '.local/state/agent-ops/release/notice.json')
-    const { release, docs, devices } = JSON.parse(readFileSync(file, 'utf8'))
-    const lines: string[] = []
-    const age = now - statSync(file).mtimeMs
-    const days = Math.floor(age / DAY_MS)
-    const suffix = age > DAY_MS ? ` (${days} day${days === 1 ? '' : 's'} old)` : ''
-    function add(label: string, value: unknown) {
-      if (typeof value !== 'string') return
-      const text = value.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, '').trim()
-      if (text) lines.push(`${label} ${text}`.slice(0, 200 - suffix.length) + suffix)
-    }
-    add('RELEASE', release)
-    add('DOCS', docs)
-    if (Array.isArray(devices)) {
-      const limit = lines.length + 10
-      for (const device of devices) {
-        add('DEVICE', device)
-        if (lines.length === limit) break
-      }
-    }
-    if (age > DAY_MS) lines.push(`RELEASE publisher has not run for ${days} days`)
-    return lines
-  } catch {
-    return []
-  }
-}
-
 export function briefLines(now: number, full = false): string[] {
-  const lines = [...noticeLines(now), ...syncLines(now)]
+  const lines = [...syncLines(now)]
   const state = readState(now)
   for (const key of [...state.cooldowns.keys()].sort()) {
     const c = state.cooldowns.get(key)

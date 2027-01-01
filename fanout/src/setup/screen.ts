@@ -47,7 +47,7 @@ export function done() {
   p.outro(ok('Done.') + ' Now ask your agent:' + (cols < 77 ? '\n   ' : ' ') + styleText('cyan', wrap(quote)))
 }
 export function cancel(wrote = false, code = 1): never {
-  p.cancel(wrote ? 'Stopped. Run fanout setup to continue.' : 'Stopped. Nothing was changed.')
+  p.cancel(wrote ? 'Stopped. Run agent-ops setup to continue.' : 'Stopped. Nothing was changed.')
   process.exit(code)
 }
 export async function ask<T>(q: Promise<T | symbol>, wrote = false) {
@@ -169,7 +169,7 @@ export function show(plan: Plan) {
     ...s.files.map((f) =>
       f.action.startsWith('Link to ') ? ['Link', f.path + ' → ' + f.action.slice(8)] : [f.action, f.path]
     ),
-    ['Checks', 'once a day when you use fanout'],
+    ['Checks', 'once a day when you use agent-ops'],
     ['Paid APIs', s.paid.join(', ') || 'none']
   ]
   p.note(lines.map(([k, v]) => wrap(k.padEnd(12) + v, cols - 10)).join('\n'), 'Ready to set up')
@@ -197,7 +197,7 @@ export async function firstJob(list: Account[]) {
     } else p.log.error(wrap(result.error))
   } catch {
     if (controller.signal.aborted) cancel(true)
-    p.log.error(wrap('The test job could not start. Run fanout doctor, then fanout setup.'))
+    p.log.error(wrap('The test job could not start. Run agent-ops doctor, then agent-ops setup.'))
   } finally {
     process.off('SIGINT', stop)
     process.off('SIGTERM', stop)

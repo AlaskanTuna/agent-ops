@@ -695,6 +695,39 @@ svg[data-preset="editorial"] { --flow-halo-peak: 0.07; --flow-glow-peak: 0.28; -
   21.462% { opacity: var(--flow-peak, 0.3); }
   42.571%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
+@keyframes archify-relay-comet-12 { 
+  0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  1.97% { opacity: var(--flow-peak, 0.9); }
+  9.851% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  13.603%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+}
+@keyframes archify-relay-wake-12 { 
+  0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  9.851% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  30.959%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+}
+@keyframes archify-relay-comet-13 { 
+  0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  1.97% { opacity: var(--flow-peak, 0.9); }
+  9.851% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  13.603%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+}
+@keyframes archify-relay-wake-13 { 
+  0%, 2.955% { opacity: 0; }
+  9.851% { opacity: var(--flow-peak, 0.3); }
+  30.959%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+}
+@keyframes archify-relay-comet-14 { 
+  0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  2.01% { opacity: var(--flow-peak, 0.9); }
+  10.052% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  13.804%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+}
+@keyframes archify-relay-wake-14 { 
+  0%, 3.016% { opacity: 0; }
+  10.052% { opacity: var(--flow-peak, 0.3); }
+  31.161%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+}
 @keyframes archify-relay-node-0 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
   0% { filter: var(--ambient-node-base-filter, none); }
@@ -739,29 +772,47 @@ svg[data-preset="editorial"] { --flow-halo-peak: 0.07; --flow-glow-peak: 0.28; -
 }
 @keyframes archify-relay-node-7 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
+  9.851% { filter: var(--ambient-node-base-filter, none); }
+  12.665%, 19.701% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  37.996% { filter: var(--ambient-node-base-filter, none); }
+}
+@keyframes archify-relay-node-8 { 
+  0%, 100% { filter: var(--ambient-node-base-filter, none); }
   10.052% { filter: var(--ambient-node-base-filter, none); }
   12.866%, 19.903% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
   38.197% { filter: var(--ambient-node-base-filter, none); }
 }
-@keyframes archify-relay-node-8 { 
+@keyframes archify-relay-node-9 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
   21.462% { filter: var(--ambient-node-base-filter, none); }
   24.277%, 31.313% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
   49.607% { filter: var(--ambient-node-base-filter, none); }
 }
-@keyframes archify-relay-node-9 { 
+@keyframes archify-relay-node-10 { 
+  0%, 100% { filter: var(--ambient-node-base-filter, none); }
+  22.047% { filter: var(--ambient-node-base-filter, none); }
+  24.861%, 31.898% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  50.192% { filter: var(--ambient-node-base-filter, none); }
+}
+@keyframes archify-relay-node-11 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
   33.859% { filter: var(--ambient-node-base-filter, none); }
   36.674%, 43.71% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
   62.004% { filter: var(--ambient-node-base-filter, none); }
 }
-@keyframes archify-relay-node-10 { 
+@keyframes archify-relay-node-12 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
   33.658% { filter: var(--ambient-node-base-filter, none); }
   36.473%, 43.509% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
   61.803% { filter: var(--ambient-node-base-filter, none); }
 }
-@keyframes archify-relay-node-11 { 
+@keyframes archify-relay-node-13 { 
+  0%, 100% { filter: var(--ambient-node-base-filter, none); }
+  34.444% { filter: var(--ambient-node-base-filter, none); }
+  37.259%, 44.295% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  62.589% { filter: var(--ambient-node-base-filter, none); }
+}
+@keyframes archify-relay-node-14 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
   46.055% { filter: var(--ambient-node-base-filter, none); }
   48.87%, 55.906% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
@@ -1165,7 +1216,7 @@ The Atlas 3D view includes the unmodified minified build of
 License. It is embedded in the analysis page and runs only when Atlas 3D is
 opened. The complete license is preserved in
 `modules/code-analysis/overlay/vendor/THREE-LICENSE.txt` in the packaged Skill.</metadata>
-        <title id="archify-diagram-title">agent-ops fanout Architecture</title>
+        <title id="archify-diagram-title">agent-ops Architecture</title>
         <desc id="archify-diagram-description">An architecture diagram generated by Archify.</desc>
         <!-- Definitions -->
         <defs>
@@ -1274,6 +1325,18 @@ opened. The complete license is preserved in
           <path data-graph-role="automatic-crossover-underlay" d="M 500 72 L 584 72 Q 596 72 596 84 L 596 209 Q 596 215 602 215 L 620 215" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
           <path data-edge-from="releases" data-edge-to="fanout" data-edge-label="signed update" data-edge-key="11" data-edge-id="releases-to-fanout" data-composition-points="500,72;596,72;596,215;620,215" data-composition-crossover="halo" data-composition-independent="true" d="M 500 72 L 584 72 Q 596 72 596 84 L 596 209 Q 596 215 602 215 L 620 215" class="a-security" data-animate="edge" style="--step: 11;" stroke-width="1.5" marker-start="url(#edge-port-security)" marker-end="url(#arrowhead-security)"/>
         </g>
+        <g data-graph-role="automatic-crossover" style="--step:12">
+          <path data-graph-role="automatic-crossover-underlay" d="M 125 254 L 125 340" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="user" data-edge-to="sync" data-edge-label="edit once" data-edge-key="12" data-edge-id="user-to-sync" data-composition-points="125,254;125,340" data-composition-crossover="halo" data-composition-independent="true" d="M 125 254 L 125 340" class="a-default" data-animate="edge" style="--step: 12;" stroke-width="1.5" marker-start="url(#edge-port-default)" marker-end="url(#arrowhead)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:13">
+          <path data-graph-role="automatic-crossover-underlay" d="M 125 404 L 125 490" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="sync" data-edge-to="setup-repo" data-edge-label="publish" data-edge-key="13" data-edge-id="sync-to-repo" data-composition-points="125,404;125,490" data-composition-crossover="halo" data-composition-independent="true" d="M 125 404 L 125 490" class="a-security" data-animate="edge" style="--step: 12;" stroke-width="1.5" marker-start="url(#edge-port-security)" marker-end="url(#arrowhead-security)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:14">
+          <path data-graph-role="automatic-crossover-underlay" d="M 210 522 L 330 522" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="setup-repo" data-edge-to="machines" data-edge-label="read-only key" data-edge-key="14" data-edge-id="repo-to-machines" data-composition-points="210,522;330,522" data-composition-crossover="halo" data-composition-independent="true" d="M 210 522 L 330 522" class="a-security" data-animate="edge" style="--step: 12;" stroke-width="1.5" marker-start="url(#edge-port-security)" marker-end="url(#arrowhead-security)"/>
+        </g>
 
         <!-- Components -->
         <g id="node-user" data-node-id="user" data-node-label="Developer" tabindex="0" role="button" aria-label="Focus Developer, approves once per dispatch, Architecture component" aria-pressed="false" data-node-kind="external" data-node-sublabel="approves once per dispatch" data-node-context="Architecture component" data-node-card="">
@@ -1304,7 +1367,7 @@ opened. The complete license is preserved in
         <g id="node-fanout" data-node-id="fanout" data-node-label="fanout CLI" tabindex="0" role="button" aria-label="Focus fanout CLI, pick · run · fallback, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="pick · run · fallback" data-node-context="Architecture component" data-node-card="">
           <title>fanout CLI · pick · run · fallback · Architecture component</title>
           <rect x="620" y="190" width="170" height="64" rx="8" class="c-mask"/>
-          <rect x="620" y="190" width="170" height="64" rx="8" class="c-backend" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-8;" stroke-width="1.5"/>
+          <rect x="620" y="190" width="170" height="64" rx="8" class="c-backend" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-9;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(629 216) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
@@ -1315,7 +1378,7 @@ opened. The complete license is preserved in
         <g id="node-workers" data-node-id="workers" data-node-label="Worker CLIs" tabindex="0" role="button" aria-label="Focus Worker CLIs, codex · agy · claude -p, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="codex · agy · claude -p" data-node-context="Architecture component" data-node-card="">
           <title>Worker CLIs · codex · agy · claude -p · Architecture component</title>
           <rect x="910" y="190" width="170" height="64" rx="8" class="c-mask"/>
-          <rect x="910" y="190" width="170" height="64" rx="8" class="c-backend" data-animate="node" style="--step: 3; --flow-node-name: archify-relay-node-9;" stroke-width="1.5"/>
+          <rect x="910" y="190" width="170" height="64" rx="8" class="c-backend" data-animate="node" style="--step: 3; --flow-node-name: archify-relay-node-11;" stroke-width="1.5"/>
           <g data-sigil-anchor=""><g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(919 207.5) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g></g>
@@ -1326,7 +1389,7 @@ opened. The complete license is preserved in
         <g id="node-providers" data-node-id="providers" data-node-label="Model Providers" tabindex="0" role="button" aria-label="Focus Model Providers, subscriptions · USD · MC, Architecture component" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="subscriptions · USD · MC" data-node-context="Architecture component" data-node-card="">
           <title>Model Providers · subscriptions · USD · MC · Architecture component</title>
           <rect x="910" y="40" width="170" height="64" rx="8" class="c-mask"/>
-          <rect x="910" y="40" width="170" height="64" rx="8" class="c-cloud" data-animate="node" style="--step: 4; --flow-node-name: archify-relay-node-11;" stroke-width="1.5"/>
+          <rect x="910" y="40" width="170" height="64" rx="8" class="c-cloud" data-animate="node" style="--step: 4; --flow-node-name: archify-relay-node-14;" stroke-width="1.5"/>
           <g data-sigil-anchor=""><g aria-hidden="true" data-semantic-sigil="cloud" class="semantic-sigil s-cloud" transform="translate(919 57.5) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M4.3 12.5h7.3a2.4 2.4 0 0 0 .2-4.8 4 4 0 0 0-7.5-1.3A3.1 3.1 0 0 0 4.3 12.5Z"/>
           </g></g>
@@ -1337,7 +1400,7 @@ opened. The complete license is preserved in
         <g id="node-catalog" data-node-id="catalog" data-node-label="Catalog" tabindex="0" role="button" aria-label="Focus Catalog, defaults · auto · private, Architecture component" aria-pressed="false" data-node-kind="database" data-node-sublabel="defaults · auto · private" data-node-context="Architecture component" data-node-card="">
           <title>Catalog · defaults · auto · private · Architecture component</title>
           <rect x="620" y="40" width="170" height="64" rx="8" class="c-mask"/>
-          <rect x="620" y="40" width="170" height="64" rx="8" class="c-database" data-animate="node" style="--step: 5; --flow-node-name: archify-relay-node-10;" stroke-width="1.5"/>
+          <rect x="620" y="40" width="170" height="64" rx="8" class="c-database" data-animate="node" style="--step: 5; --flow-node-name: archify-relay-node-12;" stroke-width="1.5"/>
           <g data-sigil-anchor=""><g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(629 51) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <ellipse cx="8" cy="4" rx="5" ry="2"/>
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
@@ -1349,7 +1412,7 @@ opened. The complete license is preserved in
         <g id="node-ledger" data-node-id="ledger" data-node-label="JSONL Ledger" tabindex="0" role="button" aria-label="Focus JSONL Ledger, append-only events, Architecture component" aria-pressed="false" data-node-kind="database" data-node-sublabel="append-only events" data-node-context="Architecture component" data-node-card="">
           <title>JSONL Ledger · append-only events · Architecture component</title>
           <rect x="620" y="340" width="170" height="64" rx="8" class="c-mask"/>
-          <rect x="620" y="340" width="170" height="64" rx="8" class="c-database" data-animate="node" style="--step: 6; --flow-node-name: archify-relay-node-6;" stroke-width="1.5"/>
+          <rect x="620" y="340" width="170" height="64" rx="8" class="c-database" data-animate="node" style="--step: 6; --flow-node-name: archify-relay-node-7;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(629 366) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <ellipse cx="8" cy="4" rx="5" ry="2"/>
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
@@ -1372,7 +1435,7 @@ opened. The complete license is preserved in
         <g id="node-upkeep" data-node-id="upkeep" data-node-label="Daily Upkeep" tabindex="0" role="button" aria-label="Focus Daily Upkeep, once a day · discovery, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="once a day · discovery" data-node-context="Architecture component" data-node-card="">
           <title>Daily Upkeep · once a day · discovery · Architecture component</title>
           <rect x="910" y="340" width="170" height="64" rx="8" class="c-mask"/>
-          <rect x="910" y="340" width="170" height="64" rx="8" class="c-backend" data-animate="node" style="--step: 8; --flow-node-name: archify-relay-node-7;" stroke-width="1.5"/>
+          <rect x="910" y="340" width="170" height="64" rx="8" class="c-backend" data-animate="node" style="--step: 8; --flow-node-name: archify-relay-node-8;" stroke-width="1.5"/>
           <g data-sigil-anchor=""><g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(919 357.5) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g></g>
@@ -1412,6 +1475,41 @@ opened. The complete license is preserved in
           </g>
           <text data-node-label="" x="359" y="67.5" class="t-primary" font-size="14" font-weight="600" text-anchor="start" data-card-width="135">GitHub Releases</text>
           <text x="359" y="84" class="t-muted" font-size="10.5" text-anchor="start" data-card-width="135">tested · signed</text>
+        </g>
+
+        <g id="node-sync" data-node-id="sync" data-node-label="agent-ops sync" tabindex="0" role="button" aria-label="Focus agent-ops sync, checked · signed, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="checked · signed" data-node-context="Architecture component" data-node-card="">
+          <title>agent-ops sync · checked · signed · Architecture component</title>
+          <rect x="40" y="340" width="170" height="64" rx="8" class="c-mask"/>
+          <rect x="40" y="340" width="170" height="64" rx="8" class="c-backend" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-6;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(49 366) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
+          </g>
+          <text data-node-label="" x="69" y="367.5" class="t-primary" font-size="14" font-weight="600" text-anchor="start" data-card-width="135">agent-ops sync</text>
+          <text x="69" y="384" class="t-muted" font-size="10.5" text-anchor="start" data-card-width="135">checked · signed</text>
+        </g>
+
+        <g id="node-setup-repo" data-node-id="setup-repo" data-node-label="Private Git Repo" tabindex="0" role="button" aria-label="Focus Private Git Repo, your shared setup, Architecture component" aria-pressed="false" data-node-kind="database" data-node-sublabel="your shared setup" data-node-context="Architecture component" data-node-card="">
+          <title>Private Git Repo · your shared setup · Architecture component</title>
+          <rect x="40" y="490" width="170" height="64" rx="8" class="c-mask"/>
+          <rect x="40" y="490" width="170" height="64" rx="8" class="c-database" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-10;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(49 516) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+            <ellipse cx="8" cy="4" rx="5" ry="2"/>
+            <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
+          </g>
+          <text data-node-label="" x="69" y="517.5" class="t-primary" font-size="13.8" font-weight="600" text-anchor="start" data-card-width="135">Private Git Repo</text>
+          <text x="69" y="534" class="t-muted" font-size="10.5" text-anchor="start" data-card-width="135">your shared setup</text>
+        </g>
+
+        <g id="node-machines" data-node-id="machines" data-node-label="Other Machines" tabindex="0" role="button" aria-label="Focus Other Machines, verify · back up · apply, Architecture component" aria-pressed="false" data-node-kind="external" data-node-sublabel="verify · back up · apply" data-node-context="Architecture component" data-node-card="">
+          <title>Other Machines · verify · back up · apply · Architecture component</title>
+          <rect x="330" y="490" width="170" height="64" rx="8" class="c-mask"/>
+          <rect x="330" y="490" width="170" height="64" rx="8" class="c-external" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-13;" stroke-width="1.5"/>
+          <g data-sigil-anchor=""><g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(339 507.5) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+            <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
+            <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
+          </g></g>
+          <text data-node-label="" x="359" y="517.5" class="t-primary" font-size="14" font-weight="600" text-anchor="start" data-card-width="135">Other Machines</text>
+          <text x="336" y="534" class="t-muted" font-size="10.5" text-anchor="start" data-card-width="158">verify · back up · apply</text>
         </g>
 
         <!-- Connection labels -->
@@ -1462,6 +1560,18 @@ opened. The complete license is preserved in
         <g data-edge-from="releases" data-edge-to="fanout" data-edge-label="signed update" data-edge-key="11" data-edge-id="releases-to-fanout">
           <rect x="559.8" y="123.5" width="72.4" height="14" rx="7" class="c-mask c-pill c-pill-security"/>
           <text x="596" y="133.5" class="t-edge-security" font-size="10" font-weight="500" textLength="68.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">signed update</text>
+        </g>
+        <g data-edge-from="user" data-edge-to="sync" data-edge-label="edit once" data-edge-key="12" data-edge-id="user-to-sync">
+          <rect x="65.80000000000001" y="290" width="53.199999999999996" height="14" rx="7" class="c-mask c-pill c-pill-default"/>
+          <text x="92.4" y="300" class="t-edge-default" font-size="10" font-weight="500" textLength="49.199999999999996" lengthAdjust="spacingAndGlyphs" text-anchor="middle">edit once</text>
+        </g>
+        <g data-edge-from="sync" data-edge-to="setup-repo" data-edge-label="publish" data-edge-key="13" data-edge-id="sync-to-repo">
+          <rect x="75.4" y="440" width="43.6" height="14" rx="7" class="c-mask c-pill c-pill-security"/>
+          <text x="97.2" y="450" class="t-edge-security" font-size="10" font-weight="500" textLength="39.6" lengthAdjust="spacingAndGlyphs" text-anchor="middle">publish</text>
+        </g>
+        <g data-edge-from="setup-repo" data-edge-to="machines" data-edge-label="read-only key" data-edge-key="14" data-edge-id="repo-to-machines">
+          <rect x="233.8" y="502" width="72.4" height="14" rx="7" class="c-mask c-pill c-pill-security"/>
+          <text x="270" y="512" class="t-edge-security" font-size="10" font-weight="500" textLength="68.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">read-only key</text>
         </g>
 
         <!-- Boundary labels (foreground masks keep routes out of titles) -->

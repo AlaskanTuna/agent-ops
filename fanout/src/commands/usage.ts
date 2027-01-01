@@ -1,3 +1,4 @@
+import { commandName } from '../self'
 import { registerCommand } from '../cli'
 import { nowMs } from '../clock'
 import { creditIds, readAccounts, recordUsage, setCredit } from '../usage'
@@ -5,7 +6,7 @@ import { renderBoard } from '../usage-board'
 import { addForecasts, readHistory } from '../usage-forecast'
 
 function usage(): string {
-  return `usage: fanout usage [--json] [--watch [minutes]] [--credit <${creditIds().join('|')}>=<usd>]`
+  return `usage: ${commandName} usage [--json] [--watch [minutes]] [--credit <${creditIds().join('|')}>=<usd>]`
 }
 
 export async function runUsage(rawArgs: string[]): Promise<number> {

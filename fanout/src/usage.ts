@@ -239,7 +239,7 @@ async function codexAccount(id: string, home?: string): Promise<Account> {
     send({
       id: 1,
       method: 'initialize',
-      params: { clientInfo: { name: 'fanout-usage', title: 'fanout usage', version: '1' } }
+      params: { clientInfo: { name: 'fanout-usage', title: 'agent-ops usage', version: '1' } }
     })
     send({ method: 'initialized' })
     send({ id: 2, method: 'account/rateLimits/read' })
@@ -307,7 +307,7 @@ function ledgerAccount(id: string, harness: string, credit: Credit | undefined):
     const spent = ledgerSpend(harness, at, id)
     if (spent !== undefined) a.leftUsd = credit.usd - spent
     a.source = 'ledger+credit'
-  } else a.note = `no balance API; set it once: fanout usage --credit ${id}=<usd>`
+  } else a.note = `no balance API; set it once: agent-ops usage --credit ${id}=<usd>`
   return a
 }
 

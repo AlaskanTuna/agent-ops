@@ -1,3 +1,4 @@
+import { commandName } from '../self'
 import { existsSync, statSync } from 'node:fs'
 import { kindInfo, loadCatalog, unknownKindMessage } from '../catalog'
 import { briefProblem } from '../brief'
@@ -23,7 +24,7 @@ function supportedNote(row: { effortsSupported: string[] }): string {
 }
 
 function usage(): string {
-  return 'usage: fanout pick --brief <file> --dir <dir> --kind <kind> [--harness <h>] [--tier <n>] [--all] [--public|--private] [--max-turns <n>] [--model <h/m>] [--pin] [--effort <level>] [--expect <h/m>] [--attach <path>]'
+  return `usage: ${commandName} pick --brief <file> --dir <dir> --kind <kind> [--harness <h>] [--tier <n>] [--all] [--public|--private] [--max-turns <n>] [--model <h/m>] [--pin] [--effort <level>] [--expect <h/m>] [--attach <path>]`
 }
 
 export async function runPick(rawArgs: string[]): Promise<number> {
@@ -52,7 +53,7 @@ export async function runPick(rawArgs: string[]): Promise<number> {
     else if (a === '--tier') {
       const t = Number(args.shift() ?? '')
       if (t !== 1 && t !== 2 && t !== 3) {
-        console.error('usage: fanout pick --tier must be 1, 2 or 3')
+        console.error(`usage: ${commandName} pick --tier must be 1, 2 or 3`)
         return 2
       }
       tier = t

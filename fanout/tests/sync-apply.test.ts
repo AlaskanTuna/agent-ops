@@ -150,7 +150,7 @@ test('strict validation and full preflight before changes. Failure text never in
     }
   ]) {
     await expect(sync.apply(m, (id, n) => (id === doc ? reader('next')(id, n) : broken(id, n)))).rejects.toThrow(
-      /^(?!.*secret).*fanout sync/
+      /^(?!.*secret).*agent-ops sync/
     )
     expect(existsSync(path(doc))).toBe(false)
     expect(readState('active')).toBeUndefined()

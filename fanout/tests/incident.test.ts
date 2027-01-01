@@ -1,5 +1,3 @@
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { test, expect } from 'bun:test'
 import { join } from 'node:path'
 import { sandbox } from './helpers/sandbox'
@@ -104,50 +102,3 @@ test('bad input is refused without writing anything', async () => {
   expect((await sb.fanout(['incident', 'add', '--title', 'x', '--what', 'y', '--job', 'NOSUCHJOB'])).code).toBe(2)
   expect(sb.ledger().filter((e) => e.event === 'incident')).toHaveLength(0)
 }, 30000)
-
-test('status --brief reads release notices and ignores missing or damaged files', () => {
-  const home = mkdtempSync(join(tmpdir(), 'notice-'))
-  const dir = join(home, '.local/state/agent-ops/release')
-  const file = join(dir, 'notice.json')
-  const status = () => {
-    const result = Bun.spawnSync([process.execPath, join(import.meta.dir, '../src/cli.ts'), 'status', '--brief'], {
-      env: { HOME: home, FANOUT_HOME: home, FANOUT_NO_LAZY: '1', FANOUT_NOW: BASE }
-    })
-    expect(result.exitCode).toBe(0)
-    return result.stdout
-      .toString()
-      .split('\n')
-      .filter((line) => /^(RELEASE|DOCS|DEVICE) /.test(line))
-  }
-  try {
-    expect(status()).toEqual([])
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(file, '{')
-    expect(status()).toEqual([])
-    writeFileSync(file, JSON.stringify({ docs: 'held: secret in agents/docs/a.md' }))
-    expect(status()).toEqual(['DOCS held: secret in agents/docs/a.md'])
-    writeFileSync(file, JSON.stringify({ release: 'held', docs: '', devices: ['one', 'two'] }))
-    expect(status()).toEqual(['RELEASE held', 'DEVICE one', 'DEVICE two'])
-    writeFileSync(
-      file,
-      JSON.stringify({
-        release: 'he\nld\u001b',
-        docs: 'a'.repeat(300),
-        devices: [null, {}, ...Array(12).fill('one\r\u0085\u2028\u202etwo')]
-      })
-    )
-    const old = new Date('2026-11-16T01:00:00Z')
-    utimesSync(file, old, old)
-    const lines = status()
-    expect(lines[0]).toBe('RELEASE held (3 days old)')
-    expect(lines[1].length).toBeLessThanOrEqual(200)
-    expect(lines[1]).toEndWith(' (3 days old)')
-    expect(lines.slice(2, 12)).toEqual(Array(10).fill('DEVICE onetwo (3 days old)'))
-    expect(lines[12]).toBe('RELEASE publisher has not run for 3 days')
-    writeFileSync(file, JSON.stringify({ release: '', docs: '', devices: [] }))
-    utimesSync(file, old, old)
-    expect(status()).toEqual(['RELEASE publisher has not run for 3 days'])
-  } finally {
-    rmSync(home, { recursive: true, force: true })
-  }
-})

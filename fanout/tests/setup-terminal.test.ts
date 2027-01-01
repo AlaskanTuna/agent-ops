@@ -75,7 +75,7 @@ test('one failed attempt still finishes setup', async () => {
     [job, enter]
   ])
   expect(r.code, r.out).toBe(0)
-  expect(r.out).toContain('fanout doctor')
+  expect(r.out).toContain('agent-ops doctor')
   expect(m.read('calls')).toBe('tried\n')
 })
 
@@ -251,9 +251,9 @@ test('extra Claude logins are distinct, worker folders stay out and Antigravity 
   m.bin(
     'claude',
     `case "$CLAUDE_CONFIG_DIR" in
-    *.claude-work) echo '{"loggedIn":true,"email":"work@example.invalid"}' ;;
-    *.claude-main-fanout|*.claude-fanout) echo '{"loggedIn":true,"email":"worker@example.invalid"}' ;;
-    *) echo '{"loggedIn":true,"email":"main@example.invalid"}' ;;
+    *.claude-work) echo '{"loggedIn":true,"email":"work"}' ;;
+    *.claude-main-fanout|*.claude-fanout) echo '{"loggedIn":true,"email":"worker"}' ;;
+    *) echo '{"loggedIn":true,"email":"main"}' ;;
 esac`
   )
   for (const folder of ['.claude-work', '.claude-copy', '.claude-main-fanout', '.claude-fanout'])
@@ -411,7 +411,7 @@ if (!process.env.SETUP_BINARY) {
     const r = m.run('setup', '--yes', '--json')
     expect(r.code).toBe(2)
     expect(r.out).toContain(settings)
-    expect(r.out).toContain('fanout setup --yes --restart')
+    expect(r.out).toContain('agent-ops setup --yes --restart')
     expect(m.snapshot()).toEqual(before)
     const fresh = m.run('setup', '--yes', '--restart', '--json')
     expect(fresh.code, fresh.out).toBe(0)
@@ -434,14 +434,14 @@ if (!process.env.SETUP_BINARY) {
     expect(existsSync(m.path(pending))).toBe(false)
     expect(m.read(settings)).toBe('{"edited":true}')
     expect(m.read('.config/agent-ops/secrets.env')).toContain(token)
-    expect(m.run('pick').out).toContain('fanout setup')
+    expect(m.run('pick').out).toContain('agent-ops setup')
   })
   test('lost token offers Start over without saving a token', async () => {
     const m = pair()
     expect((await m.tty(choices.slice(0, 4), 80, 1)).signal).toBe('SIGKILL')
     const r = m.run('setup', '--yes')
     expect(r.code).toBe(2)
-    expect(r.out).toContain('fanout setup --yes --restart')
+    expect(r.out).toContain('agent-ops setup --yes --restart')
     const retry = await m.tty([
       ['Start over', down + enter],
       ['Which accounts', stop]
@@ -473,7 +473,7 @@ test('a damaged pending note offers recovery without revealing its contents', as
   const r = m.run('setup', '--yes')
   expect(r.code).toBe(2)
   expect(r.out).toContain('setup-pending.json')
-  expect(r.out).toContain('fanout setup --yes --restart')
+  expect(r.out).toContain('agent-ops setup --yes --restart')
   const retry = await m.tty([
     ['Start over', 'y'],
     [confirm, enter],

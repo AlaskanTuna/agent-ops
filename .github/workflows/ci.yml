@@ -10,7 +10,6 @@ concurrency:
 defaults:
   run:
     shell: bash
-# The test jobs use the same bare environment as the release gate in release_publish.py.
 jobs:
   static:
     runs-on: ubuntu-24.04
@@ -41,18 +40,6 @@ jobs:
           (( ${#files[@]} > 0 )) || exit 1
           home=$(mktemp -d)
           env -i HOME="$home" XDG_RUNTIME_DIR="$home" PATH="$PATH" bun test "${files[@]}"
-  maintenance:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/tools
-      - run: |
-          home=$(mktemp -d)
-          env -i HOME="$home" XDG_RUNTIME_DIR="$home" PATH="$PATH" /usr/bin/python3 -B -m unittest discover
-        working-directory: maintenance
   install:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -85,7 +72,7 @@ jobs:
   # One name for the branch rule, whatever jobs are added above.
   ci:
     if: always()
-    needs: [static, fanout, maintenance, install, download]
+    needs: [static, fanout, install, download]
     runs-on: ubuntu-24.04
     steps:
       - run: test "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = false

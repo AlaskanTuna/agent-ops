@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { basename, dirname, join, normalize } from 'node:path'
+import { settingsId } from './settings'
 import { SyncError, type Manifest } from './types'
 
 export interface Finding {
@@ -65,6 +66,11 @@ export function hasSecret(text: string, own = false) {
       ? /\d/.test(value) && /[a-z]/i.test(value) && !placeholder.test(value)
       : value.length >= 16 && !value.startsWith('eyJ') && random(value)
   )
+}
+
+export function settingsSecret(text: string) {
+  const instructions = JSON.parse(text).codex?.developer_instructions
+  return hasSecret(text, true) || (instructions && hasSecret(instructions, true))
 }
 
 function* links(text: string) {
@@ -135,7 +141,7 @@ export function checks(
   for (const [file, id] of owners) {
     if (!selected.has(id)) continue
     const text = readFileSync(join(folder, file), 'utf8')
-    if (hasSecret(text, items[id].kind === 'file')) {
+    if (id === settingsId ? settingsSecret(text) : hasSecret(text, items[id].kind === 'file')) {
       findings[id] = { rule: 'possible secret', file }
       // Skills come from other people. A dead link there is not the user's to fix.
     } else if (!findings[id] && items[id].kind === 'file' && file.endsWith('.md') && broken(text, file, paths)) {
@@ -173,7 +179,7 @@ export function checks(
         return findings
       }
     } catch {}
-    throw new SyncError('Gitleaks scan failed. Check gitleaks version and run fanout sync now.')
+    throw new SyncError('Gitleaks scan failed. Check gitleaks version and run agent-ops sync now.')
   }
   return findings
 }

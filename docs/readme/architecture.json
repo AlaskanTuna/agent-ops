@@ -2,15 +2,15 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "agent-ops fanout Architecture",
-    "output": ".archify/architecture-fanout-20270101-220043/architecture.html",
+    "title": "agent-ops Architecture",
+    "output": "architecture.html",
     "quality_profile": "showcase",
     "locale": "en",
     "repository": {
       "url": "https://github.com/AlaskanTuna/agent-ops.git",
       "provider": "github",
       "link_mode": "web",
-      "revision": "6d2538bc94355d2de0430bf7615b052582e3f2a1"
+      "revision": "ca40c5d8851528b290ebb1bf860e3baa29e6c990"
     }
   },
   "components": [
@@ -48,11 +48,11 @@
       "sources": [
         {
           "path": "fanout/src/run.ts",
-          "line": 285
+          "line": 288
         },
         {
           "path": "fanout/src/pick.ts",
-          "line": 95
+          "line": 106
         }
       ]
     },
@@ -66,7 +66,7 @@
       "sources": [
         {
           "path": "fanout/src/adapters/index.ts",
-          "line": 43
+          "line": 55
         }
       ]
     },
@@ -88,7 +88,7 @@
       "sources": [
         {
           "path": "fanout/src/catalog.ts",
-          "line": 231
+          "line": 265
         }
       ]
     },
@@ -102,7 +102,7 @@
       "sources": [
         {
           "path": "fanout/src/events.ts",
-          "line": 57
+          "line": 58
         }
       ]
     },
@@ -167,7 +167,7 @@
       "sources": [
         {
           "path": "fanout/src/commands/report.ts",
-          "line": 80
+          "line": 82
         }
       ]
     },
@@ -181,7 +181,57 @@
       "sources": [
         {
           "path": ".github/workflows/release.yml",
-          "line": 135
+          "line": 145
+        }
+      ]
+    },
+    {
+      "id": "sync",
+      "type": "backend",
+      "label": "agent-ops sync",
+      "sublabel": "checked · signed",
+      "pos": [40, 340],
+      "size": [170, 64],
+      "sources": [
+        {
+          "path": "fanout/src/sync/publish.ts",
+          "line": 491
+        },
+        {
+          "path": "fanout/src/sync/trust.ts",
+          "line": 37
+        }
+      ]
+    },
+    {
+      "id": "setup-repo",
+      "type": "database",
+      "label": "Private Git Repo",
+      "sublabel": "your shared setup",
+      "pos": [40, 490],
+      "size": [170, 64],
+      "sources": [
+        {
+          "path": "fanout/src/sync/repo.ts",
+          "line": 12
+        }
+      ]
+    },
+    {
+      "id": "machines",
+      "type": "external",
+      "label": "Other Machines",
+      "sublabel": "verify · back up · apply",
+      "pos": [330, 490],
+      "size": [170, 64],
+      "sources": [
+        {
+          "path": "fanout/src/sync/fetch.ts",
+          "line": 13
+        },
+        {
+          "path": "fanout/src/sync/apply.ts",
+          "line": 403
         }
       ]
     }
@@ -265,13 +315,33 @@
       "citations": [
         {
           "path": "fanout/src/update.ts",
-          "line": 55
+          "line": 57
         },
         {
           "path": "fanout/src/update.ts",
-          "line": 199
+          "line": 222
         }
       ]
+    },
+    {
+      "id": "user-to-sync",
+      "from": "user",
+      "to": "sync",
+      "label": "edit once"
+    },
+    {
+      "id": "sync-to-repo",
+      "from": "sync",
+      "to": "setup-repo",
+      "label": "publish",
+      "variant": "security"
+    },
+    {
+      "id": "repo-to-machines",
+      "from": "setup-repo",
+      "to": "machines",
+      "label": "read-only key",
+      "variant": "security"
     }
   ],
   "cards": [
@@ -305,6 +375,14 @@
       "items": [
         "Every merge that changes the program is tested, signed and published on GitHub",
         "A version with a bad signature or a failed self-check is refused, and the current one stays"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Sync",
+      "items": [
+        "Shares instructions, docs, skills, the model list and a few settings; logins and keys never leave a machine",
+        "A file edited on another machine is kept and reported, never overwritten"
       ]
     }
   ]

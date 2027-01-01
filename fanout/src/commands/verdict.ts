@@ -1,3 +1,4 @@
+import { commandName } from '../self'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { detectCaller } from '../caller'
@@ -10,7 +11,7 @@ import { newId } from '../ulid'
 import { findChainRoot } from './ack'
 
 function usage(): string {
-  return 'usage: fanout verdict <job> accepted|rejected [--note <text>]'
+  return `usage: ${commandName} verdict <job> accepted|rejected [--note <text>]`
 }
 
 function appendJudged(line: Record<string, unknown>): void {

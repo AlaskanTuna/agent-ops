@@ -6,20 +6,21 @@ import { verify } from './trust'
 import { SyncError, type Manifest, type ReadFiles, type SharedFile } from './types'
 
 function fail(reason: string): never {
-  throw new SyncError(reason + '. Check fanout sync on the source, then run fanout sync now.')
+  throw new SyncError(reason + '. Check agent-ops sync on the source, then run agent-ops sync now.')
 }
 
 /** `setup` is a proposed one while joining, before anything is saved. */
 export async function fetchSetup(folders: Folders, setup = readState('setup')) {
-  if (setup?.role !== 'receiver') throw new SyncError('Missing receiver setup. Run fanout join <code>.')
+  if (setup?.role !== 'receiver') throw new SyncError('Missing receiver setup. Run agent-ops join <code>.')
   const repo = new Repo({ ...folders, address: setup.address })
   const head = repo.fetch()
   if (!head) fail('Missing remote setup')
   const [bytes, signature] = await repo.blobs(head, ['setup.json', 'setup.json.sig'], 5 * 1024 ** 2)
   verify(setup.publicKey, bytes, signature)
+  const unknown: string[] = []
   let manifest: Manifest
   try {
-    manifest = checkManifest(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)))
+    manifest = checkManifest(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), unknown)
   } catch {
     fail('Invalid setup manifest')
   }
@@ -44,5 +45,6 @@ export async function fetchSetup(folders: Folders, setup = readState('setup')) {
     )
     return files
   }
-  return { manifest, hash, read: Object.assign(read, { manifestHash: hash }) }
+  const omitted = unknown.map((id) => 'Left out ' + id + '. Update agent-ops on this machine.')
+  return { manifest, hash, omitted, read: Object.assign(read, { manifestHash: hash }) }
 }

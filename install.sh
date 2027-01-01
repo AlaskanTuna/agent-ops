@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install agent-ops for the current user: sh install.sh [version]
-# It writes only to ~/.local/lib/agent-ops/app, one link in ~/.local/bin, one systemd user timer and an empty account record for new users.
+# It writes only to ~/.local/lib/agent-ops/app, two links in ~/.local/bin, one systemd user timer and an empty account record for new users.
 set -eu
 umask 077
 KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF9jE8rsYfAsp0Xe0rTpCIkDVt+BuIrYLuQACv8pllGi'
@@ -79,24 +79,29 @@ install_program() {
 # Running this again finishes or repairs an install that was cut off. Naming another version installs that one.
 installed=$(sed -n 's/^version=//p' "$app/active/BUILD" 2>/dev/null || :)
 if [ "${wanted:-$installed}" = "$installed" ] && [ -s "$app/update.sh" ] && [ -s "$app/state.json" ] && timeout -k 5 60 "$app/active/fanout" self-check >/dev/null 2>&1; then
-  echo 'agent-ops is already installed. To update it: fanout update'
+  echo 'agent-ops is already installed.'
 else
   install_program
 fi
 
 bin=$HOME/.local/bin
-mkdir -p "$bin"
-if [ "$(readlink "$bin/fanout" 2>/dev/null)" = "$app/active/fanout" ]; then
-  :
-elif [ -e "$bin/fanout" ] || [ -L "$bin/fanout" ]; then
-  echo "Kept the existing $bin/fanout. The new program is $app/active/fanout."
+if grep -q '^links()' "$app/active/update.sh"; then
+  sh "$app/active/update.sh" links
 else
-  ln -s "$app/active/fanout" "$bin/fanout"
-  case ":$PATH:" in
-    *":$bin:"*) ;;
-    *) echo "Add $bin to your PATH to use the fanout command." ;;
-  esac
+  # An explicitly requested older release has no link repair command.
+  mkdir -p "$bin"
+  for name in fanout agent-ops; do
+    if [ ! -e "$bin/$name" ] && [ ! -L "$bin/$name" ]; then
+      ln -s "$app/active/fanout" "$bin/$name"
+    elif [ "$(readlink "$bin/$name" 2>/dev/null)" != "$app/active/fanout" ]; then
+      echo "Kept the existing $bin/$name. The new program is $app/active/fanout."
+    fi
+  done
 fi
+case ":$PATH:" in
+  *":$bin:"*) ;;
+  *) echo "Add $bin to your PATH to use agent-ops and fanout." ;;
+esac
 
 units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
@@ -125,9 +130,9 @@ Persistent=true
 WantedBy=timers.target
 UNIT
   systemctl --user daemon-reload
-  systemctl --user enable --now agent-ops-update.timer >/dev/null 2>&1 || echo 'The update timer could not start. Fanout checks once a day when you use it.'
+  systemctl --user enable --now agent-ops-update.timer >/dev/null 2>&1 || echo 'The update timer could not start. agent-ops checks once a day when you use it.'
 else
-  echo 'No systemd user session here. Fanout checks for updates once a day when you use it.'
+  echo 'No systemd user session here. agent-ops checks for updates once a day when you use it.'
 fi
 
 data=${FANOUT_HOME:-$HOME/.local/share/agent-ops/fanout}
@@ -140,8 +145,10 @@ if [ "$history" = false ] && [ ! -e "$HOME/.config/agent-ops/config.toml" ] &&
   mkdir -p "$data"
   (set -C; printf '{}\n' >"$data/accounts.json")
 fi
-echo 'Updates are manual: fanout update. To make them automatic: fanout update auto on'
-echo 'Next: fanout setup'
+command=agent-ops
+[ "$bin/agent-ops" -ef "$app/active/fanout" ] || command="$app/active/fanout"
+echo "Updates are manual: $command update. To make them automatic: $command update auto on"
+echo "Next: $command setup"
 if [ -t 0 ] && [ -t 1 ]; then
   printf 'Start setup now? [Y/n] '
   if read -r answer; then
