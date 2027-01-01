@@ -1,6 +1,7 @@
-import { copyFileSync, mkdirSync } from 'node:fs'
+import { copyFileSync, cpSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { VERSION } from '../src/version'
 
 const {
   values: { out, arch = process.arch }
@@ -47,3 +48,26 @@ await Bun.build({
 for (const file of ['duckdb.node', 'libduckdb.so', 'LICENSE']) {
   copyFileSync(join(bindings, file), join(lib, file))
 }
+
+const root = join(import.meta.dir, '../..')
+for (const [from, to] of [
+  ['bin/fanout-session-hook', 'fanout-session-hook'],
+  ['bin/fanout-stop-hook', 'fanout-stop-hook'],
+  ['skill', 'skill'],
+  ['systemd', 'systemd']
+]) {
+  cpSync(join(root, 'fanout', from), resolve(out, to), { recursive: true })
+}
+const git = (...args: string[]) =>
+  Bun.spawnSync(['git', '-C', root, ...args])
+    .stdout.toString()
+    .trim()
+const sha = git('rev-parse', '--short', 'HEAD')
+const dirty = git('status', '--porcelain', '--untracked-files=no') !== ''
+const now = new Date().toISOString()
+const id = `${VERSION}-${sha}${dirty ? '-dirty' : ''}-${now.replace(/\D/g, '').slice(0, 14)}`
+writeFileSync(
+  resolve(out, 'BUILD'),
+  `id=${id}\nsha=${sha}\ndirty=${dirty}\nbuilt_at=${now.slice(0, 19)}Z\narch=${arch}\n`
+)
+console.log(`BUILD ${id} -> ${resolve(out)}`)
