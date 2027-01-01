@@ -36,23 +36,18 @@ finish() {
 
 if [ "$LIVE" = 1 ]; then
   # --live: read-only checks of the real installation.
-  case "$(readlink -f "$HOME/.agents/bin/fanout" 2>/dev/null)|$(readlink -f "$HOME/.local/bin/fanout" 2>/dev/null)" in
-    "$HOME"/.local/lib/agent-ops/fanout/*"|$HOME"/.local/lib/agent-ops/fanout/*)
-      report_pass bin "both links resolve inside the fanout lib dir"
-      ;;
-    *)
-      report_fail bin "links do not resolve inside $HOME/.local/lib/agent-ops/fanout/"
-      ;;
-  esac
-
-  case "$(readlink -f "$HOME/.claude/skills/fanout" 2>/dev/null)|$(readlink -f "$HOME/.agents/skills/fanout" 2>/dev/null)" in
-    "$HOME"/.local/lib/agent-ops/fanout/*"|$HOME"/.local/lib/agent-ops/fanout/*)
-      report_pass skill "both skill links resolve into the built copy"
-      ;;
-    *)
-      report_fail skill "skill links missing in ~/.claude/skills or ~/.agents/skills"
-      ;;
-  esac
+  app="$HOME/.local/lib/agent-ops/app"
+  if [[ -x "$app/active/fanout" && "$HOME/.local/bin/agent-ops" -ef "$app/active/fanout" &&
+        "$HOME/.local/bin/fanout" -ef "$app/active/fanout" ]]; then
+    report_pass bin "both names run the active version"
+  else
+    report_fail bin "check agent-ops and fanout in ~/.local/bin"
+  fi
+  if [[ "$HOME/.claude/skills/fanout" -ef "$app/skill" && "$HOME/.agents/skills/fanout" -ef "$app/skill" ]]; then
+    report_pass skill "both skill links resolve into the installed copy"
+  else
+    report_fail skill "skill links missing in ~/.claude/skills or ~/.agents/skills"
+  fi
 
   settings="$HOME/.claude/settings.json"
   if ! command -v jq >/dev/null 2>&1; then
@@ -117,10 +112,6 @@ fi
 # Sandbox mode from here on.
 CHECKOUT="$(readlink -f "$SCRIPT_DIR/../..")"
 SETUP_FAIL=""
-if [ ! -f "$CHECKOUT/fanout/install/build.sh" ]; then
-  SETUP_FAIL="no build.sh in $CHECKOUT (run from a checkout)"
-fi
-
 VHOME="$(mktemp -d "${TMPDIR:-/tmp}/fanout-verify-XXXXXXXX")"
 [ -n "$VHOME" ] && [ -d "$VHOME" ] || {
   echo 'FAIL setup: cannot make a temp home'
@@ -139,30 +130,20 @@ export FANOUT_CATALOG_FILE="${FANOUT_CATALOG_FILE:-$CHECKOUT/fanout/tests/fixtur
 export FANOUT_FAKE_WORKER="${FANOUT_FAKE_WORKER:-$CHECKOUT/fanout/tests/helpers/fake-worker.ts}"
 export FANOUT_FAKE_SCRIPT="$VHOME/fake-script.json"
 
-BUILD_OUT="$VHOME/lib"
-BUILD=""
-FANOUT=""
-HOOK=""
-REPO=""
-BRIEF=""
+BUILD="$VHOME/.local/lib/agent-ops/app/active"
+FANOUT="$VHOME/.local/bin/fanout"
 
 setup() {
-  [ -n "$SETUP_FAIL" ] && return 1
   local out
-  out="$(bash "$CHECKOUT/fanout/install/build.sh" --out "$BUILD_OUT" --allow-dirty 2>&1)" || {
+  out="$(bun "$CHECKOUT/fanout/install/compile.ts" --out "$BUILD" 2>&1)" || {
     SETUP_FAIL="build failed: $(echo "$out" | tail -3 | tr '\n' ' ')"
     return 1
   }
-  BUILD="$(echo "$out" | grep '^BUILD ' | tail -1 | sed 's/^BUILD \S\+ -> //')" || true
-  [ -n "$BUILD" ] || {
-    SETUP_FAIL="no BUILD line in build output"
-    return 1
-  }
-  FANOUT_INSTALL_NO_SYSTEMD=1 bash "$BUILD/install.sh" >/dev/null 2>&1 || {
+  mkdir -p "$VHOME/.config/agent-ops"
+  sh "$BUILD/update.sh" links || {
     SETUP_FAIL="install failed"
     return 1
   }
-  FANOUT="$VHOME/.agents/bin/fanout"
   HOOK="$BUILD/fanout-stop-hook"
   REPO="$VHOME/repo"
   git init -q "$REPO" || {
@@ -170,8 +151,8 @@ setup() {
     return 1
   }
   echo hello >"$REPO/a.txt"
-  git -C "$REPO" -c user.email=verify@example.invalid -c user.name=verify add a.txt >/dev/null &&
-    git -C "$REPO" -c user.email=verify@example.invalid -c user.name=verify commit -qm initial >/dev/null || {
+  git -C "$REPO" -c user.email=verify -c user.name=verify add a.txt >/dev/null &&
+    git -C "$REPO" -c user.email=verify -c user.name=verify commit -qm initial >/dev/null || {
       SETUP_FAIL="cannot init repo"
       return 1
     }
@@ -215,7 +196,7 @@ if guard version; then
   if [ "$got" != "$want" ]; then
     report_fail version "got '$got', want '$want'"
   else
-    if dout="$("$FANOUT" doctor 2>&1)"; then
+    if dout="$("$VHOME/.local/bin/agent-ops" doctor 2>&1)"; then
       report_pass version "$got; doctor clean"
     elif echo "$dout" | grep -q '^FAIL'; then
       report_fail version "doctor $(echo "$dout" | grep '^FAIL' | head -1)"

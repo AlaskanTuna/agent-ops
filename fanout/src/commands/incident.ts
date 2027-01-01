@@ -1,3 +1,4 @@
+import { commandName } from '../self'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { buildId } from '../build'
@@ -21,11 +22,11 @@ const TEXT_MAX = 4000
 
 function usage(): string {
   return [
-    'usage: fanout incident add --title <t> --what <text> [--job <id>] [--kind <k>] [--severity low|medium|high]',
+    `usage: ${commandName} incident add --title <t> --what <text> [--job <id>] [--kind <k>] [--severity low|medium|high]`,
     '                           [--expected <text>] [--tried <text>]',
-    '       fanout incident list [--all]',
-    '       fanout incident show <id>',
-    '       fanout incident resolve <id> --note <text>',
+    `       ${commandName} incident list [--all]`,
+    `       ${commandName} incident show <id>`,
+    `       ${commandName} incident resolve <id> --note <text>`,
     `kinds: ${KINDS.join(', ')}`
   ].join('\n')
 }
@@ -225,7 +226,7 @@ function show(args: string[]): number {
 function resolve(args: string[]): number {
   const parsed = takeFlags(args, ['note'])
   if (typeof parsed === 'string' || parsed.rest.length !== 1 || !parsed.flags.note) {
-    console.error('usage: fanout incident resolve <id> --note <text>')
+    console.error(`usage: ${commandName} incident resolve <id> --note <text>`)
     return 2
   }
   const id = parsed.rest[0]

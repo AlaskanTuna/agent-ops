@@ -319,7 +319,7 @@ for (const [agent, model] of [
     const key = 'blue/' + model
     const denied = await run(key)
     expect(denied.code).not.toBe(0)
-    expect(denied.stdout).toContain(`fanout account add ${agent} --id blue --paid`)
+    expect(denied.stdout).toContain(`agent-ops account add ${agent} --id blue --paid`)
     expect(existsSync(join(sb.home, 'called'))).toBe(false)
     expect(sb.ledger()).toHaveLength(0)
     expect((await account('add', agent, '--id', 'blue', '--paid')).code).toBe(0)
@@ -392,7 +392,7 @@ test('disabled model tests and denied probes start no CLI', async () => {
   sb.bin('omp', '#!/bin/sh\necho started > "$HOME/called"\n')
   for (const step of ['smoke', 'discover']) expect((await sb.fanout(['upkeep', '--only', step])).code).toBe(0)
   expect(sb.ledger().find((e) => e.step === 'smoke')?.status).toBe('skipped')
-  expect((await sb.fanout(['doctor'])).stdout).toContain('fanout account add omp --id ink --paid')
+  expect((await sb.fanout(['doctor'])).stdout).toContain('agent-ops account add omp --id ink --paid')
   expect(existsSync(join(sb.home, 'called'))).toBe(false)
 })
 

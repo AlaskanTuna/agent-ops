@@ -1,3 +1,4 @@
+import { commandName } from '../self'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runChain, runDetached } from '../run'
@@ -10,7 +11,7 @@ import { fullHarness, fullModelSpec } from '../harness-alias'
 import { registerCommand } from '../cli'
 
 function usage(): string {
-  return 'usage: fanout run --brief <file> --dir <dir> --kind <kind> [options]'
+  return `usage: ${commandName} run --brief <file> --dir <dir> --kind <kind> [options]`
 }
 
 export async function runRun(rawArgs: string[]): Promise<number> {

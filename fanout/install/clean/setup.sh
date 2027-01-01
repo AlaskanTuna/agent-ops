@@ -17,8 +17,9 @@ FAKE
 chmod 755 "$HOME/bin/codex"
 echo 'The library opens at nine.' >"$HOME/sample/sample.txt"
 echo 'Summarize sample.txt in summary.txt.' >"$HOME/brief"
+ln -s /app/fanout "$HOME/bin/agent-ops"
 export PATH="$HOME/bin:/app"
-fanout setup --yes
+agent-ops setup --yes
 [[ -L "$HOME/.agents/skills/fanout" ]]
 job=$(FANOUT_NO_LAZY=1 fanout run --kind summarize --public --dir "$HOME/sample" --brief "$HOME/brief" --max-attempts 1 --timeout 180 --no-paid)
 echo "$job"

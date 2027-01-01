@@ -23,15 +23,15 @@ test('no terminal, fresh installer marker and invalid config all fail without up
   const before = m.snapshot()
   const r = m.run('setup')
   expect(r.code).toBe(2)
-  expect(r.out).toContain('fanout setup --yes --json')
-  expect(m.run().out).toContain('fanout setup')
+  expect(r.out).toContain('agent-ops setup --yes --json')
+  expect(m.run().out).toContain('agent-ops setup')
   expect(m.snapshot()).toEqual(before)
   m.file(data + 'accounts.json', '{}')
   const installed = m.snapshot()
   for (const name of ['run', 'pick', 'upkeep']) {
     const r = m.run(name)
     expect(r.code).toBe(2)
-    expect(r.out).toContain('fanout setup')
+    expect(r.out).toContain('agent-ops setup')
   }
   expect(m.snapshot()).toEqual(installed)
   m.file(config, 'version = 1\n[accounts.bad]\nagent = "' + secret + '"')
@@ -101,7 +101,7 @@ test('no models probe, no missing agents, no history overwrite', () => {
   expect(JSON.parse(r.out).accounts).toEqual([])
   m.file(data + 'events/2026-12.jsonl', '{"event":"job_start"}\n')
   const before = m.snapshot()
-  expect(m.run('setup', '--yes').out).toContain('fanout account adopt')
+  expect(m.run('setup', '--yes').out).toContain('agent-ops account adopt')
   expect(m.snapshot()).toEqual(before)
 })
 
@@ -163,7 +163,7 @@ test('stalled checks run concurrently and time out without creating data', () =>
   expect(performance.now() - start).toBeGreaterThanOrEqual(7900)
   expect(performance.now() - start).toBeLessThan(11000)
   expect(result.out).toContain('did not answer')
-  expect(result.out).toContain('fanout setup')
+  expect(result.out).toContain('agent-ops setup')
   expect(result.out).not.toContain('not signed in')
   expect(m.snapshot()).toEqual(before)
 }, 13000)
@@ -174,7 +174,7 @@ test('pending setup alone blocks built-in routing', () => {
   const before = m.snapshot()
   for (const cmd of ['run', 'pick', 'upkeep']) {
     const r = m.run(cmd)
-    expect(r.out).toContain('fanout setup')
+    expect(r.out).toContain('agent-ops setup')
     expect(r.code).toBe(2)
   }
   expect(m.snapshot()).toEqual(before)
@@ -188,7 +188,7 @@ test('missing config with recorded logins starts fresh and preserves names', () 
   for (const args of [['run'], ['account', 'list'], ['account', 'add', 'agy']]) {
     const r = m.run(...args)
     expect(r.code).toBe(2)
-    expect(r.out).toContain('fanout setup')
+    expect(r.out).toContain('agent-ops setup')
   }
   const before = m.snapshot()
   expect(JSON.parse(m.run('setup', '--json').out).accounts).toEqual(['codex'])
@@ -400,7 +400,7 @@ test('a login folder that moved after a stopped setup offers a restart', () => {
   const stuck = m.run('setup', '--yes')
   expect(stuck.code).toBe(2)
   expect(stuck.out).toContain('--restart')
-  expect(m.run('account', 'add', 'codex').out).toContain('Run fanout setup first')
+  expect(m.run('account', 'add', 'codex').out).toContain('Run agent-ops setup first')
   expect(existsSync(m.path(config))).toBe(false)
   const fresh = m.run('setup', '--yes', '--restart')
   expect(fresh.code, fresh.out).toBe(0)

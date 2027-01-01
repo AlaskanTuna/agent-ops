@@ -1,9 +1,10 @@
+import { commandName } from '../self'
 import { registerCommand } from '../cli'
 import { runChain, type RunOptions } from '../run'
 import { registerStep, runUpkeepSteps, withUpkeepLock, writeStatusJson, readStatusJson } from '../upkeep/index'
 
 function usage(): string {
-  return 'usage: fanout upkeep [--lazy] [--only <step>]'
+  return `usage: ${commandName} upkeep [--lazy] [--only <step>]`
 }
 
 export interface UpkeepRun {
@@ -97,7 +98,6 @@ async function registerRealSteps(): Promise<void> {
     [() => import('../upkeep/smoke'), 'registerSmokeStep', 'smoke'],
     [() => import('../upkeep/patterns'), 'registerPatternsStep', 'patterns'],
     [() => import('../upkeep/housekeeping'), 'registerHousekeepingStep', 'housekeeping'],
-    [() => import('../upkeep/sync'), 'registerSyncStep', 'sync'],
     [() => import('../upkeep/usage'), 'registerUsageStep', 'usage']
   ]
   for (const [load, fn, step] of modules) {

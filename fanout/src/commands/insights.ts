@@ -1,3 +1,4 @@
+import { commandName } from '../self'
 import { join } from 'node:path'
 // @ts-expect-error bun text import: inlined at bundle time, no type declarations
 import insightsSql from '../../sql/insights.sql' with { type: 'text' }
@@ -8,7 +9,7 @@ import { readEvents } from '../events'
 import { dataDir, homeDir } from '../paths'
 
 function usage(): string {
-  return 'usage: fanout insights [--since 7d]'
+  return `usage: ${commandName} insights [--since 7d]`
 }
 
 interface Row {

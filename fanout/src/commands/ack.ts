@@ -1,3 +1,4 @@
+import { commandName } from '../self'
 import { existsSync } from 'node:fs'
 import { detectCaller } from '../caller'
 import { LEDGER_WINDOW_MS, nowIso, nowMs } from '../clock'
@@ -19,7 +20,7 @@ export function findChainRoot(job: string, events?: FanoutEvent[]): string | und
 }
 
 function usage(): string {
-  return 'usage: fanout ack <job>'
+  return `usage: ${commandName} ack <job>`
 }
 
 export async function runAck(rawArgs: string[]): Promise<number> {

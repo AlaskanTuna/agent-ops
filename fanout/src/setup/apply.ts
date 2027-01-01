@@ -23,7 +23,7 @@ export function pending(state = inspect(pendingPath())): Plan | undefined | null
 export function discard(state: string) {
   locked(() => {
     if (inspect(pendingPath()) !== state)
-      throw new AccountError('Another setup changed this machine. Run fanout setup again.')
+      throw new AccountError('Another setup changed this machine. Run agent-ops setup again.')
     // Keep routing closed even if the new setup is cancelled before choosing accounts.
     if (!existsSync(configPath()) && inspect(recordPath()) === 'missing') writeDurable(recordPath(), '{}\n')
     unlinkSync(pendingPath())
@@ -64,9 +64,9 @@ export async function apply(p: Plan, values: Record<string, string>, resume = fa
   locked(() => {
     checkJobs()
     if (JSON.stringify(pending()) !== JSON.stringify(resume ? p : undefined))
-      throw new AccountError('Another setup changed this machine. Run fanout setup again.')
+      throw new AccountError('Another setup changed this machine. Run agent-ops setup again.')
     const changed = (path: string): never => {
-      throw new AccountError(short(path) + ' changed. Check the file and run fanout setup again.')
+      throw new AccountError(short(path) + ' changed. Check the file and run agent-ops setup again.')
     }
     const todo = p.files.filter((f) => {
       const current = inspect(f.path)

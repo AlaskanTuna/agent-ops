@@ -1,6 +1,6 @@
 # Project conventions
 
-- agent-ops runs locally on each machine. [Fanout](/fanout/README.md) owns worker routing, quota checks and the local ledger. [Harness maintenance](/maintenance/README.md) verifies signed preferences on each device and inventories installed tools. Keep credentials, usage records and host-specific configuration outside shared policy.
+- [agent-ops](/fanout/README.md) runs locally on each machine. Use `fanout` for worker routing and the local ledger. [Sync](/docs/sync.md) shares instructions, docs, skills, model overrides and selected settings. Keep credentials, usage records and host-specific configuration on each machine.
 - Update the relevant operator guide when changing a command, catalog requirement or release procedure. For changes to the installation or account model, update the [repository overview](/README.md) too.
 - Refer to [markdown-style.md](/docs/references/markdown-style.md) before creating markdowns, root README.md bypass this rule.
 - Keep the README free of checkboxes, roadmaps and TODO lists; planned work lives only on the GitHub issues page.

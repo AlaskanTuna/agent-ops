@@ -34,7 +34,7 @@ async function change(list: Account[]) {
   const available = logins.filter(
     (a) => !list.some((b) => b.id === a.id || (a.home && accountHome(a) === accountHome(b)))
   )
-  if (!available.length) return p.log.info(wrap('No new accounts found. Sign in, then run fanout setup again.'))
+  if (!available.length) return p.log.info(wrap('No new accounts found. Sign in, then run agent-ops setup again.'))
   const { picked, values } = await choose(available, true)
   const changes = plan(picked, [], values)
   p.note(

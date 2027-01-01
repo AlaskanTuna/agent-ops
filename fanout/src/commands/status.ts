@@ -1,10 +1,11 @@
+import { commandName } from '../self'
 import { loadCatalog } from '../catalog'
 import { registerCommand } from '../cli'
 import { reapStaleLeases } from '../reaper'
 import { briefLines, fullLines, statusNow } from '../status'
 
 function usage(): string {
-  return 'usage: fanout status [--brief]'
+  return `usage: ${commandName} status [--brief]`
 }
 
 export async function runStatus(rawArgs: string[]): Promise<number> {

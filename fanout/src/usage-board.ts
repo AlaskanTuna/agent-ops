@@ -2,7 +2,7 @@ import { agentOf, account } from './accounts'
 import { headroom, type Account, type Meter } from './usage'
 import { resetTime } from './usage-forecast'
 
-// The text of `fanout usage` (also `quota`): one row per account, the one to use first on top.
+// The text of `agent-ops usage` (also `quota`): one row per account, the one to use first on top.
 
 const NAMES: Record<string, string> = {
   openrouter: 'OpenRouter',

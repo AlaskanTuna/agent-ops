@@ -1,3 +1,4 @@
+import { commandName } from './self'
 import {
   existsSync,
   lstatSync,
@@ -261,7 +262,7 @@ export function spendingRefusal(id: string, model?: string, noPaid = false): str
   if (!a || !needsPaid(a, model)) return
   if (config !== builtIn && a.agent === 'codex' && codexLogin(a) === 'damaged') return damagedAuth
   if (config !== builtIn && !a.paid)
-    return `needs paid = true. Allow with: fanout account add ${a.agent} --id ${id} --paid`
+    return `needs paid = true. Allow with: agent-ops account add ${a.agent} --id ${id} --paid`
   if (noPaid) return 'costs money and --no-paid is set'
 }
 
@@ -547,7 +548,7 @@ export function readAccounts(readOnly = false): void {
   const text = readFile(configPath())
   if (text === undefined) {
     if (existsSync(recordPath()))
-      throw new AccountError(`${configPath()}: missing config. Restore it or run fanout setup.`)
+      throw new AccountError(`${configPath()}: missing config. Restore it or run agent-ops setup.`)
     config = builtIn
     return
   }
@@ -577,8 +578,7 @@ function adoptText(): string {
       .join('')
   )
 }
-const usage =
-  'usage: fanout account list | adopt | remove <id> | add <agent> [--id ID] [--home DIR] [--name NAME] [--token VAR] [--alias ID] [--reserve] [--paid]'
+const usage = `usage: ${commandName} account list | adopt | remove <id> | add <agent> [--id ID] [--home DIR] [--name NAME] [--token VAR] [--alias ID] [--reserve] [--paid]`
 
 function edited(text: string, cmd: string, args: string[], current: Config): string {
   const [first, ...flags] = args
@@ -599,7 +599,7 @@ function edited(text: string, cmd: string, args: string[], current: Config): str
     if (!agents.includes(first as Agent)) throw new AccountError(usage)
     return text + table(id, { agent: first as Agent, ...Object.fromEntries(fields) })
   }
-  if (!existing) throw new AccountError('Unknown account. Run fanout account list.')
+  if (!existing) throw new AccountError('Unknown account. Run agent-ops account list.')
   const lines = text.split('\n')
   const start = lines.findIndex((l) => header.exec(l)?.[1] === id)
   if (start < 0) throw new AccountError(`${configPath()}: accounts: use [accounts.id] tables before editing`)
@@ -620,7 +620,7 @@ export function accountFiles(changes: string[][], fresh = false) {
   const before = readFile(configPath())
   const previous = readRecord()
   if (!fresh && before === undefined && previous.size)
-    throw new AccountError(`${configPath()}: restore the missing config or run fanout setup`)
+    throw new AccountError(`${configPath()}: restore the missing config or run agent-ops setup`)
   let text = before ?? (fresh || existsSync(recordPath()) ? 'version = 1\n' : adoptText())
   let current = check(text, previous)
   const adopted = before === undefined && !previous.size && current.config.model_tests
@@ -628,7 +628,7 @@ export function accountFiles(changes: string[][], fresh = false) {
     if (cmd === 'adopt') {
       if (before !== undefined || existsSync(recordPath()))
         throw new AccountError(
-          'Cannot adopt over an existing config or record. Restore the config or use fanout account add.'
+          'Cannot adopt over an existing config or record. Restore the config or use agent-ops account add.'
         )
       continue
     }
@@ -663,7 +663,7 @@ export async function accountCommand([cmd, ...args]: string[]): Promise<number> 
   await reapStaleLeases()
   return locked(() => {
     checkJobs()
-    if (existsSync(pendingPath())) throw new AccountError('A setup is not finished. Run fanout setup first.')
+    if (existsSync(pendingPath())) throw new AccountError('A setup is not finished. Run agent-ops setup first.')
     const next = accountFiles([[cmd, ...args]])
     mkdirSync(dirname(configPath()), { recursive: true, mode: 0o700 })
     writeDurable(configPath(), next.text)

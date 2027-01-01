@@ -1,3 +1,4 @@
+import { commandName } from '../self'
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 // @ts-expect-error bun text import: inlined at bundle time, no type declarations
@@ -13,7 +14,7 @@ const HEADER =
   'harness\tmodel\tkind\tjobs\tok\taccepted\trejected\tsuccess_rate\tfallbacks_from\tcost_usd\tcost_mc\tcalls\tcost_per_accepted_usd'
 
 function usage(): string {
-  return 'usage: fanout report [--since 30d]'
+  return `usage: ${commandName} report [--since 30d]`
 }
 
 function fmt(n: number): string {

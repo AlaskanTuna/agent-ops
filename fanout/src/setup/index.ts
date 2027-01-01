@@ -1,3 +1,4 @@
+import { commandName } from '../self'
 import { existsSync, lstatSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import * as p from '@clack/prompts'
@@ -42,7 +43,7 @@ export async function setup(args: string[]) {
   }
   let restart = args.includes('--restart')
   if ((restart && !yes) || args.some((a) => !['--yes', '--json', '--restart'].includes(a)))
-    return output('usage: fanout setup [--yes [--restart]] [--json]', {}, 2)
+    return output(`usage: ${commandName} setup [--yes [--restart]] [--json]`, {}, 2)
   const spinner = interactive ? p.spinner() : undefined
   try {
     if (setupFiles().some((path) => !statSync(path, { throwIfNoEntry: false })?.isFile()))
@@ -56,7 +57,7 @@ export async function setup(args: string[]) {
       const message = problem ?? 'The pending setup needs the key again.'
       if (!interactive)
         return output(
-          message + '\nRun fanout setup in a terminal or run fanout setup --yes --restart.',
+          message + '\nRun agent-ops setup in a terminal or run agent-ops setup --yes --restart.',
           previous ? summary(previous) : {},
           json && !yes ? 0 : 2
         )
@@ -85,7 +86,7 @@ export async function setup(args: string[]) {
     }
     if (!interactive && !yes && !json)
       return output(
-        'Run fanout setup in a terminal. For an agent, preview with fanout setup --json or apply with fanout setup --yes --json.',
+        'Run agent-ops setup in a terminal. For an agent, preview with agent-ops setup --json or apply with agent-ops setup --yes --json.',
         {},
         2
       )
@@ -115,10 +116,10 @@ export async function setup(args: string[]) {
     accountFiles([], true)
     if (!existsSync(recordPath()) && history()) {
       const message =
-        'This machine has a job history and no config. Run fanout account adopt to keep its accounts and paid permissions.'
+        'This machine has a job history and no config. Run agent-ops account adopt to keep its accounts and paid permissions.'
       if (!interactive) return output(message, { files: [] }, yes ? 2 : 0)
       p.log.warn(wrap(message))
-      if (await ask(p.confirm({ message: 'Run fanout account adopt?', initialValue: false })))
+      if (await ask(p.confirm({ message: 'Run agent-ops account adopt?', initialValue: false })))
         return await accountCommand(['adopt'])
       cancel(false, 0)
     }
@@ -137,7 +138,7 @@ export async function setup(args: string[]) {
     const defaults = logins.filter(safe)
     if (!(interactive ? logins : defaults).length)
       return output(
-        'No safe account found. Run fanout setup in a terminal.',
+        'No safe account found. Run agent-ops setup in a terminal.',
         { accounts: [], agents: tools, files: [], messages },
         json && !yes ? 0 : 2
       )
@@ -149,7 +150,7 @@ export async function setup(args: string[]) {
     if (json && !yes) return output('Ready to set up', view)
     if (!json) show(changes)
     if (yes && changes.files.some((f) => f.conflict))
-      return output('Resolve the conflicts and run fanout setup again.', view, 2)
+      return output('Resolve the conflicts and run agent-ops setup again.', view, 2)
     if (interactive && !(await ask(p.confirm({ message: 'Set up this machine?' })))) cancel(false, 0)
     spinner?.start('Setting up')
     await apply(changes, values)
@@ -161,7 +162,7 @@ export async function setup(args: string[]) {
     return output(
       err instanceof AccountError
         ? err.message
-        : 'Setup could not read or write a file. Check permissions and run fanout setup again.',
+        : 'Setup could not read or write a file. Check permissions and run agent-ops setup again.',
       {},
       2
     )

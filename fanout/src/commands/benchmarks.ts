@@ -1,3 +1,4 @@
+import { commandName } from '../self'
 import { readFileSync } from 'node:fs'
 import { loadCatalog } from '../catalog'
 import { nowIso } from '../clock'
@@ -13,7 +14,7 @@ const RANGES: Record<string, [number, number]> = {
 }
 
 function usage(): string {
-  return 'usage: fanout benchmarks import <file>'
+  return `usage: ${commandName} benchmarks import <file>`
 }
 
 function splitLine(line: string): string[] {

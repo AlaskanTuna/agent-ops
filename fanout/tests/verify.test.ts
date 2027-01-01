@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { sandbox } from './helpers/sandbox'
@@ -47,15 +47,18 @@ test('a broken fake worker fails the checks', () => {
   expect(out.trim().split('\n').at(-1)).toMatch(/^FAILED [1-9]/)
 }, 300000)
 
-test('live mode in an empty home reports every gap', () => {
+test('live mode checks both command names and the installed skill', () => {
   const home = tmpHome()
-  const build = makeBuild(home)
-  const inst = Bun.spawnSync(['bash', join(build, 'install.sh')], {
-    env: { ...process.env, HOME: home, FANOUT_INSTALL_NO_SYSTEMD: '1' } as Record<string, string>,
-    stdout: 'pipe',
-    stderr: 'pipe'
-  })
-  expect(inst.exitCode, inst.stderr.toString()).toBe(0)
+  const app = join(home, '.local/lib/agent-ops/app')
+  mkdirSync(join(app, 'active'), { recursive: true })
+  writeFileSync(join(app, 'active/fanout'), '', { mode: 0o700 })
+  mkdirSync(join(home, '.local/bin'))
+  for (const name of ['agent-ops', 'fanout']) symlinkSync(join(app, 'active/fanout'), join(home, '.local/bin', name))
+  mkdirSync(join(app, 'skill'))
+  for (const dir of ['.agents', '.claude']) {
+    mkdirSync(join(home, dir, 'skills'), { recursive: true })
+    symlinkSync(join(app, 'skill'), join(home, dir, 'skills/fanout'))
+  }
   const r = Bun.spawnSync(['bash', VERIFY_SH, '--live'], {
     env: { ...process.env, HOME: home, PATH: process.env.PATH ?? '' } as Record<string, string>,
     stdout: 'pipe',
@@ -70,29 +73,8 @@ test('live mode in an empty home reports every gap', () => {
   expect(out).toMatch(/^FAIL docs:/m)
 }, 180000)
 
-function makeBuild(home: string): string {
-  const lib = join(home, '.local/lib/agent-ops/fanout')
-  const p = Bun.spawnSync(['bash', join(ROOT, 'fanout/install/build.sh'), '--out', lib, '--allow-dirty'], {
-    cwd: ROOT,
-    env: { ...process.env, HOME: home } as Record<string, string>,
-    stdout: 'pipe',
-    stderr: 'pipe'
-  })
-  if (p.exitCode !== 0) throw new Error(`build failed: ${p.stderr.toString()}`)
-  const m = /^BUILD \S+ -> (\S+)$/m.exec(p.stdout.toString())
-  if (!m) throw new Error(`no BUILD line: ${p.stdout.toString()}`)
-  return m[1]
-}
-
 test('live mode never writes', () => {
   const home = tmpHome()
-  const build = makeBuild(home)
-  const inst = Bun.spawnSync(['bash', join(build, 'install.sh')], {
-    env: { ...process.env, HOME: home, FANOUT_INSTALL_NO_SYSTEMD: '1' } as Record<string, string>,
-    stdout: 'pipe',
-    stderr: 'pipe'
-  })
-  expect(inst.exitCode).toBe(0)
   const before = snapshot(home)
   const r = Bun.spawnSync(['bash', VERIFY_SH, '--live'], {
     env: { ...process.env, HOME: home, PATH: process.env.PATH ?? '' } as Record<string, string>,

@@ -21,7 +21,7 @@
     &middot;
     <a href="/fanout/README.md">Fanout guide</a>
     &middot;
-    <a href="/maintenance/README.md">Maintenance guide</a>
+    <a href="/docs/sync.md">Sync guide</a>
     &middot;
     <a href="https://github.com/AlaskanTuna/agent-ops/issues/new?labels=needs-triage">Report a Bug</a>
     <br />
@@ -61,7 +61,6 @@
       </ul>
     </li>
     <li><a href="#share-your-setup">Share Your Setup</a></li>
-    <li><a href="#signed-harness-maintenance">Signed Harness Maintenance</a></li>
     <li><a href="#license">License</a></li>
     <li><a href="#acknowledgments">Acknowledgments</a></li>
   </ol>
@@ -71,10 +70,9 @@
 
 ## About The Project
 
-agent-ops includes two tools you can install separately.
+agent-ops routes work, tracks usage and [shares your setup](#share-your-setup) across machines. The installer gives the same program two names. Use `agent-ops` to manage your setup and `fanout` to send work to a model.
 
-- **[fanout](/fanout/README.md)** runs a task such as a refactor, test or review through a worker CLI. It ranks eligible models, retries on another route when a limit intervenes and records attempts in a local ledger. Preview the route and estimated cost before dispatch. Check the result for fallback and billing details.
-- **[agent-ops](/maintenance/README.md)** checks installed harnesses and skills. In the optional multi-machine setup, each Linux or WSL2 host fetches a signed policy from private Git storage, applies selected Codex and OMP preferences and keeps local backups.
+For a refactor, test or review, [preview the route](/fanout/README.md#commands) and estimated cost before dispatch. If a worker hits a limit, the program tries another route and records each attempt in a local ledger.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
@@ -107,7 +105,7 @@ The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [arc
 - **Private by default.** A repository with a private remote, or no remote, is private, checked anonymously so your own login cannot make it look public.
 - **Append-only, schema-versioned JSONL ledger**, with `fanout report` analytics through DuckDB.
 - **Signed updates.** Each release is built, tested and signed on GitHub. A machine checks the signature, tests the new version and keeps the old one if that fails.
-- **The same setup everywhere.** Instructions, docs, skills and the model list follow you to your other machines through your own private repository.
+- **The same setup everywhere.** Instructions, docs, skills, model overrides and selected Codex and OMP settings follow you to your other machines through your own private repository.
 - **Self-maintaining catalog.** Private overrides take precedence over public defaults and discovered models. Keep overrides in `~/.config/agent-ops/catalog.csv`.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
@@ -126,17 +124,17 @@ The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [arc
 | OpenCode    | OpenCode Zen and Go             | Free models and subscription |
 | OMP         | Anthropic or OpenAI             | API credit                   |
 
-You need only one of them. Fanout skips a worker that is not installed or signed in, and `fanout doctor` shows why. One agent can have several accounts. The [fanout guide](/fanout/README.md#accounts) covers sign-in, accounts and keys.
+You need only one of them. Fanout skips a worker that is not installed or signed in, and `agent-ops doctor` shows why. One agent can have several accounts. The [fanout guide](/fanout/README.md#accounts) covers sign-in, accounts and keys.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
 ### Tech Stack
 
 - TypeScript, compiled with [Bun](https://bun.sh/) into one program
-- Python 3.11+, Git and OpenSSH for optional signed maintenance
+- Git and OpenSSH for signed sync through a private repository
 - [DuckDB](https://duckdb.org/), included in the download, for analytics over the JSONL ledger
 - GitHub Actions for tests and signed releases
-- systemd user timers for updates, upkeep and signed maintenance
+- systemd user timers for updates, upkeep and sync
 - Claude Code hooks for the report check
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
@@ -145,15 +143,13 @@ You need only one of them. Fanout skips a worker that is not installed or signed
 
 ## Getting Started
 
-The steps below install fanout. For the optional settings service, see [Signed Harness Maintenance](#signed-harness-maintenance).
-
 ### Prerequisites
 
 - Linux or WSL2, on x64 or ARM64
 - `curl`, `tar`, `git`, `ssh-keygen`, `sha256sum`, `flock` and `timeout`
 - At least one worker CLI, installed and signed in: `codex`, `claude`, `agy`, `opencode` or `omp`. Routes through a proxy also need [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).
 
-Bun, Python and DuckDB are not needed to use fanout.
+The download includes the runtime and DuckDB.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
@@ -166,10 +162,12 @@ Bun, Python and DuckDB are not needed to use fanout.
    sh install.sh
    ```
 
+   Both commands live in `~/.local/bin`. Add that folder to your `PATH` if needed. If the old launcher still runs on a timer, run `systemctl --user disable --now agent-ops-maintain.timer`, then rerun `sh install.sh`. The installer leaves unrelated files alone.
+
 1. Set up your agents. The installer offers to start this for you.
 
    ```sh
-   fanout setup
+   agent-ops setup
    ```
 
    It finds your coding agents, asks which accounts can take work and lists every file it will change. Nothing is written until you accept that list. Then it can run one small test job. Paid APIs stay off unless you add one yourself.
@@ -177,18 +175,18 @@ Bun, Python and DuckDB are not needed to use fanout.
 1. Check which workers are ready.
 
    ```sh
-   fanout doctor
+   agent-ops doctor
    ```
 
 1. Choose how to update. Updates are manual until you turn on automatic ones.
 
    ```sh
-   fanout update          # update now
-   fanout update auto on  # check every hour and update by itself
-   fanout update --rollback
+   agent-ops update          # update now
+   agent-ops update auto on  # check every hour and update by itself
+   agent-ops update --rollback
    ```
 
-Run `fanout setup` again to add or remove an account. An agent can run `fanout setup --json` to preview and `fanout setup --yes` to apply the safe defaults. See the [fanout guide](/fanout/README.md#accounts) for the accounts file, and for building from source.
+Run `agent-ops setup` again to add or remove an account. An agent can run `agent-ops setup --json` to preview and `agent-ops setup --yes` to apply the safe defaults. See the [fanout guide](/fanout/README.md#accounts) for the accounts file, and for building from source.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
@@ -204,7 +202,7 @@ fanout run  --brief brief.md --dir . --kind edit          # run one chunk
 fanout run  --brief brief.md --dir . --kind edit --detach # long jobs; then: fanout wait <job>
 fanout status                                             # cooldowns, new models, anything unreported
 fanout report --since 30d                                 # success rate and cost per model
-fanout usage                                              # quota and credit left on every account
+agent-ops usage                                           # quota and credit left on every account
 fanout insights                                           # context use, this week against last week
 ```
 
@@ -214,29 +212,14 @@ Tier 1 covers `transcribe`, `reformat`, `rename`, `summarize`, `extract` and `in
 
 ## Share Your Setup
 
-Set up one machine, then give your others the same instructions, docs and skills.
+Choose one machine as the source. Share its instructions, docs, skills, model overrides and selected Codex and OMP settings.
 
 ```sh
-fanout sync init       # on the first machine; prints a join command
-fanout join ao1_...    # on each other machine
+agent-ops sync init       # on the first machine; prints a join command
+agent-ops join ao1_...    # on each other machine
 ```
 
-Later edits on the first machine reach the others by themselves, signed, through a private Git repository that you own. Logins, keys and settings stay where they are. The [sync guide](/docs/sync.md) covers what is shared, undo and held items.
-
-<p align="right"><a href="#readme-top">&uarr;</a></p>
-
-## Signed Harness Maintenance
-
-The [maintenance guide](/maintenance/README.md) covers the publisher, a Linux peer and additional workstations. Set up the signing key, read-only access for each host and the local launcher before using these commands.
-
-```sh
-agent-ops doctor --offline --json  # inspect the local inventory without a network call
-agent-ops devices                  # check enrolled machines from the publisher
-agent-ops sync --dry-run --all     # verify the policy and preview affected files
-agent-ops review --all             # inspect cached skill update candidates
-```
-
-Each host checks for work on its own systemd timer. An optional Windows task starts WSL2 at sign-in and daily. Routine maintenance needs no model calls. Keep credentials, session history and backup files on their host. The service reports third-party skill updates for review and applies only supported settings from the signed policy.
+Later edits on the first machine reach the others by themselves, signed, through a private Git repository that you own. Run `agent-ops sync` on any machine to see what changed or needs a decision. Logins, keys, accounts and usage history stay on each machine. The [sync guide](/docs/sync.md) covers what is shared, undo and held items.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 

@@ -1,3 +1,4 @@
+import { commandName } from '../self'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { registerCommand } from '../cli'
@@ -8,7 +9,7 @@ import { reapStaleLeases } from '../reaper'
 import { renderBlock } from '../result'
 
 function usage(): string {
-  return 'usage: fanout wait <job> [--max <s>]'
+  return `usage: ${commandName} wait <job> [--max <s>]`
 }
 
 function sleepMs(ms: number): Promise<void> {

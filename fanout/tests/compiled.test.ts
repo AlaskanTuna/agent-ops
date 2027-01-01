@@ -1,14 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync
-} from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sandbox, waitFor } from './helpers/sandbox'
@@ -132,7 +123,7 @@ for (const [mode, command] of Object.entries({ source: [process.execPath, cli], 
   })
 }
 
-test('compiled library and installed JS bundle give identical reports and insights', async () => {
+test('compiled library and source give identical reports and insights', async () => {
   const ts = '2026-12-15T01:00:00Z'
   const sb = sandbox().at(ts)
   const job = { ts, job: 'a', harness: 'fake', model: 'f1-a', kind: 'transcribe' }
@@ -150,10 +141,6 @@ test('compiled library and installed JS bundle give identical reports and insigh
   }
   writeFileSync(join(project, 'a.jsonl'), JSON.stringify(turn) + '\n')
   sb.env.CLAUDE_CONFIG_DIR = sb.home
-  const out = join(dir, 'bundle')
-  const build = await run(['bash', join(import.meta.dir, '../install/build.sh'), '--allow-dirty', '--out', out], sb.env)
-  expect(build.code, build.stderr).toBe(0)
-  const bundle = [process.execPath, join(out, readdirSync(out)[0], 'fanout.js')]
   const env = { ...sb.env, PATH: join(sb.home, 'bin'), FAKE_SECRET: 'private' }
   for (const [command, expected] of [
     ['report', 'fake\tf1-a\ttranscribe\t1\t1'],
@@ -162,14 +149,8 @@ test('compiled library and installed JS bundle give identical reports and insigh
     const native = await run([binary, command], env)
     expect(native.code, native.stderr).toBe(0)
     expect(native.stdout).toContain(expected)
-    expect((await run([...bundle, command], env)).code).toBe(1)
-    const fallback = await run([...bundle, command], sb.env)
-    expect(fallback).toEqual(native)
+    expect(await run([process.execPath, cli, command], env)).toEqual(native)
   }
-  sb.bin('duckdb', '#!/bin/sh\n[ -z "$FAKE_SECRET$HOME$FANOUT_HOME" ] || exit 1\necho "[{}]"\n')
-  expect((await run([...bundle, 'doctor'], env)).stdout).toContain('PASS duckdb: command')
-  sb.bin('duckdb', '#!/bin/sh\necho "bad query" >&2\necho "details" >&2\nexit 1\n')
-  expect((await run([...bundle, 'report'], env)).stderr).toBe('DuckDB query failed: bad query\n')
 }, 30000)
 
 test('missing or damaged native bindings leave pick working', async () => {
@@ -192,6 +173,10 @@ test('missing or damaged native bindings leave pick working', async () => {
       const pick = await run([binary, 'pick', '--brief', sb.brief(), '--dir', sb.repo, '--kind', 'transcribe'], env)
       expect(pick.code, pick.stderr).toBe(0)
     }
+    sb.bin('duckdb', '#!/bin/sh\n[ -z "$FAKE_SECRET$HOME$FANOUT_HOME" ] || exit 1\necho "[{}]"\n')
+    expect((await run([binary, 'doctor'], { ...env, FAKE_SECRET: 'private' })).stdout).toContain('PASS duckdb: command')
+    sb.bin('duckdb', '#!/bin/sh\necho "bad query" >&2\necho "details" >&2\nexit 1\n')
+    expect((await run([binary, 'report'], env)).stderr).toBe('DuckDB query failed: bad query\n')
   } finally {
     rmSync(lib, { recursive: true, force: true })
     renameSync(backup, lib)

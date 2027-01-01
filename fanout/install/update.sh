@@ -2,6 +2,38 @@
 set -eu
 umask 077
 cd "$HOME/.local/lib/agent-ops/app"
+links() {
+    bin=$HOME/.local/bin
+    target=$HOME/.local/lib/agent-ops/app/active/fanout
+    units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+    mkdir -p "$bin"
+    for name in fanout agent-ops; do
+        path=$bin/$name
+        current=$(readlink -m "$path")
+        if [ ! -e "$path" ] && [ ! -L "$path" ]; then
+            ln -sT "$target" "$path"
+        elif [ "$(readlink "$path" 2>/dev/null)" = "$target" ]; then
+            continue
+        elif [ "$name" = agent-ops ] && [ -L "$path" ] &&
+            [ "${current%/*/*}" = "$HOME/.local/lib/agent-ops/maintenance" ] &&
+            [ "${current##*/}" = maintain.py ]; then
+            if [ -L "$units/timers.target.wants/agent-ops-maintain.timer" ] ||
+                systemctl --user is-enabled agent-ops-maintain.timer >/dev/null 2>&1; then
+                if [ ! -f maintain-notified ]; then
+                    echo 'Kept the old launcher. Run systemctl --user disable --now agent-ops-maintain.timer then ~/.local/bin/fanout update.'
+                    touch maintain-notified
+                fi
+            else
+                ln -sfnT "$target" "$path"
+                rm -f maintain-notified link-notice
+            fi
+        else
+            echo "Kept the existing $path. The new program is $target."
+        fi
+    done
+}
+
+if [ "${1-}" = links ]; then links; exit 0; fi
 [ /proc/self/fd/0 -ef lock ] || exec 0>>lock
 flock -n 0 || exit 0
 
@@ -38,6 +70,7 @@ restore() {
     rm -f misses
     sync -f .
     save ''
+    links
     echo "Restored $pending."
     exit 0
 }

@@ -60,7 +60,7 @@ async function status(agent: 'codex' | 'claude', home: string) {
         new Response(proc.stdout).text(),
         new Response(proc.stderr).text()
       ])
-      if (timedOut) return names[agent] + ' did not answer in 8 seconds. Run fanout setup again to retry.'
+      if (timedOut) return names[agent] + ' did not answer in 8 seconds. Run agent-ops setup again to retry.'
       if (code !== 0 || (codex && /not (?:logged|signed) in/i.test(out + err))) return
       if (!codex) {
         const info = JSON.parse(out)
@@ -80,7 +80,7 @@ async function status(agent: 'codex' | 'claude', home: string) {
       if (login === 'unknown')
         return 'Fanout cannot see what kind of login Codex uses. Set cli_auth_credentials_store = "file" in the Codex config and run codex login again.'
       if (login === 'apikey' || /api[ _-]?key/i.test(out + err))
-        return `Codex API key needs prices in ~/.config/agent-ops/catalog.csv first. Then run fanout account add codex --paid${
+        return `Codex API key needs prices in ~/.config/agent-ops/catalog.csv first. Then run agent-ops account add codex --paid${
           home === join(homeDir(), '.codex') ? '' : ` --id NAME --home '${home}'`
         }`
       return {
@@ -195,6 +195,6 @@ export async function detect() {
   const signIn = { codex: 'codex login', claude: 'claude auth login', opencode: 'opencode auth login', agy: 'agy' }
   for (const t of tools)
     if (!skipped.has(t) && !logins.some((a) => a.agent === t))
-      messages.push(`${names[t]} is installed but not signed in. Run ${signIn[t]}, then fanout setup to add it.`)
+      messages.push(`${names[t]} is installed but not signed in. Run ${signIn[t]}, then agent-ops setup to add it.`)
   return { tools, logins, messages }
 }

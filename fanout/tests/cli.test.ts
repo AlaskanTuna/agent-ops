@@ -23,3 +23,14 @@ test('the bin shim works through a symlink from another cwd', () => {
   expect(p.exitCode).toBe(0)
   expect(p.stdout.toString().trim()).toBe('fanout 0.1.0')
 })
+
+test('the source shim keeps the agent-ops name in usage', () => {
+  const home = mkdtempSync(join(tmpdir(), 'agent-ops-link-'))
+  const command = join(home, 'agent-ops')
+  symlinkSync(resolve(import.meta.dir, '../bin/fanout'), command)
+  const p = Bun.spawnSync([command, '--bad'], {
+    cwd: home,
+    env: { HOME: home, PATH: process.env.PATH, FANOUT_NO_LAZY: '1' }
+  })
+  expect(p.stderr.toString()).toContain('usage: agent-ops <command>')
+})

@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { VERSION } from './version'
 import { programDir } from './self'
 
-/** The id build.sh stamped beside the bundle, or `source` when run from a checkout. */
+/** The id stamped beside the executable, or `source` when run from a checkout. */
 export function buildId(): string {
   return field(/^id=(.+)$/m, programDir()) ?? 'source'
 }

@@ -5,7 +5,9 @@ description: Dispatch bulk mechanical chunks to cheap worker models from any har
 
 # Fanout
 
-One CLI routes each chunk of bulk work to the right worker model, falls back on quota or credit walls, and records every job. The old `*-fanout` skills stay as the manual path.
+`fanout` is the routing name for `agent-ops`. It routes each chunk of bulk work to the right worker model, falls back on quota or credit walls, and records every job. The old `*-fanout` skills stay as the manual path.
+
+Use `agent-ops setup` to configure this machine, `agent-ops doctor` to check it and `agent-ops usage` to see quotas. For shared instructions, docs, skills, model overrides and selected settings, check `agent-ops sync`. The source prints an `agent-ops join` command for the other machines. Accounts and keys stay local.
 
 ## 1. When
 
@@ -28,9 +30,9 @@ Workers run in a per-job worktree and cannot read other absolute paths (Claude C
 ## 5. Dispatch
 
 Run `fanout run --brief <f> --dir <d> --kind <k> --expect <harness>/<model>` with the harness and model copied from the `PICK` line. One background command per chunk, at most 6 at once, at most 3 to 6 heavy workers (memory). Workers do not run builds or e2e. For a chain that may take more than a few minutes use `--detach`, then call `fanout wait <job>` again and again (each call waits up to 9 minutes; exit 4 means still running). Whole-issue runs add `--timeout 7200 --max-turns 500`. `--model` is a starting point, `--pin` forbids fallback, `--public` and `--private` override the data class. When the user names a model as `<harness>/<model>` (for example "use omp/claude-fable-5-2 xhigh"), dispatch it as `fanout run --model <harness>/<model> --pin --effort <effort>`. Never call the harness CLI (`omp`, `codex`, `agy`, `opencode`) directly for delegated work: a raw call skips the isolated worker config, the time cap and the cost ledger. The `omp` harness runs Claude models on Anthropic API credits (real money, tier 3): its `COST` line is the cost OMP itself reports, cache writes included. On the Claude Code workers (`meta`, `river`, `openrouter-fanout`) the `COST` line is tokens times the catalog price, never the worker log's `total_cost_usd`: Claude Code does not know those models (`costBasis unknown`) and prices them at Opus rates, which overstates the bill about 50 to 100 times for Muse. Do not file an incident over that gap.
-One agent can have several accounts, and each account is its own harness name with its own quota and cooldown. Run `fanout account list` to see the names on this machine. A machine without `~/.config/agent-ops/config.toml` has the built-in names, such as `codex` and `claude`. Pin one as `--model <account>/<model>`. An account marked `reserve` ranks after every other subscription account of its tier and before paid rows. Keep the main Claude account in reserve, because it spends the quota of the user's own sessions.
+One agent can have several accounts, and each account is its own harness name with its own quota and cooldown. Run `agent-ops account list` to see the names on this machine. A machine without `~/.config/agent-ops/config.toml` has the built-in names, such as `codex` and `claude`. Pin one as `--model <account>/<model>`. An account marked `reserve` ranks after every other subscription account of its tier and before paid rows. Keep the main Claude account in reserve, because it spends the quota of the user's own sessions.
 
-To add an account, the user signs in to a separate folder, then you run `fanout account add codex --id work --home ~/.codex-work`. A Claude account needs its own token from `claude setup-token`; the user saves it in the secrets file in their own terminal, never in the chat. Add `--paid` only when the user says that account may spend money.
+To add an account, the user signs in to a separate folder, then you run `agent-ops account add codex --id work --home ~/.codex-work`. A Claude account needs its own token from `claude setup-token`; the user saves it in the secrets file in their own terminal, never in the chat. Add `--paid` only when the user says that account may spend money.
 
 `cc` is short for `claude` in `--model`, `--harness` and `--expect`. Another account can set its own short name with `--alias`. Output, the ledger and the private catalog use the full names. Model IDs take dashes: `cc/claude-opus-5-6`, not `5.6`.
 

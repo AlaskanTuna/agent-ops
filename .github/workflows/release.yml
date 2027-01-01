@@ -185,6 +185,7 @@ jobs:
           export HOME
           cd "$HOME"
           fanout="$HOME/.local/bin/fanout"
+          agent="$HOME/.local/bin/agent-ops"
           curl -fsSL --retry 5 -o install.sh "$site/latest/download/install.sh"
           patch=${VERSION##*.}
           old=none
@@ -198,12 +199,15 @@ jobs:
           else
             sh install.sh "$old"
             [[ "$("$fanout" --version)" == "fanout $old" ]]
+            rm -f "$agent"
             "$fanout" update
           fi
           [[ "$("$fanout" --version)" == "fanout $VERSION" ]]
-          [[ "$("$fanout" update)" == 'Already up to date.' ]]
+          [[ "$("$agent" --version)" == "agent-ops $VERSION" ]]
+          [[ "$("$agent" update)" == 'Already up to date.' ]]
           if [[ "$old" != none ]]; then
-            "$fanout" update --rollback
+            "$agent" update --rollback
+            [[ "$agent" -ef "$fanout" ]]
             [[ "$("$fanout" --version)" == "fanout $old" ]]
           fi
           "$fanout" self-check
