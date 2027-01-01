@@ -1,4 +1,5 @@
-import { dlopen } from 'bun:ffi'
+import { dlopen, read as memory } from 'bun:ffi'
+import { constants } from 'node:os'
 import {
   closeSync,
   fchmodSync,
@@ -22,12 +23,13 @@ import { diskHash, sha256 } from './hash'
 import { render } from './render'
 import {
   backups,
-  checkInside,
+  insideHome,
   checkParent,
   checkRevision,
   ensureDir,
   flush,
   locked,
+  markPersonal,
   pruneBackups,
   readState,
   recordSeen,
@@ -107,15 +109,58 @@ function backup(from: string, to: string) {
 }
 
 // Linux RENAME_NOREPLACE closes the gap between checking a name and installing it.
-const libc = dlopen('libc.so.6', { renameat2: { args: ['i32', 'cstring', 'i32', 'cstring', 'u32'], returns: 'i32' } })
-export function move(from: string, to: string) {
+const libc = dlopen('libc.so.6', {
+  renameat2: { args: ['i32', 'cstring', 'i32', 'cstring', 'u32'], returns: 'i32' },
+  __errno_location: { args: [], returns: 'ptr' }
+})
+export function move(from: string, to: string, crossDevice?: () => boolean) {
+  const errno = crossDevice && libc.symbols.__errno_location()
   if (libc.symbols.renameat2(-100, Buffer.from(from + '\0'), -100, Buffer.from(to + '\0'), 1) !== 0) {
+    if (crossDevice && errno && memory.i32(errno) === constants.errno.EXDEV) return crossDevice()
     if (stat(to)) return false
     throw failure('Cannot move sync item')
   }
   flush(dirname(to))
   if (dirname(from) !== dirname(to)) flush(dirname(from))
   return true
+}
+
+// Include private files and raw link text, which the shared item hash ignores.
+function backupHash(path: string): string {
+  const entry = lstatSync(path)
+  if (entry.isSymbolicLink()) return 'link ' + readlinkSync(path)
+  if (entry.isFile()) return (entry.mode & 0o777) + ' ' + sha256(readFileSync(path))
+  if (!entry.isDirectory()) throw failure('Unsupported local file')
+  const children = readdirSync(path)
+    .sort()
+    .map((name) => [name, backupHash(join(path, name))])
+  return sha256(JSON.stringify(children))
+}
+
+// A kill can leave only some children to remove. Recheck each remaining file.
+function removeCopied(old: string, saved: string) {
+  if (lstatSync(old).isDirectory() && lstatSync(saved).isDirectory()) {
+    for (const name of readdirSync(old)) removeCopied(join(old, name), join(saved, name))
+    rmdirSync(old)
+  } else {
+    if (backupHash(old) !== backupHash(saved)) throw failure('Backup hash mismatch')
+    unlinkSync(old)
+  }
+  flush(dirname(old))
+}
+
+function saveOld(old: string, saved: string) {
+  const partial = join(dirname(saved), '.copy-' + sha256(saved))
+  if (stat(partial)) rmSync(partial, { recursive: true })
+  if (!stat(saved)) {
+    const moved = move(old, saved, () => {
+      backup(old, partial)
+      if (backupHash(partial) !== backupHash(old)) throw failure('Backup hash mismatch')
+      return move(partial, saved)
+    })
+    if (!moved) throw failure('Cannot save old sync item')
+  }
+  if (stat(old)) removeCopied(old, saved)
 }
 
 function paths({ transaction }: Active, id: string) {
@@ -162,7 +207,12 @@ async function inspect(
   const ids = new Set(
     only
       ? [only]
-      : [...Object.keys(m.items), ...Object.keys(previous?.manifest.items ?? {}), ...Object.keys(previous?.last ?? {})]
+      : [
+          ...Object.keys(m.items),
+          ...Object.keys(previous?.manifest.items ?? {}),
+          ...Object.keys(previous?.last ?? {}),
+          ...(previous?.deferred ?? [])
+        ]
   )
   const rows: Preview[] = []
   const steps: Step[] = []
@@ -189,8 +239,12 @@ async function inspect(
     const row: Preview = { id, state: 'held' }
     if (item) {
       after = itemHash(item)
-      if (item.kind === 'link') checkLink(m, item, allowed)
-      else if (item.kind === 'file' || before !== after)
+      if (item.kind === 'link') {
+        if (!safeLink(m, item, allowed)) {
+          rows.push({ id, state: 'held', reason: 'Link leads outside home or cannot be resolved' })
+          continue
+        }
+      } else if (item.kind === 'file' || before !== after)
         await contents(id, item, read, local, (name, data, mode) => {
           size += data.length
           if (size > 400 * MB) throw failure('Setup exceeds 400 MB')
@@ -241,17 +295,19 @@ async function stageItem(active: Active, id: string, read: ReadFiles, local: Buf
   }
 }
 
-function checkLink(manifest: Manifest, item: Extract<Item, { kind: 'link' }>, allowed: Allowed) {
+function safeLink(manifest: Manifest, item: Extract<Item, { kind: 'link' }>, allowed: Allowed) {
   if (!allowed(item.to, manifest.items[item.to].kind)) throw failure('Disallowed link target')
   const path = target(item.to)
-  checkParent(path)
-  if (stat(path)?.isSymbolicLink()) checkInside(path)
+  return checkParent(path, true) && (!stat(path)?.isSymbolicLink() || insideHome(path))
 }
 
 function settle(active: Active, { id, before, after, whole }: Step, allowed: Allowed, previous?: Active): boolean {
   const { file, old, stage } = paths(active, id)
   const item = active.manifest.items[id]
-  if (item?.kind === 'link') checkLink(active.manifest, item, allowed)
+  if (item?.kind === 'link' && !safeLink(active.manifest, item, allowed)) {
+    if (before !== null && stat(old) && !stat(file)) move(old, file)
+    return false
+  }
   const prior = previous?.manifest.items[id]
   const now = diskHash(file, item, prior).hash
   if (now === after && (!stat(old) || after !== null)) return true
@@ -303,7 +359,7 @@ function commit(journal: Journal, previous: Active | undefined, applied: string[
       // Keep the original inode too. An editor may still have it open.
       const saved = whole ? copy : join(dirname(copy), '.moved-' + sha256(id))
       checkParent(saved)
-      if (!move(old, saved)) throw failure('Cannot save old sync item')
+      saveOld(old, saved)
     }
     if (stat(stage)) {
       rmSync(stage, { recursive: true })
@@ -340,10 +396,10 @@ export function receiver(allowed: Allowed, readHeld?: ReadFiles) {
   async function run(
     m: Manifest,
     read: ReadFiles & { manifestHash?: string },
-    choices: Choices,
+    choices: Choices = {},
     only?: string
   ): Promise<Result> {
-    const hash = only ? undefined : read.manifestHash
+    const hash = read.manifestHash
     if (hash) checkRevision(m, hash, readState('setup'))
     const { rows, steps, last, owned, local, size, previous } = await inspect(m, read, allowed, choices, false, only)
     const disk = statfsSync(stateDir())
@@ -357,7 +413,27 @@ export function receiver(allowed: Allowed, readHeld?: ReadFiles) {
       if (row.state === 'held') held.push(row.id)
       if (row.state === 'waiting') kept.push(row.id)
     }
-    const active: Active = { transaction, manifest: m, last, held, kept, owned }
+    const originals = new Set(previous?.originals ?? previous?.owned ?? owned)
+    const personal = steps
+      .filter(
+        ({ id, whole, before }) => before !== null && (whole || before !== previous?.last[id] || originals.has(id))
+      )
+      .map(({ id }) => id)
+    for (const { id } of steps) originals.delete(id)
+    const active: Active = {
+      transaction,
+      manifest: m,
+      last,
+      held,
+      kept,
+      owned,
+      originals: owned.filter((id) => originals.has(id))
+    }
+    // A take advances the verified manifest, but other removals wait for a full receive.
+    if (only && previous) {
+      const pending = [...Object.keys(previous.manifest.items), ...(previous.deferred ?? [])]
+      active.deferred = pending.filter((id) => id !== only && !m.items[id])
+    }
     for (const { id, before, whole } of steps) {
       const { file, stage, old, copy } = paths(active, id)
       if (stat(stage) || stat(old)) throw failure('Occupied staging path')
@@ -365,6 +441,7 @@ export function receiver(allowed: Allowed, readHeld?: ReadFiles) {
       if (whole) ensureDir(dirname(copy))
       else if (before !== null) backup(file, copy)
     }
+    if (personal.length) markPersonal(transaction, personal)
     const journal = { active, steps, ...(hash && { hash }) }
     writeState('journal', journal)
     const applied: string[] = []
@@ -400,6 +477,11 @@ export function receiver(allowed: Allowed, readHeld?: ReadFiles) {
   }
 
   return {
+    update: <T>(work: (apply: typeof run) => Promise<T>, take?: string) =>
+      exclusive(() => {
+        if (take !== undefined) pending(take, true)
+        return work((manifest, read, choices) => run(manifest, read, choices, take))
+      }),
     preview: (manifest: Manifest, readFiles: ReadFiles, texts = false) =>
       // Before a first join there is nothing to recover, and a preview leaves no trace.
       (stat(stateDir()) ? exclusive : safe)(async () => (await inspect(manifest, readFiles, allowed, {}, texts)).rows),

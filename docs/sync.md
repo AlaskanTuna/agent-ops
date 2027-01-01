@@ -50,6 +50,10 @@ Each machine checks every 30 minutes, or once an hour when you use fanout on a m
 
 One held item never stops the rest.
 
+On a receiver, `fanout sync` shows how many of your versions it saved in
+`~/.local/share/agent-ops/sync/backups/`. It keeps those backups indefinitely
+and the ten newest routine backups.
+
 - **Possible secret, or a login file.** The last shared version stays in use. Remove the secret, or run `fanout sync ok <item>` when it is harmless. A login file such as `.env` is never shared. With [gitleaks](https://github.com/gitleaks/gitleaks) installed, the check finds more.
 - **You changed the file on another machine.** Your version stays until you `take` the shared one.
 - **Many files disappeared at once.** Nothing is shared until you run `fanout sync now`.

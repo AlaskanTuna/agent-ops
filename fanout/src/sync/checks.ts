@@ -30,8 +30,8 @@ const known = [
 ]
 const assigned =
   /(?:\bBearer\s+|(?:api[_-]?key|token|secret(?:(?:_access)?_key)?|password)["']?\s*[=:]\s*["']?)([\w+/-]{8,}=*)(?![\w(.[+/-])/gi
-// PostHog's phc_ keys are public. A whole JWT has its own pattern above.
-const placeholder = /^phc_|^eyJ|example|your|placeholder|dummy|sample|test|fake|x{4,}|\.{3}/i
+// PostHog's phc_ keys are public.
+const placeholder = /^phc_|example|your|placeholder|dummy|sample|test|fake|x{4,}|\.{3}/i
 const example = /1234|abcd/i
 
 /** A value that looks made by a machine, not a word, a name or a placeholder. */
@@ -55,13 +55,15 @@ export function hasSecret(text: string, own = false) {
   if (
     known.some((pattern) =>
       [...text.matchAll(pattern)].some(([value]) =>
-        /^(hf|npm)_/.test(value) ? random(value) : !placeholder.test(value)
+        /^(?:gh|glpat|sk-|xox|AKIA|ASIA|AIza|SG\.|ya29|eyJ)/.test(value) ? !placeholder.test(value) : random(value)
       )
     )
   )
     return true
   return [...text.matchAll(assigned)].some(([, value]) =>
-    own ? /\d/.test(value) && /[a-z]/i.test(value) && !placeholder.test(value) : value.length >= 16 && random(value)
+    own
+      ? /\d/.test(value) && /[a-z]/i.test(value) && !placeholder.test(value)
+      : value.length >= 16 && !value.startsWith('eyJ') && random(value)
   )
 }
 

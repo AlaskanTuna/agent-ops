@@ -124,7 +124,9 @@ function notices(): Notices {
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
 }
 export function report(update: Notices) {
-  const next = { ...notices(), ...update }
+  const prior = notices()
+  const next = { ...prior, ...update }
+  if (update.risks?.length) next.risks = [...new Set([...(prior.risks ?? []), ...update.risks])]
   writeDurable(noticeFile(), JSON.stringify(next))
   return next
 }

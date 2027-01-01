@@ -24,7 +24,7 @@ import {
   removalWarning,
   syncLines
 } from '../sync/screens'
-import { locked, stateDir, checkParent, ensureDir, readState } from '../sync/state'
+import { locked, stateDir, checkParent, ensureDir, personalVersions, readState } from '../sync/state'
 import { timer } from '../sync/timer'
 import { makeKey, publicKey } from '../sync/trust'
 import { SyncError } from '../sync/types'
@@ -90,8 +90,9 @@ async function init(url: string | undefined, args: string[], interactive: boolea
     )
   if (!prior && replacing)
     throw new SyncError('No verified setup here. Run fanout sync init --new-key on a machine that joined.')
-  const previous = prior ? published() : undefined
-  url ??= previous?.address
+  if (prior && url && url !== prior.address)
+    throw new SyncError('Use the current repository address. Run fanout sync init --new-key without an address.')
+  url ??= prior?.address
   let create = false
   if (!url && gh('auth', 'status', '--hostname', 'github.com') !== undefined) {
     create = interactive
@@ -119,7 +120,7 @@ async function init(url: string | undefined, args: string[], interactive: boolea
     privacy === 'true' ? '' : 'Could not verify that this GitHub repository is private. Check it before sharing.'
   if (privacy === 'false')
     throw new SyncError('This GitHub repository is public. Run fanout sync init with a private repository.')
-  const target = repo ? 'git@github.com:' + repo + '.git' : url
+  const target = prior?.address ?? (repo ? 'git@github.com:' + repo + '.git' : url)
   const paths = folders()
   const { items, omitted } = scan(paths.home)
   const ids = Object.keys(items)
@@ -144,7 +145,7 @@ async function init(url: string | undefined, args: string[], interactive: boolea
     'Logins, settings, billing and local notes stay here. Sign in on each machine.',
     'Later edits reach the other machines automatically.'
   ]
-  if (previous)
+  if (prior)
     lines.push(
       'This machine becomes the source. Run fanout join with the new code on every other machine. Until then they trust the old key.'
     )
@@ -153,6 +154,21 @@ async function init(url: string | undefined, args: string[], interactive: boolea
     if (!(await answer(p.confirm({ message: 'Start sharing?', initialValue: false })))) throw new Cancelled()
   } else if (!args.includes('--share'))
     return { message: lines.join('\n') + '\nRun fanout sync init again with --share to start.', applied: false }
+  if (prior?.role === 'receiver') await receive('now', '')
+  function started(publishResult: Result, schedule: string) {
+    const r = result(publishResult)
+    const value = encode(published())
+    return {
+      ...r,
+      code: value,
+      message: (warning ? warning + ' ' : '') + r.message + ' Sync runs ' + schedule + '.\nfanout join ' + value
+    }
+  }
+  if (prior?.previous) {
+    const source = JSON.parse(readFileSync(join(paths.state, 'source.json'), 'utf8'))
+    if (source.manifest?.key === prior.previous.key)
+      return locked(async () => started(await publish({ ...paths, now: true }), timer(true)))
+  }
   const temp = mkdtempSync(join(tmpdir(), 'agent-ops-init-'))
   try {
     const git = makeKey(join(temp, 'git'))
@@ -167,7 +183,7 @@ async function init(url: string | undefined, args: string[], interactive: boolea
       if (warning && error instanceof SyncError) throw new SyncError(warning + ' ' + error.message)
       throw error
     }
-    if (!previous && !create) {
+    if (!prior && !create) {
       const remote = new Repo({ home: paths.home, state: temp, config: temp, address: target })
       const head = remote.fetch(true)
       if (head && remote.has(head, 'setup.json'))
@@ -176,27 +192,30 @@ async function init(url: string | undefined, args: string[], interactive: boolea
     return await locked(async () => {
       if (JSON.stringify(current()) !== JSON.stringify(prior))
         throw new SyncError('Another setup started. Run fanout sync.')
-      checkParent(join(paths.config, 'git'))
-      ensureDir(paths.config)
-      chmodSync(paths.config, 0o700)
-      for (const name of ['git', 'git.pub', 'sign', 'sign.pub'])
-        writeDurable(join(paths.config, name), readFileSync(join(temp, name), 'utf8'))
-      save({
-        role: 'source',
+      if (readState('journal')) throw new SyncError('An update was interrupted. Run fanout sync now and retry.')
+      const previous = prior ? published() : undefined
+      const setup = {
+        role: 'source' as const,
         address: target,
         setup: previous?.setup ?? crypto.randomUUID(),
         key: (previous?.key ?? 0) + 1,
         publicKey: signer,
         ...(previous ? { previous } : {})
-      })
-      const schedule = timer(true)
-      const r = result(await publish({ ...paths, now: true }))
-      const value = encode(published())
-      return {
-        ...r,
-        code: value,
-        message: (warning ? warning + ' ' : '') + r.message + ' Sync runs ' + schedule + '.\nfanout join ' + value
       }
+      let schedule = ''
+      function activate() {
+        checkParent(join(paths.config, 'git'))
+        ensureDir(paths.config)
+        chmodSync(paths.config, 0o700)
+        for (const name of ['sign', 'sign.pub', 'git.pub', 'git'])
+          writeDurable(join(paths.config, name), readFileSync(join(temp, name), 'utf8'))
+        schedule = timer(true)
+        save(setup)
+      }
+      if (!prior) activate()
+      const initial = prior ? { setup, activate } : undefined
+      const publishedSetup = await publish({ ...paths, config: temp, now: true, initial })
+      return started(publishedSetup, schedule)
     })
   } finally {
     rmSync(temp, { recursive: true, force: true })
@@ -233,6 +252,9 @@ async function run(action: string, arg: string, auto: boolean, dropEdits: boolea
   if (!action) {
     const notices = syncLines(nowMs(), true)
     const { held = [], removed = [] } = report({ risks: [] })
+    const versions = personalVersions()
+    if (role === 'receiver' || versions)
+      notices.push(`Kept ${versions} of your versions in ~/.local/share/agent-ops/sync/backups/`)
     return {
       role,
       held,

@@ -213,7 +213,11 @@ test('a held target cannot send a new link outside the home', async () => {
   symlinkSync(outside, path(doc))
   const m = docs('changed')
   m.items[link] = { kind: 'link', to: doc }
-  await expect(sync.apply(m, reader('changed'))).rejects.toThrow(SyncError)
+  m.items[other] = m.items[doc]
+  const result = await sync.apply(m, reader('changed'))
+  expect(result.held).toContainEqual(held(link, /outside home/i))
+  expect(read(other)).toBe('changed')
+  expect((await sync.take(link)).held).toContainEqual(held(link, /outside home/i))
   expect(existsSync(path(link))).toBe(false)
   expect(read(doc)).toBe('user')
 })
@@ -321,6 +325,21 @@ test('a matching private file at join stays owned after updates and source remov
   await sync.apply(docs('two', 2), reader('two'))
   await sync.apply(manifest(3), reader(''))
   expect(read(doc)).toBe('two')
+})
+
+test('an original matching file and a later local edit both survive routine backup rotation', async () => {
+  put(doc, 'one')
+  await sync.apply(docs('one'), reader('one'))
+  await sync.apply(docs('two', 2), reader('two'))
+  put(doc, 'my edit')
+  await sync.apply(docs('three', 3), reader('three'))
+  await sync.take(doc, reader('three'))
+  for (let n = 4; n <= 14; n++) await sync.apply(docs(String(n), n), reader(String(n)))
+  const folder = join(stateDir(), 'backups')
+  const copies = readdirSync(folder).map((name) => readFileSync(join(folder, name, doc), 'utf8'))
+  expect(copies).toHaveLength(12)
+  expect(copies).toContain('one')
+  expect(copies).toContain('my edit')
 })
 
 test('take restores a user deletion without an intervening apply', async () => {

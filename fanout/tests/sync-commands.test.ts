@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { existsSync, renameSync } from 'node:fs'
+import { chmodSync, existsSync, renameSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { machine, secret, codex, config } from './helpers/setup'
 import { decode, encode } from '../src/sync/code'
@@ -87,6 +87,169 @@ test('join shows all differences before writing, cancel also leaves the timer al
   b.json('sync', 'take', doc)
   expect(b.read(doc)).toBe('one')
   expect(b.run('sync', 'undo').out).toContain('source')
+})
+
+test('personal backups survive ten routine updates and status counts each saved item', () => {
+  const a = source(),
+    b = device()
+  a.file(skill + '/SKILL.md', 'shared')
+  b.file(doc, 'mine')
+  b.file(skill + '/.git/config', 'private')
+  b.json('join', a.init(), '--yes', '--take-all')
+  const backup = state + 'backups/' + JSON.parse(b.read(state + 'active.json')).transaction + '/'
+  for (let i = 0; i < 10; i++) {
+    a.file(doc, String(i))
+    a.json('sync', 'now')
+    b.json('sync', 'now')
+  }
+  expect(b.read(backup + doc)).toBe('mine')
+  expect(b.read(backup + skill + '/.git/config')).toBe('private')
+  expect(b.run('sync').out).toContain('Kept 2 of your versions in ~/' + state + 'backups/')
+}, 30000)
+
+test('join refuses an older signing key before changing a receiver, even after leave', () => {
+  const a = source(),
+    b = device()
+  const code = a.init()
+  b.json('join', code, '--yes')
+  const { setup: id, hash, revision } = decode(code)
+  b.file(state + 'seen.json', JSON.stringify({ [id]: { 2: { revision, hash } } }))
+  for (const leave of [false, true]) {
+    if (leave) b.json('sync', 'leave')
+    const before = b.snapshot()
+    expect(b.run('join', code, '--yes').out).toMatch(/older signing key/i)
+    expect(b.snapshot()).toEqual(before)
+  }
+})
+
+test('replacement catches up a receiver before signing the next revision', () => {
+  const a = source(),
+    b = device()
+  b.json('join', a.init(), '--yes')
+  a.file(doc, 'newer')
+  a.json('sync', 'now')
+  const next = decode(b.json('sync', 'init', '--new-key', '--share').code)
+  expect(next).toMatchObject({ revision: 3, key: 2 })
+  expect(b.read(doc)).toBe('newer')
+})
+
+test('replacement refuses a different address and can retry after a late pre-push failure', () => {
+  const a = source(),
+    b = device()
+  b.json('join', a.init(), '--yes')
+  const before = b.read(setup)
+  const key = '.config/agent-ops/sync/git'
+  const original = b.read(key)
+  expect(b.run('sync', 'init', a.address + '-other', '--new-key', '--share').code).toBe(2)
+  expect(b.read(setup)).toBe(before)
+  const lock = state + 'repo.git/refs/agent-ops/pending.lock'
+  b.file(lock, '')
+  expect(b.run('sync', 'init', '--new-key', '--share').code).toBe(2)
+  expect(b.read(setup)).toBe(before)
+  expect(b.read(key)).toBe(original)
+  unlinkSync(b.path(lock))
+  a.file(doc, 'latest')
+  a.json('sync', 'now')
+  expect(decode(b.json('sync', 'init', '--new-key', '--share').code).key).toBe(2)
+  expect(b.read(doc)).toBe('latest')
+}, 10000)
+
+test('a failed first apply still schedules automatic recovery', () => {
+  const a = source(),
+    b = device(true)
+  b.file('.agents/local', 'mine')
+  chmodSync(b.path('.agents'), 0o500)
+  try {
+    expect(b.run('join', a.init(), '--yes').code).toBe(2)
+    expect(b.read(state + 'schedule')).toBe('systemd')
+    expect(b.read('units')).toContain('enable --now agent-ops-sync.timer')
+  } finally {
+    chmodSync(b.path('.agents'), 0o700)
+  }
+  b.run('sync', '--auto')
+  expect(b.read(doc)).toBe('one')
+})
+
+test('another receiver run cannot fetch while the first run verifies its fetch', () => {
+  const a = source(),
+    b = device()
+  b.json('join', a.init(), '--yes')
+  b.file(
+    'race.js',
+    `
+    const spawn = Bun.spawnSync
+    Bun.spawnSync = (args, opts) => {
+      const result = spawn(args, opts)
+      if (args.includes('fetch')) {
+        const other = spawn(${JSON.stringify([...b.cli, 'sync', 'now', '--json'])})
+        console.log(other.stdout.toString())
+      }
+      return result
+    }
+  `
+  )
+  const first = Bun.spawnSync([b.cli[0], '--preload', b.path('race.js'), ...b.cli.slice(1), 'sync', 'now'], {
+    env: b.env,
+    cwd: b.home
+  })
+  expect(first.exitCode).toBe(0)
+  expect(first.stdout.toString()).toContain('Cannot lock sync')
+})
+
+test('take uses the newest published copy of a kept item', () => {
+  const a = source(),
+    b = device()
+  const other = '.agents/docs/other.md'
+  a.file(other, 'old')
+  b.file(doc, 'mine')
+  b.json('join', a.init(), '--yes')
+  a.file(doc, 'newer')
+  unlinkSync(a.path(other))
+  a.json('sync', 'now')
+  b.json('sync', 'take', doc)
+  expect(b.read(doc)).toBe('newer')
+  expect(b.read(other)).toBe('old')
+  b.json('sync', 'now')
+  expect(existsSync(b.path(other))).toBeFalse()
+})
+
+test('replacement can retry the same command after an interrupted push', () => {
+  const a = source(),
+    b = device()
+  b.json('join', a.init(), '--yes')
+  b.file(
+    'cut.js',
+    `
+    const spawn = Bun.spawnSync
+    Bun.spawnSync = (args, opts) => {
+      if (args.includes('push')) process.kill(process.pid, 'SIGKILL')
+      return spawn(args, opts)
+    }
+  `
+  )
+  const args = ['sync', 'init', '--new-key', '--share']
+  const first = Bun.spawnSync([b.cli[0], '--preload', b.path('cut.js'), ...b.cli.slice(1), ...args], {
+    env: b.env,
+    cwd: b.home
+  })
+  expect(first.signalCode).toBe('SIGKILL')
+  expect(decode(b.json(...args).code)).toMatchObject({ key: 2, revision: 2 })
+})
+
+test('unread script warnings accumulate until sync status is read', () => {
+  const a = source(),
+    b = device()
+  b.json('join', a.init(), '--yes')
+  for (const name of ['first', 'second']) {
+    a.file('.agents/skills/' + name + '/SKILL.md', 'demo')
+    a.file('.agents/skills/' + name + '/run.sh', 'echo ok')
+    a.json('sync', 'now')
+    b.json('sync', 'now')
+  }
+  const status = b.run('sync').out
+  expect(status).toContain('first gained script')
+  expect(status).toContain('second gained script')
+  expect(b.run('sync').out).not.toContain('gained script')
 })
 
 test('two machines handle edits, conflicts, new scripts, pause, undo and leave', () => {

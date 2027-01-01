@@ -25,6 +25,7 @@ const version=n=>({
 const reader=n=>async(id,names)=>new Map(names.map(name=>[name,Buffer.from(String(n))]))
 let count=0, armed=false
 const action=process.env.ACTION
+const cross=action.startsWith('cross-')
 const recovery=action.startsWith('resume-')
 let cut=false
 function step() {
@@ -35,6 +36,8 @@ const wrapped={...real}
 for(const key of ['writeFileSync','renameSync','unlinkSync','rmSync','rmdirSync','mkdirSync','symlinkSync','fchmodSync','chmodSync']) {
   wrapped[key]=(...args)=>{
     const result=real[key](...args)
+    if(armed && action==='cross-corrupt' && key==='writeFileSync' && String(args[1])==='private')
+      real.writeFileSync(args[0],'broken')
     step()
     return result
   }
@@ -46,12 +49,14 @@ if(action==='unreadable') wrapped.openSync=(path,...args)=>{
 }
 mock.module('node:fs',()=>wrapped)
 const original={...ffi}
+const exdev=new Int32Array([18])
 mock.module('bun:ffi',()=>({...original,dlopen(...args){
   const lib=original.dlopen(...args)
   const rename=lib.symbols.renameat2
-  return {...lib,symbols:{renameat2(fd,a,fd2,b,flags){
+  return {...lib,symbols:{...lib.symbols,__errno_location:()=>original.ptr(exdev),renameat2(fd,a,fd2,b,flags){
     const from=a.toString().split('\\0')[0],to=b.toString().split('\\0')[0]
     const target=home+'/'+doc
+    if(cross && from.includes('/.agent-ops-old-') && to.includes('/backups/')) return -1
     if(armed && action==='edit' && from===target) real.writeFileSync(target,'user')
     if(armed && action==='create' && to===target) real.writeFileSync(target,'user')
     if(armed && action==='delete' && from===home+'/'+gone) real.writeFileSync(from,'user')
@@ -68,10 +73,14 @@ mock.module('bun:ffi',()=>({...original,dlopen(...args){
 const {receiver}=await import('./apply')
 const sync=receiver(()=>true)
 if(action!=='first') await sync.apply(version(1),reader(1))
+if(cross){
+  fs.mkdirSync(home+'/'+skill+'/.git')
+  fs.writeFileSync(home+'/'+skill+'/.git/config','private')
+}
 armed=true
 let result
 try {
-  result=await sync.apply(version(2),reader(2))
+  result=await sync.apply(version(2),reader(2),{[skill]:'take'})
 } catch(e) {
   if(!cut) throw e
   await sync.recover()
@@ -109,7 +118,20 @@ test('deleting a newly installed file before the first active record survives re
   }
 })
 
-for (const mode of ['apply', 'resume'])
+test('a corrupt cross-device copy leaves the entire original in place', () => {
+  const home = mkdtempSync(join(tmpdir(), 'sync-cross-'))
+  try {
+    const proc = run(home, 'cross-corrupt')
+    expect(proc.stderr.toString()).toMatch(/backup.*mismatch/i)
+    const skills = join(home, '.agents/skills')
+    const old = readdirSync(skills).find((name) => name.startsWith('.agent-ops-old-'))!
+    expect(readFileSync(join(skills, old, '.git/config'), 'utf8')).toBe('private')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+for (const mode of ['apply', 'resume', 'cross'])
   test(
     'kill after each write, move and delete during ' + mode + ', then recover a whole skill and concurrent edit',
     async () => {
@@ -121,6 +143,12 @@ for (const mode of ['apply', 'resume'])
           const proc = run(home, mode + '-' + n)
           expect(proc.stderr.toString()).toBe('')
           if (proc.exitCode === 0) {
+            if (mode === 'cross') {
+              const { transaction } = JSON.parse(readFileSync(join(stateDir(), 'active.json'), 'utf8'))
+              const backup = join(stateDir(), 'backups', transaction)
+              expect(readFileSync(join(backup, '.agents/skills/demo/.git/config'), 'utf8')).toBe('private')
+              expect(readFileSync(join(backup, '.agents/AGENTS.md'), 'utf8')).toBe('1')
+            }
             expect(JSON.parse(proc.stdout.toString()).count).toBe(n - 1)
             expect(n).toBeGreaterThan(mode === 'apply' ? 20 : 10)
             return
@@ -137,7 +165,13 @@ for (const mode of ['apply', 'resume'])
           expect(existsSync(join(stateDir(), 'journal.json'))).toBe(false)
           const v = readFileSync(join(skill, 'SKILL.md'), 'utf8')
           expect(['1', '2']).toContain(v)
-          expect(readdirSync(skill).sort()).toEqual(['SKILL.md', 'file' + v])
+          if (mode === 'cross') {
+            const { transaction } = JSON.parse(readFileSync(join(stateDir(), 'active.json'), 'utf8'))
+            const saved = join(stateDir(), 'backups', transaction, '.agents/skills/demo')
+            expect(readFileSync(join(v === '1' ? skill : saved, '.git/config'), 'utf8')).toBe('private')
+          }
+          const extra = mode === 'cross' && v === '1' ? ['.git'] : []
+          expect(readdirSync(skill).sort()).toEqual([...extra, 'SKILL.md', 'file' + v])
           expect(readFileSync(join(skill, 'file' + v), 'utf8')).toBe(v)
           expect(readdirSync(join(home, '.agents/skills')).sort()).toEqual(['.agent-ops-old-unrelated', 'demo'])
         } finally {

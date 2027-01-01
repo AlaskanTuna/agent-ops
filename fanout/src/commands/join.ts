@@ -14,7 +14,16 @@ import { decode, type JoinCode } from '../sync/code'
 import { fetchSetup } from '../sync/fetch'
 import { itemKind } from '../sync/items'
 import { access, answer, Cancelled, clean, command, report } from '../sync/screens'
-import { checkParent, ensureDir, locked, readState, stateDir, writeState, type Setup } from '../sync/state'
+import {
+  checkKey,
+  checkParent,
+  checkRevision,
+  ensureDir,
+  readState,
+  stateDir,
+  writeState,
+  type Setup
+} from '../sync/state'
 import { timer } from '../sync/timer'
 import { makeKey } from '../sync/trust'
 import { SyncError, type Manifest, type ReadFiles } from '../sync/types'
@@ -42,7 +51,7 @@ function received({ applied, held, waiting }: Result) {
   }
 }
 
-async function apply({ manifest, read }: Fetched, choices?: Choices) {
+async function apply({ manifest, read }: Fetched, choices: Choices, run: typeof client.apply) {
   const old = readState('active')?.manifest.items
   const risks: string[] = []
   // A first join already listed every skill.
@@ -65,21 +74,22 @@ async function apply({ manifest, read }: Fetched, choices?: Choices) {
     }
     if (gains.size) risks.push(clean(id) + ' gained ' + [...gains].join(', '))
   }
-  const result = await client.apply(manifest, read, choices)
+  const result = await run(manifest, read, choices)
   if (risks.length || !old) report({ risks, omitted: [] })
   return received(result)
 }
 
 export async function receive(action: string, id: string) {
-  await client.recover()
   if (action === 'keep') {
     await client.keep(id)
     report({ held: readState('active')?.held.map(clean) })
     return { message: 'Kept ' + clean(id) + '.' }
   }
-  const next = await fetchSetup(folders())
-  if (action === 'take') return received(await receiver(allowed, next.read).take(id))
-  return apply(next)
+  const take = action === 'take' ? id : undefined
+  return client.update(async (run) => {
+    const next = await fetchSetup(folders())
+    return apply(next, take ? { [take]: 'take' } : {}, run)
+  }, take)
 }
 
 async function decide(rows: Preview[], interactive: boolean, args: string[]) {
@@ -173,6 +183,7 @@ export function joinCommand(args: string[]) {
     if (prior && prior.setup !== identity.setup)
       throw new SyncError('Already joined another setup. Run fanout sync leave first.')
     const next: Setup = { ...identity, role: 'receiver', joined: { revision, hash } }
+    checkKey(next)
     const paths = folders()
     const temp = mkdtempSync(join(tmpdir(), 'agent-ops-join-'))
     let deployed = false
@@ -205,9 +216,10 @@ export function joinCommand(args: string[]) {
       const setup = interactive ? await accounts() : undefined
       if (interactive && !(await answer(p.confirm({ message: 'Join this setup?', initialValue: false }))))
         throw new Cancelled()
-      await locked(() => {
+      const { schedule, result } = await client.update(async (run) => {
         if (JSON.stringify(current()) !== JSON.stringify(prior))
           throw new SyncError('Setup changed. Run fanout join <code> again.')
+        checkRevision(fetched.manifest, fetched.hash, next)
         if (!reuse) {
           checkParent(join(paths.config, 'git'))
           ensureDir(paths.config)
@@ -216,10 +228,10 @@ export function joinCommand(args: string[]) {
             writeDurable(join(paths.config, name), readFileSync(join(temp, name), 'utf8'))
         }
         save(next)
+        const schedule = timer(true)
+        deployed = false
+        return { schedule, result: await apply(fetched, choices, run) }
       })
-      deployed = false
-      const result = await apply(fetched, choices)
-      const schedule = timer(true)
       await setup?.()
       return { ...result, differences, message: result.message + ' Sync runs ' + schedule + '.' }
     } catch (err) {

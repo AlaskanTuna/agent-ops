@@ -40,6 +40,8 @@ export interface Active {
   manifest: Manifest
   last: Record<string, string>
   owned: string[]
+  originals?: string[]
+  deferred?: string[]
   kept: string[]
   held: string[]
 }
@@ -97,8 +99,12 @@ function revisionOk(v: unknown) {
 const setupId = (v: unknown) => typeof v === 'string' && /^[\w-]{1,128}$/.test(v)
 
 function activeOk(v: unknown): v is Active {
+  if (!object(v)) return false
+  const { originals, deferred = [], ...base } = v
   if (
-    !fields(v, 'held kept last manifest owned transaction') ||
+    !fields(base, 'held kept last manifest owned transaction') ||
+    !Array.isArray(deferred) ||
+    !deferred.every((id) => path(id) && itemKind(id)) ||
     !transaction(v.transaction) ||
     !Array.isArray(v.owned) ||
     !object(v.last) ||
@@ -109,10 +115,11 @@ function activeOk(v: unknown): v is Active {
   const items = checkManifest(v.manifest).items
   const ids = [...v.kept, ...v.held]
   const last = v.last
-  const known = (id: string) =>
-    Object.hasOwn(items, id) || (ids.includes(id) && !!itemKind(id) && Object.hasOwn(last, id))
+  const listed = (id: string) => Object.hasOwn(items, id) || deferred.includes(id)
+  const known = (id: string) => listed(id) || (ids.includes(id) && !!itemKind(id) && Object.hasOwn(last, id))
   return (
-    v.owned.every((id) => path(id) && Object.hasOwn(items, id)) &&
+    v.owned.every((id) => path(id) && listed(id)) &&
+    (originals === undefined || (Array.isArray(originals) && originals.every((id) => path(id) && listed(id)))) &&
     new Set(ids).size === ids.length &&
     ids.every((id) => path(id) && known(id)) &&
     Object.entries(v.last).every(([id, hash]) => known(id) && digest(hash))
@@ -192,11 +199,14 @@ export function ensureDir(dir: string) {
   flush(dirname(dir))
 }
 
-export function checkInside(path: string) {
+export function insideHome(path: string) {
   const root = realpathSync(homeDir())
-  const target = realpathSync(path)
-  if (target !== root && !target.startsWith(root + sep))
-    throw new SyncError('Link leads outside home. Move the link and retry fanout sync now.')
+  try {
+    const target = realpathSync(path)
+    return target === root || target.startsWith(root + sep)
+  } catch {
+    return false
+  }
 }
 
 export function checkParent(file: string, allowBlocked = false) {
@@ -262,11 +272,22 @@ function checkedSeen(
   return { seen, keys }
 }
 
+export function checkKey({ setup, key }: Pick<Setup, 'setup' | 'key'>) {
+  const seen = readState('seen')
+  const prior = readState('setup')
+  if (
+    (prior?.setup === setup && prior.key > key) ||
+    (seen && Object.hasOwn(seen, setup) && Object.keys(seen[setup]).some((n) => Number(n) > key))
+  )
+    throw new SyncError('Older signing key. Run fanout sync code on the source.')
+}
+
 export function checkRevision(manifest: Manifest, hash: string, setup: Setup | undefined) {
   if (setup?.role !== 'receiver' || manifest.setup !== setup.setup)
     throw new SyncError('Different setup ID. Check fanout sync on the source.')
   if (manifest.key !== setup.key)
     throw new SyncError('Different signing key number. Run fanout sync code on the source.')
+  checkKey(manifest)
   checkedSeen(manifest, hash, setup.joined)
 }
 
@@ -318,6 +339,29 @@ export function backups(): string[] {
     .sort((a, b) => b.length - a.length || b.localeCompare(a))
 }
 
+const personalMarker = (name: string) => join(stateDir(), 'backups', name, '.personal')
+
+export function markPersonal(name: string, ids: string[]) {
+  const marker = personalMarker(name)
+  writeDurable(marker, ids.join('\n'))
+  flush(dirname(marker))
+}
+
+export function personalVersions() {
+  let count = 0
+  for (const name of backups()) {
+    const marker = personalMarker(name)
+    if (!lstatSync(marker, { throwIfNoEntry: false })?.isFile()) continue
+    for (const id of readFileSync(marker, 'utf8').split('\n'))
+      if (path(id) && lstatSync(join(dirname(marker), id), { throwIfNoEntry: false })) count++
+  }
+  return count
+}
+
 export function pruneBackups() {
-  for (const name of backups().slice(10)) rmSync(join(stateDir(), 'backups', name), { recursive: true })
+  let routine = 0
+  for (const name of backups()) {
+    if (lstatSync(personalMarker(name), { throwIfNoEntry: false })) continue
+    if (++routine > 10) rmSync(join(stateDir(), 'backups', name), { recursive: true })
+  }
 }

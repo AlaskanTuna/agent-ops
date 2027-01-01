@@ -35,9 +35,10 @@ import { diskHash } from './hash'
 import { invalidNotes, render } from './render'
 import { sign, verify } from './trust'
 import { SyncError, type Manifest, type Item } from './types'
-import { flush, readState } from './state'
+import { flush, readState, type Setup } from './state'
 
 export interface Source extends Folders {
+  initial?: { setup: Setup; activate: () => void }
   now?: boolean
   time?: number
 }
@@ -84,11 +85,12 @@ function stop(reason: string): never {
 
 function context(options: Source) {
   const { home, state, config } = options
-  const setup = readState('setup')
+  const prior = readState('setup')
+  const setup = options.initial?.setup ?? prior
   if (setup?.role !== 'source') stop('This machine is not the source')
   cleanSnapshots(state)
   const path = join(state, 'source.json')
-  const active: Active = existsSync(path) ? json(path) : {}
+  const active: Active = prior?.role === 'source' && existsSync(path) ? json(path) : {}
   if (active.manifest) {
     const m = checkManifest(active.manifest)
     if (m.setup !== setup.setup || m.key > setup.key || !active.hash || !active.commit || !active.publicKey)
@@ -243,6 +245,7 @@ async function push(
   repo.pin('pending', commit)
   active.pending = { revision, hash: manifestHash(bytes), commit }
   save()
+  options.initial?.activate()
   repo.push(commit)
   record(ctx, manifest, active.pending, setup.publicKey)
 }
