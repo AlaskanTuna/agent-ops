@@ -222,11 +222,68 @@ def sync_docs(repo, health, now, adopt=False, dry=False):
     return result
 
 
+def releases_off():
+    return (CFG/'releases-off').exists()
+
+
+def unit_dir():
+    return Path(os.environ.get('XDG_CONFIG_HOME') or HOME/'.config')/'systemd/user'
+
+
+def check_recovery_unit():
+    # The previous build may predate the switch. Only systemd can stop it.
+    unit = unit_dir()/'agent-ops-recover.service'
+    condition = 'ConditionPathExists=!%h/.config/agent-ops/maintenance/releases-off'
+    try:
+        lines = unit.read_text().splitlines() if unit.is_file() else []
+    except (OSError, UnicodeError):
+        lines = []
+    in_unit = guarded = False
+    for line in lines:
+        line = line.strip()
+        if line.startswith('['):
+            in_unit = line == '[Unit]'
+        elif in_unit and line == condition:
+            guarded = True
+        elif in_unit and re.fullmatch(r'Condition\w+\s*=', line):
+            guarded = False
+    if not guarded or (STATE/'units/reload-needed').exists():
+        sys.exit(f'Update and reload {unit.name} before turning releases off')
+
+
+def switch_releases(action):
+    import release_publish as publisher
+    if action == 'status':
+        return dict(state='off' if releases_off() else 'on')
+    root = STATE.parent/'release'
+    root.mkdir(exist_ok=True, mode=0o700)
+    switch = CFG/'releases-off'
+    try:
+        with publisher._lock(STATE, 'releaser.lock'), publisher._lock(root), publisher._lock(STATE):
+            if action == 'on':
+                switch.unlink(missing_ok=True)
+                flush(CFG)
+                return dict(state='on')
+            if releases_off():
+                sys.exit('releases are off')
+            builds = release_install._builds(STATE)
+            for key in ('pending', 'restoring', 'probation'):
+                if key in builds:
+                    sys.exit('release ' + key)
+            candidate = release_install._read(root/'candidate.json')
+            if candidate.get('status') not in (None, 'public', 'held'):
+                sys.exit('release ' + candidate['status'])
+            check_recovery_unit()
+            atomic(switch, b'')
+            return dict(state='off')
+    except publisher.Busy:
+        sys.exit('release or maintenance busy')
+
+
 def refresh_units(release=None):
     # Activation can replace the launcher while this process still runs the old code.
     agent = HOME/'.local/bin/agent-ops'
-    config = Path(os.environ.get('XDG_CONFIG_HOME') or HOME/'.config')
-    if agent.is_symlink() and (config/'systemd/user/agent-ops-maintain.timer').is_file():
+    if agent.is_symlink() and (unit_dir()/'agent-ops-maintain.timer').is_file():
         script = agent.resolve().parent/'install/timer.sh'
         result = subprocess.run(['bash', script, '--refresh'], env=dict(os.environ, HOME=str(HOME)),
                                 stdout=subprocess.DEVNULL, timeout=30)
@@ -267,8 +324,11 @@ def sync_updates(host, health, now, repo, paused, fetch_error=None):
         health['docs'] = docs
     else:
         sync_docs(repo, health, now)
+    moved = releases_off()
+    if moved:
+        health.pop('release', None)
     save('health', health)
-    if host == 'wsl2':
+    if host == 'wsl2' or moved:
         return None if paused else outcome(health['docs'].get('error'))
     broken = False
     build = health.get('release', {}).get('build')
@@ -316,6 +376,8 @@ def deferred_updates(host, health, now):
         return sync_updates(host, health, now, None, True)
     last = max(health.get('attempt', 0), health.get('docs', {}).get('attempt', 0))
     if last <= now < last + 3600 and not (STATE/'docs-pending.json').exists():
+        if releases_off():
+            return None
         try:
             builds = release_install._read(STATE/'builds.json')
         except (OSError, release_install.Damaged):
@@ -334,7 +396,10 @@ def finish_upkeep(args, result, complete):
     if args.command != 'upkeep' or complete is None:
         return result
     if complete:
-        completed_upkeep()
+        if releases_off() or clear_probation():
+            save('upkeep.json', dict(time=int(time.time()), build=SOURCE.name))
+        return result
+    if releases_off():
         return result
     try:
         probation = release_install._builds(STATE).get('probation', {})
@@ -344,7 +409,7 @@ def finish_upkeep(args, result, complete):
     return dict(result, incomplete=True) if probation.get('build') == SOURCE.name else result
 
 
-def completed_upkeep():
+def clear_probation():
     try:
         builds = release_install._builds(STATE)
     except release_install.Damaged as error:
@@ -356,7 +421,7 @@ def completed_upkeep():
     if builds.get('probation', {}).get('build') == SOURCE.name:
         del builds['probation']
         save('builds.json', builds)
-    save('upkeep.json', dict(time=int(time.time()), build=SOURCE.name))
+    return True
 
 
 def local(host, args):
@@ -384,6 +449,8 @@ def local(host, args):
         if result.get('warnings'):
             result['note'] = ', '.join(result['warnings'])
         return result
+    if args.command == 'releases':
+        return switch_releases(args.action)
     if args.command == 'release':
         import release_publish
         if args.action in (None, 'status'):
@@ -392,15 +459,20 @@ def local(host, args):
         run = {'revert': release_publish.revert, 'now': release_publish.hurry,
                'accept-main': release_publish.accept_main}[args.action]
         result = run(HOME, CFG, STATE, int(time.time()))
+        if result['state'] == 'moved':
+            sys.exit('releases are off')
         if args.action in ('revert', 'now'):
             with (STATE/'lock').open('a') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                refresh_units()
+                if not releases_off():
+                    refresh_units()
         return result
     if args.command == 'review':
         return read('inventory').get('updates', {})
     if args.command == 'devices':
         health = read('health')
+        if releases_off():
+            health['release'] = dict(state='moved')
         age = int(time.time()) - health.get('success', 0)
         return dict(health, revision=read('active').get('revision'),
                     paused=bool(read('pause')), stale=age>172800,
@@ -422,6 +494,8 @@ def local(host, args):
     with (STATE/'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.command == 'recover-build':
+            if releases_off():
+                return dict(state='moved')
             if release_install._builds(STATE).get('probation'):
                 try:
                     recover()
@@ -524,20 +598,33 @@ def main():
     paths = [str(HOME / root / 'bin') for root in ('.local','.agents','.bun')]
     os.environ['PATH'] = os.pathsep.join(paths+['/usr/local/bin','/usr/bin','/bin'])
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=['recover-build','release','adopt-docs','selftest','pause','resume','skills','optimize','review','devices','doctor','sync','upkeep','rollback'])
-    parser.add_argument('action', nargs='?', choices=['status', 'now', 'revert', 'accept-main'])
+    parser.add_argument('command', choices=['recover-build','release','releases','adopt-docs','selftest','pause','resume','skills','optimize','review','devices','doctor','sync','upkeep','rollback'])
+    parser.add_argument('action', nargs='?')
     hosts = HOSTS + workstations()
     parser.add_argument('--device', choices=hosts)
     for option in ('all','due','dry-run','deep','local','offline','json','check','report'):
         parser.add_argument('--'+option, action='store_true')
     args = parser.parse_args()
-    if args.action and args.command != 'release':
+    if args.command in ('release', 'releases'):
+        if args.command == 'release' and args.action is None:
+            args.action = 'status'
+        if releases_off() and args.action != 'status' and (args.command, args.action) != ('releases', 'on'):
+            sys.exit('releases are off')
+        if args.command == 'releases':
+            if args.device or args.all or args.action not in ('on', 'off', 'status'):
+                sys.exit('usage: agent-ops releases on|off|status (local only)')
+        elif args.action not in (None, 'status', 'now', 'revert', 'accept-main'):
+            parser.error('invalid release action')
+    elif args.action:
         parser.error('only release takes an action')
     device = CFG/'device'
     host = device.read_text().strip() if device.is_file() else None
     if args.command == 'release' and (args.all or args.device or host != 'wsl2'
                                       or not (CFG/'publisher').is_file()):
-        parser.error('release requires the local wsl2 publisher with its publisher key')
+        if args.action == 'status' and releases_off() and not (args.device or args.all):
+            args.command = 'releases'
+        else:
+            parser.error('release requires the local wsl2 publisher with its publisher key')
     if args.command == 'adopt-docs' and (args.device or args.all):
         parser.error('adopt-docs runs locally only')
     if args.offline and (args.command!='doctor' or args.deep or args.device or args.all):
@@ -583,7 +670,9 @@ def main():
             if result.get('error'):
                 flags.append(result['error'])
             release = result.get('release')
-            if release:
+            if release and release.get('state') == 'moved':
+                flags.append('releases: moved')
+            elif release:
                 flags.extend(['build', release.get('build') or '?', release.get('state', '?')])
                 if release.get('reason') and (release.get('state') != 'installed'
                                               or release['reason'] == 'unit has local edits'):

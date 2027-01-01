@@ -1,6 +1,7 @@
 [Unit]
 Description=Recover the previous Agent Ops build
 ConditionPathExists=%h/.local/lib/agent-ops/previous/maintain.py
+ConditionPathExists=!%h/.config/agent-ops/maintenance/releases-off
 
 [Service]
 Type=oneshot

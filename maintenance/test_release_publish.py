@@ -198,6 +198,14 @@ cp maintenance/maintain.py "$dest/install.sh" """)
         (self.state/'upkeep.json').write_text(json.dumps(
             dict(build=build or self.candidate()['build'], time=self.now-age)))
 
+    def test_moved_publisher_never_advances_a_soak(self):
+        self.assertEqual(self.tick()['state'], 'soaking')
+        before = self.candidate()
+        (self.cfg/'releases-off').touch()
+        self.promote()
+        self.assertEqual(self.candidate(), before)
+        self.assertFalse((self.home/'calls').exists())
+
     def test_damaged_publisher_state(self):
         self.tick()
         for path in (self.release/'candidate.json', self.release/'published.json', self.state/'upkeep.json'):

@@ -167,6 +167,8 @@ def publish(now):
     release.mkdir(exist_ok=True)
     path = release/'notice.json'
     notice = read_notice(path)
+    if m.releases_off():
+        notice.pop('release', None)
     if m.read('pause'):
         result = dict(state='paused')
     else:
@@ -246,7 +248,7 @@ def tick():
             print('Docs and device checks failed', type(exc).__name__, file=sys.stderr)
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
-        if m.read('pause'):
+        if m.releases_off() or m.read('pause'):
             return
         try:
             result = release_publish.tick(m.HOME, m.CFG, m.STATE, int(time.time()))

@@ -96,6 +96,16 @@ Run these commands on `wsl2` with the publisher key.
 - If the publisher reports `main was rewritten`, inspect the new history first. Run `agent-ops release accept-main` only if you trust the new tip.
 - Run `agent-ops pause` to hold settings, docs and releases on this device. Recovery still runs. You can still use `revert` and `accept-main`. Run `agent-ops resume` to continue.
 
+### Turn off releases on one device
+
+Run `agent-ops releases off` on the device. Wait for any release or recovery to finish first.
+If the command names `agent-ops-recover.service`, restore the updated unit and reload it as described above.
+
+The switch file is `~/.config/agent-ops/maintenance/releases-off`.
+Settings, docs, catalog, inventory and notices keep running.
+Check with `agent-ops releases status` or look for `releases: moved` in `agent-ops devices`.
+Run `agent-ops releases on` to remove the switch and resume releases.
+
 ## Sync instructions and docs
 
 On `wsl2` with the signing key present, `bash install/timer.sh` also enables `agent-ops-release.timer`. It checks every 30 minutes and publishes signed docs to the private repository after 30 minutes without edits. The source files are `~/.agents/AGENTS.md`, `~/.agents/docs/*.md`, `~/.claude/CLAUDE.md` and `~/.claude/RTK.md`. List additional local skills by directory name, one per line, in `~/.config/agent-ops/maintenance/doc-skills` on the publisher. Receivers report the count of missing third-party skills and leave installation to you.

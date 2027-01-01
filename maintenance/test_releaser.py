@@ -208,6 +208,31 @@ class Publisher(unittest.TestCase):
                 self.assertIn(line, recover.splitlines())
         self.assertNotIn('recover', (m.HOME/'log').read_text())
 
+    def test_failed_upkeep_cannot_start_old_recovery_when_moved(self):
+        _, agent, cmd, env = self.timer_fixture()
+        subprocess.run(cmd, env=env, capture_output=True, check=True)
+        agent.write_text('#!/bin/sh\nexit 1\n')
+        current = m.HOME/'.local/lib/agent-ops/fanout/current'
+        current.parent.mkdir(parents=True)
+        current.symlink_to('active')
+        old = current.parent.parent/'previous/maintain.py'
+        old.parent.mkdir()
+        old.write_text(f"from pathlib import Path\np = Path({str(current)!r})\np.unlink()\np.symlink_to('old')")
+        unit = m.HOME/'.config/systemd/user/agent-ops-recover.service'
+        lines = unit.read_text().replace('%h', str(m.HOME)).splitlines()
+        conditions = [line for line in lines if line.startswith('ConditionPathExists=')]
+        for moved in (True, False):
+            switch = m.CFG/'releases-off'
+            if moved:
+                switch.touch()
+            else:
+                switch.unlink()
+            self.assertEqual(subprocess.run([agent, 'upkeep', '--due'], env=env).returncode, 1)
+            if not subprocess.run(['/usr/bin/systemd-analyze', 'condition', *conditions],
+                                  env=env, capture_output=True).returncode:
+                subprocess.run(['/usr/bin/python3', '-B', old, 'recover-build'], env=env, check=True)
+            self.assertEqual(current.readlink().name, 'active' if moved else 'old')
+
     def test_activation_refreshes_live_units_without_restarting(self):
         live, agent, cmd, env = self.timer_fixture()
         subprocess.run(cmd, env=env, capture_output=True, check=True)
