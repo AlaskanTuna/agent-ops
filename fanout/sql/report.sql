@@ -64,6 +64,7 @@ ends AS (
 ),
 verdicts AS (
   SELECT job, accepted FROM ev WHERE event = 'verdict'
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY job ORDER BY ts DESC) = 1
 ),
 fallbacks AS (
   SELECT DISTINCT from_job AS job FROM ev WHERE event = 'job_start' AND from_job IS NOT NULL
@@ -92,9 +93,9 @@ per_job AS (
     SUM(e.cost_usd) AS cost_usd,
     SUM(e.cost_mc) AS cost_mc,
     SUM(COALESCE(e.calls, 0)) AS calls,
-    SUM(e.tokens_in) FILTER (WHERE e.cost_usd IS NULL AND s.billing = 'paid') AS tokens_in,
-    SUM(e.tokens_cached) FILTER (WHERE e.cost_usd IS NULL AND s.billing = 'paid') AS tokens_cached,
-    SUM(e.tokens_out) FILTER (WHERE e.cost_usd IS NULL AND s.billing = 'paid') AS tokens_out
+    SUM(e.tokens_in) FILTER (WHERE e.cost_usd IS NULL AND s.billing = 'paid' AND COALESCE(e.cost_source, '') <> 'unknown') AS tokens_in,
+    SUM(e.tokens_cached) FILTER (WHERE e.cost_usd IS NULL AND s.billing = 'paid' AND COALESCE(e.cost_source, '') <> 'unknown') AS tokens_cached,
+    SUM(e.tokens_out) FILTER (WHERE e.cost_usd IS NULL AND s.billing = 'paid' AND COALESCE(e.cost_source, '') <> 'unknown') AS tokens_out
   FROM starts s
   LEFT JOIN ends e ON e.job = s.job
   LEFT JOIN verdicts vd ON vd.job = s.job

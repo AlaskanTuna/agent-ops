@@ -166,6 +166,11 @@ function chainLogTail(path: string): string {
   }
 }
 
+/** A pinned active model on cooldown ends with a failure block that `wait` can find, not a refusal. */
+function waitablePin(row: CatalogRow, reason: string, pin?: boolean): boolean {
+  return pin === true && row.status === 'active' && reason.startsWith('is cooling down')
+}
+
 export async function runDetached(o: RunOptions, passthrough: string[]): Promise<{ code: number; block: string }> {
   const briefText = readFileSync(o.brief, 'utf8')
   const briefBytes = Buffer.byteLength(briefText, 'utf8')
@@ -187,13 +192,13 @@ export async function runDetached(o: RunOptions, passthrough: string[]): Promise
     named
   }
   const reason = named && namedRefusal(named, input, o.pin)
-  if (named && reason) {
+  if (named && reason && !waitablePin(named, reason, o.pin)) {
     const block = `REFUSED ${named.harness}/${named.model} ${reason}`
     console.log(block)
     return { code: 3, block }
   }
   const list = candidates(rows, input)
-  if (list.length === 0) {
+  if (list.length === 0 && !reason) {
     console.log('REFUSED no eligible candidate')
     return { code: 3, block: 'REFUSED no eligible candidate' }
   }
@@ -352,9 +357,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
     named: startRow
   })
   const reason = startRow && namedRefusal(startRow, pickInput(), o.pin)
-  // A pinned active model on cooldown keeps its waitable failure block below.
-  const pinnedCooldown = o.pin && startRow?.status === 'active' && reason?.startsWith('is cooling down')
-  if (startRow && reason && !pinnedCooldown) {
+  if (startRow && reason && !waitablePin(startRow, reason, o.pin)) {
     const block = `REFUSED ${startRow.harness}/${startRow.model} ${reason}`
     console.log(block)
     return { code: 3, block, root: o.root ?? '' }
@@ -587,6 +590,11 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       if (signal) return interrupted()
       const next = nextCandidate(list, tried, skippedHarness, deferred)
       if (!next) {
+        // A trial row that was busy before may be free now. Ask again before giving up.
+        if (deferred.size > 0 && nextCandidate(list, tried, skippedHarness, new Set())) {
+          deferred.clear()
+          continue
+        }
         const now = nowMs()
         const full = candidates(rows, { ...pickInput(), includeCooling: true }).filter(
           (c) => !skippedHarness.has(c.row.harness)
@@ -596,7 +604,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           full.map((c) => c.row)
         )
         if (target && !waited && !o.pin && target.until - now < 30 * 60 * 1000) {
-          const waitS = Math.max(1, Math.round((target.until - now) / 1000))
+          const waitS = Math.max(1, Math.ceil((target.until - now) / 1000))
           console.error(`WAIT ${waitS}s until ${formatLocalHM(target.until)}`)
           await sleepClock(waitS * 1000, () => signal !== undefined)
           if (signal) continue
@@ -661,6 +669,10 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       // atomically, and route elsewhere while another chain holds it.
       const gated = next.row.status === 'trial' && trialStanding(next.row, readLearned(), nowMs()) !== 'promoted'
       const heldKey = trialKey ?? (gated ? gateRowKey : undefined)
+      if (activeTrial && activeTrial !== heldKey) {
+        releaseTrial(activeTrial)
+        activeTrial = undefined
+      }
       if (heldKey && !takeTrial(heldKey)) {
         const another = nextCandidate(list, tried, skippedHarness, new Set([...deferred, gateRowKey]))
         if (another) {
@@ -908,7 +920,9 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         } catch {
           logUsage = undefined
         }
-        const interruptCost = billableCost(next.row, est, logUsage, 'computed from the worker log')
+        const interruptCost = billable
+          ? billableCost(next.row, est, logUsage, 'computed from the worker log')
+          : undefined
         appendEvent({
           v: 1,
           ts: nowIso(),
@@ -922,7 +936,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           detail,
           exit: out.exit,
           duration_s: durationS,
-          ...interruptCost.fields,
+          ...interruptCost?.fields,
           caller,
           ...(session !== undefined ? { session } : {}),
           ...(terminal !== undefined ? { terminal } : {}),
@@ -1075,8 +1089,8 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         finishAttempt()
         const failed =
           outcome === 'job_error'
-            ? `FAILED job_error: ${classified.match ?? 'job_error'}. The chunk is too large or malformed for this model; split it, or run: fanout run --escalate-from ${finalJob}`
-            : `FAILED no_effect: the worker exited 0 but changed no file. Read LOG=${logOut}, then re-brief, or run: fanout run --escalate-from ${finalJob}`
+            ? `FAILED job_error: ${classified.match ?? 'job_error'}. The chunk is too large or malformed for this model; split it, or run: fanout run --escalate-from ${finalJob}${o.noPaid ? ' --no-paid' : ''}`
+            : `FAILED no_effect: the worker exited 0 but changed no file. Read LOG=${logOut}, then re-brief, or run: fanout run --escalate-from ${finalJob}${o.noPaid ? ' --no-paid' : ''}`
         const block = liveBlock(
           root,
           {

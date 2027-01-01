@@ -32,7 +32,7 @@ export function billingRank(b: Billing): number {
   return 2
 }
 
-/** Chain leases currently holding a trial row: a second job routes elsewhere. */
+/** Leases of other chains that hold a trial row: a second job routes elsewhere. */
 export function leasedTrialKeys(): Set<string> {
   const out = new Set<string>()
   let files: string[] = []
@@ -45,10 +45,12 @@ export function leasedTrialKeys(): Set<string> {
     if (!f.endsWith('.lease')) continue
     try {
       const data = JSON.parse(readFileSync(join(runDir(), f), 'utf8')) as {
+        pid?: unknown
         harness?: unknown
         model?: unknown
       }
       if (
+        data.pid !== process.pid &&
         typeof data.harness === 'string' &&
         typeof data.model === 'string' &&
         data.harness !== '' &&

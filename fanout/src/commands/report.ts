@@ -158,7 +158,7 @@ export async function runReport(rawArgs: string[]): Promise<number> {
 function backfillCost(r: AggRow & { tokens_in: number; tokens_cached: number; tokens_out: number }): number {
   if (r.tokens_in + r.tokens_cached + r.tokens_out === 0) return r.cost_usd
   const found = loadCatalog().rows.find((c) => c.harness === r.harness && c.model === r.model)
-  if (!found || found.billing !== 'paid') return NaN
+  if (!found || found.billing !== 'paid') return r.cost_usd > 0 ? r.cost_usd : NaN
   return (
     (Number.isFinite(r.cost_usd) ? r.cost_usd : 0) +
     (r.tokens_in * (found.priceIn ?? 0) +

@@ -133,6 +133,7 @@ export async function runSmoke(ctx: StepCtx): Promise<string> {
         (r) =>
           r.status === 'trial' &&
           r.billing === billing &&
+          r.minBriefBytes <= SMOKE_BRIEF.length &&
           !learned.gone.has(`${r.harness}/${r.model}`) &&
           learned.firstUse.get(`${r.harness}/${r.model}`)?.result !== 'pass' &&
           (learned.judged.get(`${r.harness}/${r.model}`)?.accepted ?? 0) < 5 &&

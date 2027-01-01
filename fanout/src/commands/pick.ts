@@ -107,7 +107,7 @@ export async function runPick(rawArgs: string[]): Promise<number> {
   if (named) {
     const idx = list.findIndex((c) => c.row.harness === named.harness && c.row.model === named.model)
     const key = `${named.harness}/${named.model}`
-    const refused = namedRefusal(named, input)
+    const refused = namedRefusal(named, input, pin)
     if (refused) {
       console.log(`REFUSED ${key} ${refused}`)
       return 3

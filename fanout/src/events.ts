@@ -6,6 +6,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  statSync,
   unlinkSync,
   writeFileSync,
   writeSync
@@ -84,6 +85,31 @@ export function appendEvent(event: FanoutEvent): boolean {
   }
 }
 
+// Ranking asks for the history once per comparison. Each file is parsed again only after it changes.
+const parsed = new Map<string, { stamp: string; events: { ts: number; e: FanoutEvent }[] }>()
+
+function fileEvents(path: string): { ts: number; e: FanoutEvent }[] {
+  const s = statSync(path, { bigint: true })
+  const stamp = `${s.ino}:${s.size}:${s.mtimeNs}`
+  const known = parsed.get(path)
+  if (known?.stamp === stamp) return known.events
+  const events: { ts: number; e: FanoutEvent }[] = []
+  for (const line of readFileSync(path, 'utf8').split('\n')) {
+    if (!line.trim()) continue
+    try {
+      const e = JSON.parse(line) as FanoutEvent
+      if (typeof e.v === 'number' && e.v > 1) continue
+      const ts = Date.parse(String(e.ts))
+      if (!Number.isNaN(ts)) events.push({ ts, e })
+    } catch {
+      // corrupt lines are skipped
+    }
+  }
+  parsed.set(path, { stamp, events })
+  return events
+}
+
+/** The events since a time, oldest file first. The objects are shared: do not change them. */
 export function readEvents(sinceMs: number): FanoutEvent[] {
   const dir = join(dataDir(), 'events')
   if (!existsSync(dir)) return []
@@ -96,23 +122,10 @@ export function readEvents(sinceMs: number): FanoutEvent[] {
   }
   for (const f of files.sort()) {
     if (!f.endsWith('.jsonl')) continue
-    let text = ''
     try {
-      text = readFileSync(join(dir, f), 'utf8')
+      for (const { ts, e } of fileEvents(join(dir, f))) if (ts >= sinceMs) out.push(e)
     } catch {
-      continue
-    }
-    for (const line of text.split('\n')) {
-      if (!line.trim()) continue
-      try {
-        const e = JSON.parse(line) as FanoutEvent
-        if (typeof e.v === 'number' && e.v > 1) continue
-        const ts = Date.parse(String(e.ts))
-        if (Number.isNaN(ts) || ts < sinceMs) continue
-        out.push(e)
-      } catch {
-        // corrupt lines are skipped
-      }
+      // unreadable files are skipped
     }
   }
   return out

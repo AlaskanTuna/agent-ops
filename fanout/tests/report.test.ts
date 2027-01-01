@@ -271,6 +271,40 @@ test('one unmeasured job keeps the measured total and says so', async () => {
   expect(report.stderr).toContain('NOTE 2 job(s) have no measured cost')
 })
 
+test('the last verdict counts, and a second one does not double the cost', async () => {
+  const sb = sandbox().at('2026-11-15T03:00:00.000Z')
+  const at = (h: number) => `2026-11-15T0${h}:00:00.000Z`
+  sb.seed([
+    {
+      ts: at(1),
+      event: 'job_start',
+      job: 'a',
+      harness: 'fake2',
+      model: 'f1-paid',
+      kind: 'transcribe',
+      billing: 'paid'
+    },
+    { ts: at(1), event: 'job_end', job: 'a', cost_usd: 2, cost_source: 'reported' },
+    { ts: at(1), event: 'verdict', job: 'a', accepted: false },
+    { ts: at(2), event: 'verdict', job: 'a', accepted: true }
+  ])
+  const row = parseTable((await sb.fanout(['report'])).stdout).rows[0]
+  expect(row).toMatchObject({ jobs: '1', accepted: '1', rejected: '0', cost_usd: '2' })
+})
+
+test('a measured cost stays when an old job of a gone model has only tokens', async () => {
+  const ts = '2026-11-15T01:00:00.000Z'
+  const sb = sandbox().at(ts)
+  const start = { ts, event: 'job_start', harness: 'fake2', model: 'gone', kind: 'transcribe', billing: 'paid' }
+  sb.seed([
+    { ...start, job: 'a' },
+    { ts, event: 'job_end', job: 'a', cost_usd: 5, cost_source: 'reported' },
+    { ...start, job: 'b' },
+    { ts, event: 'job_end', job: 'b', tokens_in: 1000 }
+  ])
+  expect(parseTable((await sb.fanout(['report'])).stdout).rows.map((r) => r.cost_usd)).toEqual(['5', '5'])
+})
+
 test('old token-only events are priced without repricing measured zeroes', async () => {
   const ts = '2026-11-15T01:00:00.000Z'
   const sb = sandbox().at(ts)

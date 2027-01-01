@@ -314,3 +314,10 @@ test('naming a trial does not waive the minimum brief size', async () => {
   expect(run.stdout).toContain('FALLBACK fake3/f1-call not started')
   expect(jobStarts(sb).map((e) => e.model)).toEqual(['f1-a'])
 })
+
+test('a trial that needs a longer brief than the daily test is left alone', async () => {
+  const sb = sandbox().at(BASE)
+  sb.catalog(HEADER + 'fake,f1-big,medium|low,1,free,,,,,60000,any,trial,f1-big,,,,,\n')
+  expect((await smokeOnly(sb)).code).toBe(0)
+  expect(smokeEvents(sb)).toEqual([])
+}, 30000)

@@ -90,3 +90,19 @@ test('--pin whose model fails does not fall back', async () => {
   expect(r.stdout).toContain('FAILED all candidates exhausted. Tried: fake/f1-b (quota_exhausted)')
   expect(sb.ledger().filter((e) => e.event === 'job_start')).toHaveLength(1)
 }, 30000)
+
+test('pick and a detached run treat a pinned model on cooldown as the run does', async () => {
+  const sb = sandbox().at(BASE)
+  sb.catalogPrivate(NO_PAID)
+  sb.seed([hit('f1-a', 'quota_exhausted', '2026-11-15T03:00:00.000Z')])
+  const args = runArgs(sb, ['--model', 'fake/f1-a'])
+  const pick = await sb.fanout(['pick', ...args.slice(1)])
+  expect(pick.code).toBe(3)
+  expect(pick.stdout).toContain('REFUSED fake/f1-a is cooling down')
+  const detached = await sb.fanout([...args, '--detach'])
+  const root = /JOB (\S+)/.exec(detached.stdout)?.[1]
+  expect(root).toBeDefined()
+  const waited = await sb.fanout(['wait', root!])
+  expect(waited.stdout).toContain('FAILED quota_exhausted: fake/f1-a is cooling down')
+  expect(sb.ledger().filter((e) => e.event === 'job_start')).toEqual([])
+}, 30000)
