@@ -253,3 +253,35 @@ test('an empty ledger prints the header and a zero TOTAL row', async () => {
   const total = rows.find((x) => x.harness === 'TOTAL')
   expect(total).toMatchObject({ jobs: '0' })
 })
+
+test('one unmeasured job keeps the measured total and says so', async () => {
+  const ts = '2026-11-15T01:00:00.000Z'
+  const sb = sandbox().at(ts)
+  const start = { ts, event: 'job_start', harness: 'fake2', kind: 'transcribe', billing: 'paid' }
+  sb.seed([
+    { ...start, model: 'f1-paid', job: 'a' },
+    { ts, event: 'job_end', job: 'a', cost_usd: 1.5, cost_source: 'reported' },
+    { ...start, model: 'f1-paid', job: 'b' },
+    { ts, event: 'job_end', job: 'b', cost_source: 'unknown' },
+    { ...start, model: 'other', job: 'c' },
+    { ts, event: 'job_end', job: 'c', cost_source: 'unknown' }
+  ])
+  const report = await sb.fanout(['report'])
+  expect(parseTable(report.stdout).rows.map((r) => r.cost_usd)).toEqual(['1.5', 'unknown', '1.5'])
+  expect(report.stderr).toContain('NOTE 2 job(s) have no measured cost')
+})
+
+test('old token-only events are priced without repricing measured zeroes', async () => {
+  const ts = '2026-11-15T01:00:00.000Z'
+  const sb = sandbox().at(ts)
+  const start = { ts, event: 'job_start', harness: 'fake2', model: 'f1-paid', kind: 'transcribe', billing: 'paid' }
+  sb.seed([
+    { ...start, job: 'old' },
+    { ts, event: 'job_end', job: 'old', tokens_in: 1000 },
+    { ...start, job: 'zero' },
+    { ts, event: 'job_end', job: 'zero', tokens_in: 2000, cost_usd: 0, cost_source: 'reported' }
+  ])
+  const report = await sb.fanout(['report'])
+  expect(report.code).toBe(0)
+  expect(parseTable(report.stdout).rows.map((r) => r.cost_usd)).toEqual(['0.001', '0.001'])
+})

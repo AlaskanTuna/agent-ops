@@ -55,10 +55,10 @@ ev AS (
   SELECT * FROM raw WHERE v = 1 AND ts >= '__SINCE_TS__'
 ),
 starts AS (
-  SELECT job, harness, model, kind FROM ev WHERE event = 'job_start'
+  SELECT job, harness, model, kind, billing FROM ev WHERE event = 'job_start'
 ),
 ends AS (
-  SELECT job, outcome, cost_usd, cost_mc, calls, tokens_in, tokens_cached, tokens_out
+  SELECT job, outcome, cost_source, cost_usd, cost_mc, calls, tokens_in, tokens_cached, tokens_out
   FROM ev
   WHERE event = 'job_end'
 ),
@@ -86,12 +86,15 @@ per_job AS (
         'model_unavailable'
       ) AND fb.job IS NOT NULL THEN 1 ELSE 0 END
     ) AS fell_back,
-    SUM(COALESCE(e.cost_usd, 0)) AS cost_usd,
-    SUM(COALESCE(e.cost_mc, 0)) AS cost_mc,
+    BOOL_OR(s.billing = 'paid' AND e.cost_usd IS NULL AND
+      (e.cost_source = 'unknown' OR COALESCE(e.tokens_in, 0) + COALESCE(e.tokens_cached, 0) + COALESCE(e.tokens_out, 0) = 0)) AS unknown_usd,
+    BOOL_OR(s.billing = 'per_call' AND e.cost_mc IS NULL) AS unknown_mc,
+    SUM(e.cost_usd) AS cost_usd,
+    SUM(e.cost_mc) AS cost_mc,
     SUM(COALESCE(e.calls, 0)) AS calls,
-    SUM(COALESCE(e.tokens_in, 0)) AS tokens_in,
-    SUM(COALESCE(e.tokens_cached, 0)) AS tokens_cached,
-    SUM(COALESCE(e.tokens_out, 0)) AS tokens_out
+    SUM(e.tokens_in) FILTER (WHERE e.cost_usd IS NULL AND s.billing = 'paid') AS tokens_in,
+    SUM(e.tokens_cached) FILTER (WHERE e.cost_usd IS NULL AND s.billing = 'paid') AS tokens_cached,
+    SUM(e.tokens_out) FILTER (WHERE e.cost_usd IS NULL AND s.billing = 'paid') AS tokens_out
   FROM starts s
   LEFT JOIN ends e ON e.job = s.job
   LEFT JOIN verdicts vd ON vd.job = s.job
@@ -107,8 +110,10 @@ SELECT
   SUM(accepted) AS accepted,
   SUM(rejected) AS rejected,
   SUM(fell_back) AS fallbacks_from,
-  SUM(cost_usd) AS cost_usd,
-  SUM(cost_mc) AS cost_mc,
+  -- The sum of what was measured. NULL only when jobs cost money and none was measured.
+  CASE WHEN COALESCE(BOOL_OR(unknown_usd), false) THEN SUM(cost_usd) ELSE COALESCE(SUM(cost_usd), 0) END AS cost_usd,
+  CASE WHEN COALESCE(BOOL_OR(unknown_mc), false) THEN SUM(cost_mc) ELSE COALESCE(SUM(cost_mc), 0) END AS cost_mc,
+  COUNT(*) FILTER (WHERE unknown_usd OR unknown_mc) AS unmeasured,
   SUM(calls) AS calls,
   SUM(tokens_in) AS tokens_in,
   SUM(tokens_cached) AS tokens_cached,

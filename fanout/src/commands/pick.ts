@@ -2,9 +2,9 @@ import { existsSync, statSync } from 'node:fs'
 import { kindInfo, loadCatalog, unknownKindMessage } from '../catalog'
 import { briefProblem } from '../brief'
 import { adapterFor } from '../adapters/index'
-import { chunkClass, rowClass, upstreamClass } from '../dataclass'
+import { chunkClass, rowClass } from '../dataclass'
 import { estimate, formatUsd } from '../cost'
-import { applyEffort, candidates, resolveModel } from '../pick'
+import { applyEffort, candidates, namedRefusal, refusalReason, resolveModel, type PickInput } from '../pick'
 import { reapStaleLeases } from '../reaper'
 import { fullHarness, fullModelSpec } from '../harness-alias'
 import { registerCommand } from '../cli'
@@ -88,36 +88,32 @@ export async function runPick(rawArgs: string[]): Promise<number> {
   }
   for (const w of warnings) console.error(w)
   await reapStaleLeases()
-  const upstreamOf = (row: { harness: string; model: string }) => adapterFor(row.harness).upstream?.(row.model)
   const actualClass = sawPublic ? 'public' : sawPrivate ? 'private' : chunkClass(dir)
-  const noPaid = rawArgs.includes('--no-paid')
-  if (model) {
-    const resolved = resolveModel(rows, model, harness)
-    if (!resolved) {
-      console.error(`unknown model ${model}`)
-      return 2
-    }
-    if (actualClass === 'private' && rowClass(resolved, adapterFor(resolved.harness)) === 'public-only') {
-      console.log(`REFUSED ${resolved.harness}/${resolved.model} is public-only and this chunk is private`)
-      return 3
-    }
+  const named = model ? resolveModel(rows, model, harness) : undefined
+  if (model && !named) {
+    console.error(`unknown model ${model}`)
+    return 2
   }
-  const list = candidates(rows, {
+  const input: PickInput = {
     kind,
-    startTier: tier,
+    startTier: tier ?? named?.tier,
     harness,
     briefBytes,
     dataClass: actualClass,
-    noPaid,
-    upstreamOf
-  })
-  if (model) {
-    const resolved = resolveModel(rows, model, harness)
-    if (resolved) {
-      const idx = list.findIndex((c) => c.row.harness === resolved.harness && c.row.model === resolved.model)
-      if (idx >= 0) list.splice(idx, 1)
-      list.unshift({ row: resolved, effort: resolved.efforts[0] ?? '' })
+    noPaid: rawArgs.includes('--no-paid'),
+    named
+  }
+  const list = candidates(rows, input)
+  if (named) {
+    const idx = list.findIndex((c) => c.row.harness === named.harness && c.row.model === named.model)
+    const key = `${named.harness}/${named.model}`
+    const refused = namedRefusal(named, input)
+    if (refused) {
+      console.log(`REFUSED ${key} ${refused}`)
+      return 3
     }
+    if (idx >= 0) list.unshift(...list.splice(idx, 1))
+    else console.error(`NOTE ${key} ${refusalReason(named, input) ?? 'is not routable'}; a run falls back`)
   }
   if (list.length === 0) {
     if (actualClass === 'private') {
@@ -126,7 +122,7 @@ export async function runPick(rawArgs: string[]): Promise<number> {
         if (r.status !== 'active') return false
         if (r.tier < startTier) return false
         if (briefBytes < r.minBriefBytes) return false
-        if (r.dataClass !== 'public-only' && upstreamClass(upstreamOf(r)) !== 'public-only') return false
+        if (rowClass(r, adapterFor(r.harness)) !== 'public-only') return false
         return true
       }).length
       if (pubOnly > 0) {

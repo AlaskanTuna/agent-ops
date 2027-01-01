@@ -108,3 +108,28 @@ test('a chain that ends with no attempt is still found by wait and incident add'
   expect(inc.stderr).not.toContain('unknown job')
   expect(inc.code).toBe(0)
 }, 30000)
+
+test('a limit recorded while waiting for a trial slot prevents the next start', async () => {
+  const sb = trialSandbox()
+  sb.script({ 'fake3/f1-trial': ['ok_slow', 'ok'] })
+  const first = sb.start(pinned(sb), { env: { FAKE_SLEEP_S: '2' } })
+  await waitFor(() => sb.ledger().some((e) => e.event === 'job_start'))
+  const second = sb.start(pinned(sb))
+  await waitFor(() => readdirSync(join(sb.home, 'run')).filter((f) => f.endsWith('.lease')).length === 2)
+  sb.seed([
+    {
+      ts: BASE,
+      event: 'limit_hit',
+      harness: 'fake3',
+      model: '*',
+      scope: 'account',
+      outcome: 'credits_exhausted',
+      source: 'backoff',
+      until: '2026-11-15T03:00:00Z'
+    }
+  ])
+  expect((await first.done()).code).toBe(0)
+  const result = await second.done()
+  expect(result.stdout).toContain('fake3/f1-trial not started (cooling down')
+  expect(sb.ledger().filter((e) => e.event === 'job_start')).toHaveLength(1)
+}, 30000)

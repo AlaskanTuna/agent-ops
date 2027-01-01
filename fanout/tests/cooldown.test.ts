@@ -99,7 +99,14 @@ test('account scope skips the whole harness', async () => {
   sb.catalogPrivate(NO_PAID)
   sb.at('2026-11-15T01:00:00Z')
   sb.script({ 'fake/f1-a': ['credits_exhausted'] })
-  await sb.fanout(RUN(sb))
+  const first = await sb.fanout(RUN(sb))
+  expect(first.stdout).toContain('FALLBACK fake/f1-b not started (cooling down')
+  expect(
+    sb
+      .ledger()
+      .filter((e) => e.event === 'job_start')
+      .map((e) => e.model)
+  ).toEqual(['f1-a', 'f1-c'])
   sb.at('2026-11-15T01:01:00Z')
   sb.script({ 'fake2/f1-c': ['ok'] })
   const r = await sb.fanout(RUN(sb))
@@ -135,3 +142,29 @@ test('a stated reset overrides the backoff', async () => {
   const hits = sb.ledger().filter((e) => e.event === 'limit_hit')
   expect(hits[hits.length - 1]).toMatchObject({ source: 'stated', until: '2026-11-15T10:00:00.000Z' })
 }, 30000)
+
+test('a named model on cooldown falls back with a line, unless it is pinned', async () => {
+  const sb = sandbox()
+  sb.catalogPrivate(NO_PAID)
+  sb.at('2026-11-15T01:00:00Z')
+  sb.seed([
+    {
+      ts: '2026-11-15T00:50:00.000Z',
+      event: 'limit_hit',
+      harness: 'fake',
+      model: 'f1-a',
+      scope: 'model',
+      outcome: 'rate_limited',
+      source: 'stated',
+      until: '2026-11-15T03:00:00.000Z'
+    }
+  ])
+  sb.script({ 'fake/f1-b': ['ok'], 'fake2/f1-c': ['ok'] })
+  for (const mode of [[], ['--detach']]) {
+    const r = await sb.fanout([...RUN(sb), '--model', 'fake/f1-a', ...mode])
+    expect(r.code).toBe(0)
+    expect(r.stdout).not.toContain('REFUSED')
+  }
+  const r = await sb.fanout([...RUN(sb), '--model', 'fake/f1-a'])
+  expect(r.stdout).toContain('FALLBACK fake/f1-a not started (cooling down until')
+}, 60000)

@@ -129,7 +129,7 @@ export class OmpAdapter implements Adapter {
     let tokensIn = 0
     let tokensOut = 0
     let tokensCached = 0
-    let costUsd = 0
+    let costUsd: number | undefined = 0
     let seen = false
     for (const line of stdout.split('\n')) {
       if (!line.startsWith('{')) continue
@@ -141,13 +141,18 @@ export class OmpAdapter implements Adapter {
       }
       if (ev.type !== 'message_end' || ev.message?.role !== 'assistant') continue
       const u = ev.message.usage
-      if (!u) continue
+      if (!u) {
+        costUsd = undefined
+        continue
+      }
       const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
       seen = true
       tokensIn += num(u.input) + num(u.cacheWrite)
       tokensCached += num(u.cacheRead)
       tokensOut += num(u.output)
-      costUsd += num((u.cost as Record<string, unknown> | undefined)?.total)
+      const total = (u.cost as Record<string, unknown> | undefined)?.total
+      if (typeof total !== 'number' || !Number.isFinite(total)) costUsd = undefined
+      else if (costUsd !== undefined) costUsd += total
     }
     return seen ? { tokensIn, tokensOut, tokensCached, costUsd } : undefined
   }

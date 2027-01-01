@@ -16,7 +16,7 @@ function usage(): string {
 }
 
 function fmt(n: number): string {
-  if (!Number.isFinite(n)) return '0'
+  if (!Number.isFinite(n)) return 'unknown'
   return String(Number(n.toFixed(6)))
 }
 
@@ -39,6 +39,8 @@ interface AggRow {
   cost_usd: number
   cost_mc: number
   calls: number
+  /** Jobs that cost money with no measured amount. */
+  unmeasured?: number
 }
 
 function successRate(r: { accepted: number; rejected: number }): number {
@@ -46,7 +48,14 @@ function successRate(r: { accepted: number; rejected: number }): number {
   return n === 0 ? 0 : r.accepted / n
 }
 
+/** The sum of the measured values, or NaN when there are values and none was measured. */
+function known(values: number[]): number {
+  const measured = values.filter((v) => Number.isFinite(v))
+  return measured.length === 0 && values.length > 0 ? NaN : measured.reduce((a, v) => a + v, 0)
+}
+
 function costPerAccepted(r: { accepted: number; cost_usd: number }): number {
+  if (!Number.isFinite(r.cost_usd)) return NaN
   return r.accepted === 0 ? 0 : r.cost_usd / r.accepted
 }
 
@@ -110,9 +119,10 @@ export async function runReport(rawArgs: string[]): Promise<number> {
         accepted: num(r.accepted),
         rejected: num(r.rejected),
         fallbacks_from: num(r.fallbacks_from),
-        cost_usd: num(r.cost_usd),
-        cost_mc: num(r.cost_mc),
+        cost_usd: r.cost_usd === null ? NaN : num(r.cost_usd),
+        cost_mc: r.cost_mc === null ? NaN : num(r.cost_mc),
         calls: num(r.calls),
+        unmeasured: num(r.unmeasured),
         tokens_in: num(r.tokens_in),
         tokens_cached: num(r.tokens_cached),
         tokens_out: num(r.tokens_out)
@@ -133,26 +143,28 @@ export async function runReport(rawArgs: string[]): Promise<number> {
     accepted: rows.reduce((a, r) => a + r.accepted, 0),
     rejected: rows.reduce((a, r) => a + r.rejected, 0),
     fallbacks_from: rows.reduce((a, r) => a + r.fallbacks_from, 0),
-    cost_usd: rows.reduce((a, r) => a + r.cost_usd, 0),
-    cost_mc: rows.reduce((a, r) => a + r.cost_mc, 0),
+    cost_usd: known(rows.map((r) => r.cost_usd)),
+    cost_mc: known(rows.map((r) => r.cost_mc)),
     calls: rows.reduce((a, r) => a + r.calls, 0)
   }
   console.log(line(total))
+  const unmeasured = rows.reduce((a, r) => a + (r.unmeasured ?? 0), 0)
+  if (unmeasured > 0) console.error(`NOTE ${unmeasured} job(s) have no measured cost; the real totals can be higher`)
   return 0
 }
 
 // Ledgers written before paid costs landed in job_end carry tokens but no
 // cost_usd. Price those from the catalog so old runs still report a cost.
 function backfillCost(r: AggRow & { tokens_in: number; tokens_cached: number; tokens_out: number }): number {
-  if (r.cost_usd !== 0) return r.cost_usd
-  if (r.tokens_in + r.tokens_cached + r.tokens_out === 0) return 0
+  if (r.tokens_in + r.tokens_cached + r.tokens_out === 0) return r.cost_usd
   const found = loadCatalog().rows.find((c) => c.harness === r.harness && c.model === r.model)
-  if (!found || found.billing !== 'paid') return 0
+  if (!found || found.billing !== 'paid') return NaN
   return (
+    (Number.isFinite(r.cost_usd) ? r.cost_usd : 0) +
     (r.tokens_in * (found.priceIn ?? 0) +
       r.tokens_cached * (found.priceCached ?? 0) +
       r.tokens_out * (found.priceOut ?? 0)) /
-    1e6
+      1e6
   )
 }
 

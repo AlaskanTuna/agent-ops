@@ -502,7 +502,7 @@ export function smokeSummary(rows: CatalogRow[], learned: LearnedState, now: num
   let pending = 0
   for (const row of rows) {
     if (row.status !== 'trial') continue
-    if (row.billing !== 'free' && row.billing !== 'subscription' && row.billing !== 'per_call') continue
+    if (row.billing !== 'free' && row.billing !== 'subscription') continue
     if (learned.gone.has(`${row.harness}/${row.model}`)) continue
     if (trialStanding(row, learned, now) === 'promoted') continue
     const sm = learned.smoke.get(`${row.harness}/${row.model}`)
@@ -519,7 +519,7 @@ export function paidTrialKeys(rows: CatalogRow[], learned: LearnedState): string
     .filter(
       (r) =>
         r.status === 'trial' &&
-        r.billing === 'paid' &&
+        (r.billing === 'paid' || r.billing === 'per_call') &&
         !learned.gone.has(`${r.harness}/${r.model}`) &&
         learned.firstUse.get(`${r.harness}/${r.model}`)?.result !== 'pass'
     )
@@ -544,7 +544,7 @@ export const USER_FLOOR = 0.5
  * 20 judged jobs has no score: benchmarks still decide it.
  */
 export function readUserScores(): Map<string, UserScore> {
-  const byJob = new Map<string, { key: string; taskKind: string; accepted: boolean; cost: number }>()
+  const byJob = new Map<string, { key: string; taskKind: string; accepted: boolean; cost?: number }>()
   for (const l of learnedLines('state.jsonl')) {
     if (l.kind !== 'judged' || typeof l.key !== 'string' || typeof l.job !== 'string') continue
     if (typeof l.task_kind !== 'string' || typeof l.accepted !== 'boolean') continue
@@ -552,17 +552,21 @@ export function readUserScores(): Map<string, UserScore> {
       key: l.key,
       taskKind: l.task_kind,
       accepted: l.accepted,
-      cost: typeof l.cost_usd === 'number' && Number.isFinite(l.cost_usd) ? l.cost_usd : 0
+      cost: typeof l.cost_usd === 'number' && Number.isFinite(l.cost_usd) ? l.cost_usd : undefined
     })
   }
-  const groups = new Map<string, { accepted: number; cost: number; jobs: number }>()
+  const groups = new Map<string, { accepted: number; cost: number; costed: number; jobs: number }>()
   for (const j of byJob.values()) {
     const gk = `${j.taskKind}\n${j.key}`
-    const g = groups.get(gk) ?? { accepted: 0, cost: 0, jobs: 0 }
+    const g = groups.get(gk) ?? { accepted: 0, cost: 0, costed: 0, jobs: 0 }
     g.jobs += 1
     if (j.accepted) {
       g.accepted += 1
-      g.cost += j.cost
+      // A job without a measured cost says nothing about the price.
+      if (j.cost !== undefined) {
+        g.cost += j.cost
+        g.costed += 1
+      }
     }
     groups.set(gk, g)
   }
@@ -575,7 +579,7 @@ export function readUserScores(): Map<string, UserScore> {
       key: gk.slice(nl + 1),
       jobs: g.jobs,
       rate: g.accepted / g.jobs,
-      costPerAccepted: g.accepted > 0 ? g.cost / g.accepted : Infinity
+      costPerAccepted: g.costed > 0 ? g.cost / g.costed : Infinity
     })
   }
   return out

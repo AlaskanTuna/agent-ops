@@ -130,7 +130,7 @@ export function renderBoard(accounts: Account[], now: number, colour = false): s
         continue
       }
       const usd = (n: number | undefined): string => (n === undefined ? '–' : `$${n.toFixed(2)}`)
-      const left = `${a.source === 'ledger+credit' ? '~' : ''}${usd(a.leftUsd)}`.padStart(12)
+      const left = `${a.source === 'ledger+credit' && a.leftUsd !== undefined ? '~' : ''}${usd(a.leftUsd)}`.padStart(12)
       const expires = /^credit expires (.+)$/.exec(a.note ?? '')?.[1]
       const missing = a.leftUsd === undefined && a.source === 'ledger'
       if (missing) noBalance.push(a)
