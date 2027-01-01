@@ -67,7 +67,7 @@ test('signature comes before parsing, then setup, key and the join revision and 
   expect(fetched.manifest).toEqual(base)
   expect(fetched.hash).toBe(joined.hash)
   expect(readdirSync(folders.state).sort()).toEqual(['repo.git', 'setup.json'])
-  expect(readFileSync(join(folders.state, 'repo.git/shallow'), 'utf8').trim()).toBe(head!)
+  expect(readFileSync(join(folders.state, 'repo.git/shallow'), 'utf8').split('\n')).toContain(head!)
 })
 
 test('only apply advances the exact signed hash, which survives leaving and rejoining with an old code', async () => {

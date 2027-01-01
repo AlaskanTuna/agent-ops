@@ -229,7 +229,11 @@ export function scan(home = homeDir(), sourceCatalog: boolean | string = true) {
     if (info.isSymbolicLink()) {
       requireSource(kind === 'skill' || instructions.includes(id), 'unsupported link')
       const to = relative(root, inside(path))
-      requireSource(to !== id && itemKind(to) === kind, 'link target is not an item')
+      let target
+      try {
+        target = itemKind(to)
+      } catch {}
+      requireSource(to !== id && target === kind, 'lives in ~/' + to)
       items[id] = { kind: 'link', to }
       return
     }

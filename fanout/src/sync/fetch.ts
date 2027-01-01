@@ -9,8 +9,8 @@ function fail(reason: string): never {
   throw new SyncError(reason + '. Check fanout sync on the source, then run fanout sync now.')
 }
 
-export async function fetchSetup(folders: Folders) {
-  const setup = readState('setup')
+/** `setup` is a proposed one while joining, before anything is saved. */
+export async function fetchSetup(folders: Folders, setup = readState('setup')) {
   if (setup?.role !== 'receiver') throw new SyncError('Missing receiver setup. Run fanout join <code>.')
   const repo = new Repo({ ...folders, address: setup.address })
   const head = repo.fetch()

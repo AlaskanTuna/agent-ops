@@ -376,7 +376,10 @@ export function receiver(allowed: Allowed, readHeld?: ReadFiles) {
     const reasons = new Map(rows.map((row) => [row.id, row.reason]))
     return {
       applied,
-      held: held.map((id) => ({ id, reason: reasons.get(id) ?? 'Local version changed during sync' })),
+      held: held.map((id) => ({
+        id,
+        reason: reasons.get(id) ?? (only ? 'Local version differs' : 'Local version changed during sync')
+      })),
       waiting: kept
     }
   }
@@ -398,7 +401,8 @@ export function receiver(allowed: Allowed, readHeld?: ReadFiles) {
 
   return {
     preview: (manifest: Manifest, readFiles: ReadFiles, texts = false) =>
-      exclusive(async () => (await inspect(manifest, readFiles, allowed, {}, texts)).rows),
+      // Before a first join there is nothing to recover, and a preview leaves no trace.
+      (stat(stateDir()) ? exclusive : safe)(async () => (await inspect(manifest, readFiles, allowed, {}, texts)).rows),
     apply: (manifest: Manifest, readFiles: ReadFiles, choices: Choices = {}) =>
       exclusive(() => run(manifest, readFiles, choices)),
     recover: () => exclusive(() => {}),

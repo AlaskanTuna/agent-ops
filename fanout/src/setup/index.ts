@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import * as p from '@clack/prompts'
 import { AccountError, accounts, accountCommand, accountFiles, configPath, readAccounts, recordPath } from '../accounts'
 import { homeDir, pendingPath, primaryDataDir } from '../paths'
+import { stateDir } from '../sync/state'
 import { apply, discard, needsToken, pending, resumeProblem } from './apply'
 import { detect, safe } from './detect'
 import { setupFiles } from './merge'
@@ -13,6 +14,20 @@ import { ask, cancel, choose, done, firstJob, hidden, intro, leaders, show, wrap
 export function history() {
   const dir = join(primaryDataDir(), 'events')
   return existsSync(dir) && readdirSync(dir).some((f) => f.endsWith('.jsonl') && statSync(join(dir, f)).size > 0)
+}
+
+async function finish(list: Parameters<typeof firstJob>[0]) {
+  await firstJob(list)
+  if (
+    Bun.which('git') &&
+    Bun.which('ssh-keygen') &&
+    !existsSync(join(stateDir(), 'setup.json')) &&
+    (await ask(p.confirm({ message: 'Share this setup with other machines?', initialValue: false }), true))
+  ) {
+    return (await import('../commands/sync')).sync(['init'])
+  }
+  done()
+  return 0
 }
 
 export async function setup(args: string[]) {
@@ -90,9 +105,7 @@ export async function setup(args: string[]) {
       if (!interactive) return output('This machine is ready', { ...view, applied: true })
       p.log.success('Finished setting up this machine')
       readAccounts(true)
-      await firstJob(accounts())
-      done()
-      return 0
+      return await finish(accounts())
     }
     if (lstatSync(configPath(), { throwIfNoEntry: false })) {
       readAccounts(true)
@@ -142,9 +155,7 @@ export async function setup(args: string[]) {
     await apply(changes, values)
     if (!interactive) return output('This machine is ready', { ...view, applied: true })
     spinner?.stop('This machine is ready')
-    await firstJob(picked)
-    done()
-    return 0
+    return await finish(picked)
   } catch (err) {
     spinner?.clear()
     return output(

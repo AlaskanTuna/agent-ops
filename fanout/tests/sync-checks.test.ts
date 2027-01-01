@@ -11,6 +11,7 @@ test('checks report only the rule and path, including without gitleaks', () => {
   mkdirSync(join(home, '.agents/docs'), { recursive: true })
   writeFileSync(join(home, '.agents/docs/a b.md'), 'ok')
   const token = 'gh' + 'p_' + 'secretdata'.repeat(3)
+  const random = 'q7Rz2LmX9v' + 'KpT4wYc8Ns' + 'B3hJ6dFg'
   function run(text: string) {
     writeFileSync(join(home, id), text)
     const { items } = scan(home, false)
@@ -25,6 +26,16 @@ test('checks report only the rule and path, including without gitleaks', () => {
       '```md\n    ```\n[x](gone.md)\n    ```\n```'
     ])
       expect(run(text)).toBeUndefined()
+    // Each of these held a real public skill.
+    for (const text of [
+      'const token = encodeBase64urlNoPadding(bytes)',
+      'token = factory.createToken(type2.declaration.readonlyToken.kind)',
+      'secret = random_id.tunnel_secret2.b64_std',
+      'api_key="your-api-key-goes-here-123"',
+      'Use ANTHROPIC_AUTH_TOKEN as Bearer authentication.',
+      '-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----'
+    ])
+      expect(run(text)).toBeUndefined()
     for (const text of [
       '[x](gone.md)',
       '[x]: <gone.md> "title"',
@@ -35,7 +46,9 @@ test('checks report only the rule and path, including without gitleaks', () => {
     for (const text of [
       '[x](' + token + ')',
       'token = ' + token + ' # gitleaks:allow',
-      '-----BEGIN OPENSSH PRIVATE KEY-----',
+      '-----BEGIN OPENSSH PRIVATE KEY-----\n' + 'b3BlbnNzaC1r'.repeat(5),
+      'Authorization: Bearer ' + random,
+      'api_key = "' + random + '"',
       'password=abc12345678'
     ])
       expect(run(text)).toEqual({ rule: 'possible secret', file: id })

@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs'
 import { basename, dirname, join, normalize } from 'node:path'
-import { scrubText } from '../scrub'
 import { SyncError, type Manifest } from './types'
 
 export interface Finding {
@@ -15,6 +14,46 @@ export function loginFile(path: string) {
     /\.(pem|key)$/.test(name) ||
     /^id_(rsa|dsa|ecdsa|ed25519|ed448|xmss)(?:_sk)?$/.test(name) ||
     ['auth.json', '.credentials.json', 'credentials.json', 'settings.local.json', '.netrc', '.npmrc'].includes(name)
+  )
+}
+
+const known = [
+  /\bsk-[\w-]{20,}/g,
+  /\b(?:github_pat_|gh[oprsu]_|glpat-|npm_|hf_)[\w-]{20,}/g,
+  /\bxox[abeprs]-[\w-]{16,}/g,
+  /\bAIza[\w-]{30,}/g,
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
+  /\beyJ[\w-]{15,}\.eyJ[\w-]{15,}\.[\w-]{20,}/g
+]
+const assigned =
+  /(?:\bBearer\s+|(?:api[_-]?key|token|secret|password)["']?\s*[=:]\s*["']?)([\w+/-]{8,}=*)(?![\w(.[+/-])/gi
+// PostHog's phc_ keys are public.
+const placeholder = /^phc_|example|your|placeholder|dummy|sample|test|fake|x{4,}|\.{3}/i
+const example = /1234|abcd/i
+
+/** A value that looks made by a machine, not a word, a name or a placeholder. */
+function random(value: string) {
+  if (!/\d/.test(value) || !/[a-z]/i.test(value) || placeholder.test(value) || example.test(value)) return false
+  const counts = new Map<string, number>()
+  for (const c of value) counts.set(c, (counts.get(c) ?? 0) + 1)
+  let bits = 0
+  for (const n of counts.values()) bits -= (n / value.length) * Math.log2(n / value.length)
+  return bits >= 3.3
+}
+
+/** `own` is for the user's own documents, where a short password also counts. */
+export function hasSecret(text: string, own = false) {
+  if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:\s|\\n)+[A-Za-z0-9+/=]{40,}/.test(text)) return true
+  if (
+    known.some((pattern) =>
+      [...text.matchAll(pattern)].some(([value]) =>
+        /^(hf|npm)_/.test(value) ? random(value) : !placeholder.test(value)
+      )
+    )
+  )
+    return true
+  return [...text.matchAll(assigned)].some(([, value]) =>
+    own ? /\d/.test(value) && /[a-z]/i.test(value) && !placeholder.test(value) : value.length >= 24 && random(value)
   )
 }
 
@@ -68,7 +107,7 @@ export function checks(
   gitleaks = !!Bun.which('gitleaks')
 ): Record<string, Finding> {
   const findings: Record<string, Finding> = {}
-  const known = new Set<string>()
+  const paths = new Set<string>()
   const owners = new Map<string, string>()
   for (const [id, item] of Object.entries(items)) {
     let target = item
@@ -76,8 +115,8 @@ export function checks(
     for (const name of Object.keys(target.files)) {
       let file = join(id, name)
       if (item.kind !== 'link') owners.set(file, id)
-      while (file !== '.' && !known.has(file)) {
-        known.add(file)
+      while (file !== '.' && !paths.has(file)) {
+        paths.add(file)
         file = dirname(file)
       }
     }
@@ -86,14 +125,10 @@ export function checks(
   for (const [file, id] of owners) {
     if (!selected.has(id)) continue
     const text = readFileSync(join(folder, file), 'utf8')
-    if (
-      scrubText(text, text.length) !== text ||
-      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:github_pat_|gh[orsu]_)[\w-]{16,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/.test(
-        text
-      )
-    ) {
+    if (hasSecret(text, items[id].kind === 'file')) {
       findings[id] = { rule: 'possible secret', file }
-    } else if (!findings[id] && file.endsWith('.md') && broken(text, file, known)) {
+      // Skills come from other people. A dead link there is not the user's to fix.
+    } else if (!findings[id] && items[id].kind === 'file' && file.endsWith('.md') && broken(text, file, paths)) {
       findings[id] = { rule: 'broken link', file }
     }
   }
