@@ -1,3 +1,4 @@
+import { selfArgv } from '../self'
 import { openSync, closeSync, readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
@@ -133,16 +134,10 @@ function waitMs(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : 6000
 }
 
-// Synchronous TCP probe through the user's own bun binary: build() is sync,
-// so this cannot await. One spawn covers the whole wait budget.
-function tcpUp(port: number, budgetMs: number): boolean {
-  const code =
-    `const port=${port | 0},deadline=Date.now()+${budgetMs | 0};` +
-    `for(;;){try{const s=await Bun.connect({hostname:'127.0.0.1',port,socket:{data(){},error(){}}});` +
-    `try{s.end()}catch{ }process.exit(0)}catch(e){ }` +
-    `if(Date.now()>=deadline)process.exit(1);await Bun.sleep(50)}`
+// Adapter build() is synchronous, so one child handles the whole wait.
+export function tcpUp(port: number, budgetMs: number): boolean {
   try {
-    const p = Bun.spawnSync([process.execPath, '-e', code], {
+    const p = Bun.spawnSync(selfArgv(['__probe-tcp', String(port), String(budgetMs)]), {
       stdout: 'ignore',
       stderr: 'ignore',
       timeout: budgetMs + 3000

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
 import { nowMs } from '../clock'
 import { dataDir, usingFallbackDir } from '../paths'
+import { selfArgv } from '../self'
 import { readStatusJson } from './index'
 import { upkeepLockLive } from './lock'
 
@@ -40,14 +41,13 @@ export async function maybeLazyUpkeep(): Promise<void> {
       appendFileSync(log, `spawn ${args.join(' ')}\n`)
       return
     }
-    const script = process.argv[1]
-    if (!script) return
+    const [exe, ...argv] = selfArgv(args)
     // Upkeep is a new top-level chain: a nested caller must not mark it nested,
     // and the pane that happened to trigger it is not the pane of its jobs.
     const { FANOUT_DEPTH: _depth, HC_TERMINAL_ID: _terminal, ...env } = process.env
     void _depth
     void _terminal
-    const child = spawn(process.execPath, [script, ...args], {
+    const child = spawn(exe, argv, {
       env: { ...env },
       detached: true,
       stdio: 'ignore'

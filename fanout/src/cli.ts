@@ -1,3 +1,4 @@
+import { probeModels, probeTcp } from './commands/probe'
 import { SkipCandidate } from './adapters/types'
 import { VERSION } from './version'
 import { maybeLazyUpkeep } from './upkeep/lazy'
@@ -33,8 +34,10 @@ function usage(): string {
 }
 
 async function main(): Promise<number> {
-  await loadCommands()
   const argv = process.argv.slice(2)
+  if (argv[0] === '__probe-tcp') return probeTcp(Number(argv[1]), Number(argv[2]))
+  if (argv[0] === '__probe-models') return probeModels()
+  await loadCommands()
   if (argv.length === 0) {
     console.error(usage())
     return 2

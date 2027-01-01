@@ -1,11 +1,11 @@
-import { normalizeProviders } from './proxy'
+import { selfArgv } from '../self'
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, statSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import type { BuildInput, BuiltCommand, Classified, ModelInfo, Preflight, RunOutput, Usage } from './types'
 import { SkipCandidate } from './types'
 import { ClaudeCliAdapter, type ClaudeCliConfig } from './claude-cli'
-import { proxyDir } from './proxy'
+import { normalizeProviders, proxyDir, tcpUp } from './proxy'
 import { homeDir } from '../paths'
 import { loadCatalog } from '../catalog'
 import type { Rule } from '../classify'
@@ -149,24 +149,9 @@ async function fetchLiveIds(port: number, token: string): Promise<Set<string> | 
   }
 }
 
-// build() is sync, so liveness is checked through a spawned bun one-liner. The
-// token travels in the child's environment, never on its command line.
 function liveIdsSync(cfg: ModelScopeConfig): Set<string> | undefined {
-  const script = [
-    'const port = Number(process.env.FANOUT_MS_PORT ?? "")',
-    'const token = process.env.FANOUT_MS_TOKEN ?? ""',
-    'try {',
-    '  const res = await fetch(`http://127.0.0.1:${port}/v1/models`, {',
-    '    headers: token === "" ? {} : { Authorization: `Bearer ${token}` },',
-    '    signal: AbortSignal.timeout(8000)',
-    '  })',
-    '  if (!res.ok) process.exit(1)',
-    '  const body = await res.json()',
-    '  console.log(JSON.stringify(Array.isArray(body?.data) ? body.data : []))',
-    '} catch { process.exit(1) }'
-  ].join('\n')
   try {
-    const p = Bun.spawnSync([process.execPath, '-e', script], {
+    const p = Bun.spawnSync(selfArgv(['__probe-models']), {
       stdout: 'pipe',
       stderr: 'ignore',
       env: { ...process.env, FANOUT_MS_PORT: String(cfg.port), FANOUT_MS_TOKEN: cfg.token },
@@ -182,26 +167,6 @@ function liveIdsSync(cfg: ModelScopeConfig): Set<string> | undefined {
 function proxyWaitMs(): number {
   const raw = Number(process.env.FANOUT_PROXY_WAIT_MS ?? '6000')
   return Number.isFinite(raw) && raw > 0 ? raw : 6000
-}
-
-// Synchronous TCP probe, as in the shared proxy helper: build() is sync, so
-// this cannot await. One spawn covers the whole wait budget.
-function tcpUp(port: number, budgetMs: number): boolean {
-  const code =
-    `const port=${port | 0},deadline=Date.now()+${budgetMs | 0};` +
-    `for(;;){try{const s=await Bun.connect({hostname:'127.0.0.1',port,socket:{data(){},error(){}}});` +
-    `try{s.end()}catch{ }process.exit(0)}catch(e){ }` +
-    `if(Date.now()>=deadline)process.exit(1);await Bun.sleep(50)}`
-  try {
-    const p = Bun.spawnSync([process.execPath, '-e', code], {
-      stdout: 'ignore',
-      stderr: 'ignore',
-      timeout: budgetMs + 3000
-    })
-    return p.exitCode === 0
-  } catch {
-    return false
-  }
 }
 
 // True when the proxy answers on 127.0.0.1:<port>. When it is down, start

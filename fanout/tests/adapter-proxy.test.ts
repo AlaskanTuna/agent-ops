@@ -675,30 +675,15 @@ test('ensureProxy starts the binary when the port is closed', async () => {
     `#!/bin/sh\ncfg=""\nprev=""\nfor a in "$@"; do\n  if [ "$prev" = "-config" ]; then cfg="$a"; fi\n  prev="$a"\ndone\nexec bun "${helper}" "$cfg"\n`
   )
   sb.bin('claude', '#!/bin/sh\nexit 0\n')
-  const prevPath = process.env.PATH
-  const prevDir = process.env.FANOUT_PROXY_DIR
-  const prevBin = process.env.CLIPROXY_BIN
-  const prevWait = process.env.FANOUT_PROXY_WAIT_MS
-  process.env.PATH = `${join(sb.home, 'bin')}:${prevPath}`
-  process.env.FANOUT_PROXY_DIR = dir
-  process.env.CLIPROXY_BIN = bin
-  process.env.FANOUT_PROXY_WAIT_MS = '2500'
+  sb.catalog([HEADER, RIVER_DEEP].join('\n') + '\n')
   try {
-    // Full preflight is the doctor seam (Task 31, built in parallel); the
-    // adapter call below is the same code path.
-    const { RiverAdapter } = await import('../src/adapters/river')
-    await expect(new RiverAdapter().preflight()).resolves.toEqual({ ok: true })
+    const r = await sb.fanout(['doctor'], {
+      env: { FANOUT_PROXY_DIR: dir, CLIPROXY_BIN: bin, FANOUT_PROXY_WAIT_MS: '2500' }
+    })
+    expect(r.stdout).toContain('PASS adapter-river: preflight ok')
   } finally {
     // the proxy is started detached, so it outlives the test unless stopped here
     if (existsSync(pidFile)) process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL')
-    if (prevPath === undefined) delete process.env.PATH
-    else process.env.PATH = prevPath
-    if (prevDir === undefined) delete process.env.FANOUT_PROXY_DIR
-    else process.env.FANOUT_PROXY_DIR = prevDir
-    if (prevBin === undefined) delete process.env.CLIPROXY_BIN
-    else process.env.CLIPROXY_BIN = prevBin
-    if (prevWait === undefined) delete process.env.FANOUT_PROXY_WAIT_MS
-    else process.env.FANOUT_PROXY_WAIT_MS = prevWait
   }
 })
 
@@ -799,22 +784,15 @@ test('preflight names a key OpenRouter refuses, and an unreachable OpenRouter do
     text.replace('    baseUrl: https://openrouter.ai/api/v1\n', '$&    api-keys:\n      - or-test-key\n')
   )
   const refuse = Bun.serve({ port: 0, fetch: () => new Response('{}', { status: 401 }) })
-  const saved = { ...process.env }
   try {
     sb.bin('claude', '#!/bin/sh\nexit 0\n')
-    process.env.PATH = `${join(sb.home, 'bin')}:${process.env.PATH}`
-    process.env.FANOUT_PROXY_DIR = w.dir
-    process.env.FANOUT_OPENROUTER_KEY_URL = `http://127.0.0.1:${refuse.port}/key`
-    const { OpenRouterFanoutAdapter } = await import('../src/adapters/openrouter-fanout')
-    const bad = await new OpenRouterFanoutAdapter().preflight()
-    expect(bad).toMatchObject({ ok: false, outcome: 'auth_error' })
-    process.env.FANOUT_OPENROUTER_KEY_URL = 'http://127.0.0.1:9/key'
-    expect(await new OpenRouterFanoutAdapter().preflight()).toEqual({ ok: true })
+    sb.catalog([HEADER, CF_GLM].join('\n') + '\n')
+    const doctor = (url: string) => sb.fanout(['doctor'], { env: proxyEnv(w, { FANOUT_OPENROUTER_KEY_URL: url }) })
+    const bad = await doctor(`http://127.0.0.1:${refuse.port}/key`)
+    expect(bad.stdout).toContain('WARN adapter-openrouter-fanout: auth_error')
+    const down = await doctor('http://127.0.0.1:9/key')
+    expect(down.stdout).toContain('PASS adapter-openrouter-fanout: preflight ok')
   } finally {
-    for (const k of ['PATH', 'FANOUT_PROXY_DIR', 'FANOUT_OPENROUTER_KEY_URL']) {
-      if (saved[k] === undefined) delete process.env[k]
-      else process.env[k] = saved[k]
-    }
     refuse.stop(true)
     w.stop()
   }
