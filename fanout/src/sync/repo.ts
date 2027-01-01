@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { writeDurable } from '../durable'
 import { fileLimit, manifestLimit, totalLimit } from './items'
@@ -123,10 +123,36 @@ export class Repo {
       if (source && !this.git(['ls-remote', '--heads', '--', this.url, branch]).trim()) return undefined
       throw e
     }
-    return this.git(['rev-parse', 'FETCH_HEAD']).trim()
+    const head = this.git(['rev-parse', 'FETCH_HEAD']).trim()
+    // Git offers what it has by its refs. Without one, every fetch downloads the whole setup again.
+    this.pin('fetched', head)
+    this.tidy()
+    return head
   }
 
-  pin(name: 'current' | 'previous' | 'pending', commit?: string) {
+  /** Drops old versions and cut-off downloads. The pinned commits stay. */
+  tidy(all = false) {
+    try {
+      const folder = join(this.dir, 'objects/pack')
+      for (const name of readdirSync(folder)) if (name.startsWith('tmp_')) rmSync(join(folder, name), { force: true })
+      this.git([
+        '-c',
+        'gc.auto=2000',
+        '-c',
+        'gc.autoPackLimit=10',
+        '-c',
+        'gc.autoDetach=false',
+        'gc',
+        ...(all ? [] : ['--auto']),
+        '--quiet',
+        '--prune=now'
+      ])
+    } catch {
+      // Only disk space is at stake.
+    }
+  }
+
+  pin(name: 'current' | 'previous' | 'pending' | 'fetched', commit?: string) {
     const ref = 'refs/agent-ops/' + name
     if (commit && !/^[a-f0-9]{40}$/.test(commit)) throw fail('local revision')
     this.git(['update-ref', ...(commit ? [ref, commit] : ['-d', ref])])
