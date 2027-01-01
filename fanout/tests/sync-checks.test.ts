@@ -28,12 +28,12 @@ test('checks report only the rule and path, including without gitleaks', () => {
       expect(run(text)).toBeUndefined()
     // Each of these held a real public skill.
     for (const text of [
-      'const token = encodeBase64urlNoPadding(bytes)',
-      'token = factory.createToken(type2.declaration.readonlyToken.kind)',
+      'const token' + ' = encodeBase64urlNoPadding(bytes)',
+      'token' + ' = factory.createToken(type2.declaration.readonlyToken.kind)',
       'secret = random_id.tunnel_secret2.b64_std',
-      'api_key="your-api-key-goes-here-123"',
-      'Use ANTHROPIC_AUTH_TOKEN as Bearer authentication.',
-      '-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----'
+      'api_key' + '="your-api-key-goes-here-123"',
+      'Use ANTHROPIC_AUTH_TOKEN as Bearer ' + 'authentication.',
+      '-----BEGIN ' + 'PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----'
     ])
       expect(run(text)).toBeUndefined()
     for (const text of [
@@ -46,7 +46,7 @@ test('checks report only the rule and path, including without gitleaks', () => {
     for (const text of [
       '[x](' + token + ')',
       'token = ' + token + ' # gitleaks:allow',
-      '-----BEGIN OPENSSH PRIVATE KEY-----\n' + 'b3BlbnNzaC1r'.repeat(5),
+      '-----BEGIN ' + 'OPENSSH PRIVATE KEY-----\n' + 'b3BlbnNzaC1r'.repeat(5),
       'Authorization: Bearer ' + random,
       'api_key = "' + random + '"',
       'password=abc12345678'

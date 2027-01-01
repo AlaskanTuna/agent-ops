@@ -23,6 +23,7 @@ function scrubbed(content: string): string {
     .replace(/@users\.noreply\.github\.com/g, '')
     .replace(/@example\.com/g, '')
     .replace(/@example\.invalid/g, '')
+    .replace(/git@github\.com/g, '') // The SSH user of every repository there.
 }
 
 test('runtime artefacts are git-ignored', () => {

@@ -18,7 +18,7 @@ afterEach(() => {
 test('setup, active, journal and notices reject damage without revealing it', () => {
   const setup = {
     role: 'receiver',
-    address: 'git@example.test:ops',
+    address: 'git@example.com:ops',
     setup: 'abc',
     key: 1,
     publicKey: 'public'

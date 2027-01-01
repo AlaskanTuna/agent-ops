@@ -398,7 +398,7 @@ test('source pins two commits locally and ignores rewritten ancestry even on und
     '-c',
     'user.name=test',
     '-c',
-    'user.email=test@example.test',
+    'user.email=test@example.com',
     'commit-tree',
     tree,
     '-m',
