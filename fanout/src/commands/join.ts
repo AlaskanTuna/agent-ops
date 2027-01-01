@@ -165,7 +165,7 @@ async function accounts() {
   if (existsSync(configPath())) return
   const { logins, tools, messages } = await detect()
   for (const msg of messages) p.log.info(wrap(msg))
-  if (!logins.length) return p.log.info('Sign in on this machine, then run fanout setup.')
+  if (!logins.length) return p.log.info('Sign in on this machine, then run agent-ops setup.')
   const { picked, values } = await choose(logins, false)
   const changes = plan(picked, await leaders(tools), values)
   show(changes)
@@ -179,12 +179,12 @@ export function joinCommand(args: string[]) {
   return command(args, async (interactive) => {
     const codes = args.filter((a) => !['--yes', '--json', '--take-all', '--keep-all'].includes(a))
     if (codes.length !== 1 || (args.includes('--take-all') && args.includes('--keep-all')))
-      throw new SyncError('Run fanout join <code> [--yes] [--keep-all | --take-all] [--json].')
+      throw new SyncError('Run agent-ops join <code> [--yes] [--keep-all | --take-all] [--json].')
     const { revision, hash, ...identity } = decode(codes[0])
     const prior = current()
-    if (prior?.role === 'source') throw new SyncError('This is the source. Run fanout join <code> on a receiver.')
+    if (prior?.role === 'source') throw new SyncError('This is the source. Run agent-ops join <code> on a receiver.')
     if (prior && prior.setup !== identity.setup)
-      throw new SyncError('Already joined another setup. Run fanout sync leave first.')
+      throw new SyncError('Already joined another setup. Run agent-ops sync leave first.')
     const next: Setup = { ...identity, role: 'receiver', joined: { revision, hash } }
     checkKey(next)
     const paths = folders()
@@ -203,7 +203,7 @@ export function joinCommand(args: string[]) {
       if (!reuse) {
         const key = makeKey(join(temp, 'git'))
         if (!interactive && !args.includes('--yes') && !identity.address.startsWith('/'))
-          throw new SyncError('Read access is needed. Run fanout join <code> in a terminal.')
+          throw new SyncError('Read access is needed. Run agent-ops join <code> in a terminal.')
         deployed = await access(identity.address, key, false, interactive)
       }
       const fetched = await fetchSetup({ ...paths, state: temp, config: reuse ? paths.config : temp }, next)
@@ -214,14 +214,15 @@ export function joinCommand(args: string[]) {
           differences,
           applied: false,
           message:
-            lines.join('\n') + '\nRun fanout join <code> --yes to keep differences or add --take-all to replace them.'
+            lines.join('\n') +
+            '\nRun agent-ops join <code> --yes to keep differences or add --take-all to replace them.'
         }
       const setup = interactive ? await accounts() : undefined
       if (interactive && !(await answer(p.confirm({ message: 'Join this setup?', initialValue: false }))))
         throw new Cancelled()
       const { schedule, result } = await client.update(async (run) => {
         if (JSON.stringify(current()) !== JSON.stringify(prior))
-          throw new SyncError('Setup changed. Run fanout join <code> again.')
+          throw new SyncError('Setup changed. Run agent-ops join <code> again.')
         checkRevision(fetched.manifest, fetched.hash, next)
         if (!reuse) {
           checkParent(join(paths.config, 'git'))
@@ -242,7 +243,7 @@ export function joinCommand(args: string[]) {
       if (deployed) {
         if (err instanceof Cancelled) throw new Cancelled(warning)
         throw new SyncError(
-          (err instanceof SyncError ? err.message : 'Join failed. Run fanout join <code> again.') + warning
+          (err instanceof SyncError ? err.message : 'Join failed. Run agent-ops join <code> again.') + warning
         )
       }
       throw err

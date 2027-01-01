@@ -179,7 +179,7 @@ export function checks(
         return findings
       }
     } catch {}
-    throw new SyncError('Gitleaks scan failed. Check gitleaks version and run fanout sync now.')
+    throw new SyncError('Gitleaks scan failed. Check gitleaks version and run agent-ops sync now.')
   }
   return findings
 }

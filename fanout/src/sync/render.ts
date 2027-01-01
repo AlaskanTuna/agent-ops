@@ -36,7 +36,8 @@ export function unrender(id: string, data: Buffer, home: string, local: Buffer):
 
 export function portableHome(data: Buffer, home: string) {
   const text = data.toString('latin1')
-  if (text.includes('@HOME@')) throw new SyncError('Literal @HOME@ in a document. Remove it and run fanout sync now.')
+  if (text.includes('@HOME@'))
+    throw new SyncError('Literal @HOME@ in a document. Remove it and run agent-ops sync now.')
   const path = Buffer.from(home)
     .toString('latin1')
     .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

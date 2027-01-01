@@ -7,7 +7,7 @@ import { SyncError, type Mode } from './types'
 const github = 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
 const branch = 'refs/heads/main'
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
-const fail = (op: string) => new SyncError('Git ' + op + ' failed. Check repository access and run fanout sync now.')
+const fail = (op: string) => new SyncError('Git ' + op + ' failed. Check repository access and run agent-ops sync now.')
 
 export function address(value: unknown): string {
   if (typeof value === 'string' && !/[\p{Cc}\\]/u.test(value)) {
@@ -18,7 +18,7 @@ export function address(value: unknown): string {
       return value
   }
   throw new SyncError(
-    'Invalid repository address. Run fanout sync init with a repository path or URL without a password.'
+    'Invalid repository address. Run agent-ops sync init with a repository path or URL without a password.'
   )
 }
 
@@ -103,7 +103,7 @@ export class Repo {
       })
       if (result.success) return result.stdout.toString()
       if (result.stderr.includes('Host key verification failed'))
-        throw new SyncError('Unknown SSH host key. Verify the host with ssh before running fanout sync now.')
+        throw new SyncError('Unknown SSH host key. Verify the host with ssh before running agent-ops sync now.')
     } catch (e) {
       if (e instanceof SyncError) throw e
     }
@@ -156,6 +156,16 @@ export class Repo {
     const ref = 'refs/agent-ops/' + name
     if (commit && !/^[a-f0-9]{40}$/.test(commit)) throw fail('local revision')
     this.git(['update-ref', ...(commit ? [ref, commit] : ['-d', ref])])
+  }
+  /** `head` itself, or a commit on top of it with the published setup back in place. Other files stay. */
+  restore(head: string, published: string) {
+    const own = (row: string) => /\t(?:setup|setup\.json|setup\.json\.sig)$/.test(row)
+    const rows = (commit: string) => this.git(['ls-tree', '-z', commit]).split('\0').filter(Boolean)
+    const now = rows(head)
+    const wanted = rows(published).filter(own)
+    if (now.filter(own).join() === wanted.join()) return head
+    const tree = this.git(['mktree', '-z'], [...now.filter((row) => !own(row)), ...wanted].join('\0') + '\0').trim()
+    return this.git(['commit-tree', tree, '-p', head, '-m', 'Restore setup']).trim()
   }
   has(head: string, name: string) {
     return !!this.git(['ls-tree', '-z', head, '--', name])

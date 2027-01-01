@@ -225,7 +225,7 @@ export function checkParent(file: string, allowBlocked = false) {
     if (!entry) break
     if (!entry.isDirectory()) {
       if (allowBlocked) return false
-      throw new SyncError('Parent folder is a link or not a directory. Fix it and run fanout sync now.')
+      throw new SyncError('Parent folder is a link or not a directory. Fix it and run agent-ops sync now.')
     }
   }
   return true
@@ -248,7 +248,7 @@ export function readState<K extends keyof State>(key: K): State[K] | undefined {
     const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file)))
     if (valid(key, value)) return value
   } catch {}
-  throw new SyncError(`Cannot read ${key}.json. Restore it and run fanout sync now.`)
+  throw new SyncError(`Cannot read ${key}.json. Restore it and run agent-ops sync now.`)
 }
 
 export function writeState<K extends keyof State>(key: K, value: State[K]) {
@@ -259,7 +259,7 @@ export function writeState<K extends keyof State>(key: K, value: State[K]) {
     writeDurable(join(stateDir(), key + '.json'), JSON.stringify(data))
     flush(stateDir())
   } catch {
-    throw new SyncError(`Cannot write ${key}.json. Check disk space and permissions and run fanout sync now.`)
+    throw new SyncError(`Cannot write ${key}.json. Check disk space and permissions and run agent-ops sync now.`)
   }
 }
 
@@ -272,9 +272,9 @@ function checkedSeen(
   const keys = Object.hasOwn(seen, setup) ? seen[setup] : {}
   for (const prior of [joined, keys[key]]) {
     if (!prior) continue
-    if (revision < prior.revision) throw new SyncError('Older sync revision. Check fanout sync on the source.')
+    if (revision < prior.revision) throw new SyncError('Older sync revision. Check agent-ops sync on the source.')
     if (revision === prior.revision && hash !== prior.hash)
-      throw new SyncError('Conflicting manifest hash for this revision. Check fanout sync on the source.')
+      throw new SyncError('Conflicting manifest hash for this revision. Check agent-ops sync on the source.')
   }
   return { seen, keys }
 }
@@ -286,14 +286,14 @@ export function checkKey({ setup, key }: Pick<Setup, 'setup' | 'key'>) {
     (prior?.setup === setup && prior.key > key) ||
     (seen && Object.hasOwn(seen, setup) && Object.keys(seen[setup]).some((n) => Number(n) > key))
   )
-    throw new SyncError('Older signing key. Run fanout sync code on the source.')
+    throw new SyncError('Older signing key. Run agent-ops sync code on the source.')
 }
 
 export function checkRevision(manifest: Manifest, hash: string, setup: Setup | undefined) {
   if (setup?.role !== 'receiver' || manifest.setup !== setup.setup)
-    throw new SyncError('Different setup ID. Check fanout sync on the source.')
+    throw new SyncError('Different setup ID. Check agent-ops sync on the source.')
   if (manifest.key !== setup.key)
-    throw new SyncError('Different signing key number. Run fanout sync code on the source.')
+    throw new SyncError('Different signing key number. Run agent-ops sync code on the source.')
   checkKey(manifest)
   checkedSeen(manifest, hash, setup.joined)
 }
@@ -307,7 +307,7 @@ export function recordSeen(setup: string, key: number, revision: number, hash: s
 export async function locked<T>(work: () => Promise<T> | T): Promise<T> {
   let fd: number | undefined
   const flock = Bun.which('flock', { PATH: process.env.PATH })
-  if (!flock) throw new SyncError('Cannot lock sync. Install flock and run fanout sync now.')
+  if (!flock) throw new SyncError('Cannot lock sync. Install flock and run agent-ops sync now.')
   const lock = join(stateDir(), 'lock')
   try {
     prepare()
@@ -322,7 +322,7 @@ export async function locked<T>(work: () => Promise<T> | T): Promise<T> {
     writeDurable(lock, JSON.stringify({ pid: process.pid, startTicks: readStartTicks(process.pid) }))
   } catch {
     if (fd !== undefined) closeSync(fd)
-    throw new SyncError('Cannot lock sync. Wait for the other run and retry fanout sync now.')
+    throw new SyncError('Cannot lock sync. Wait for the other run and retry agent-ops sync now.')
   }
   try {
     return await work()
@@ -330,7 +330,7 @@ export async function locked<T>(work: () => Promise<T> | T): Promise<T> {
     try {
       unlinkSync(lock)
     } catch {
-      throw new SyncError('Cannot release sync lock. Check state folder permissions and run fanout sync now.')
+      throw new SyncError('Cannot release sync lock. Check state folder permissions and run agent-ops sync now.')
     } finally {
       closeSync(fd)
     }

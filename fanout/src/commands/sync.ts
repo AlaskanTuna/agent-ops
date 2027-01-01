@@ -37,7 +37,7 @@ function published(): JoinCode {
   if (setup.role === 'receiver') {
     const seen = readState('seen')?.[setup.setup]?.[setup.key]
     if (!seen || seen.revision !== readState('active')?.manifest.revision)
-      throw new SyncError('No verified setup. Run fanout sync now.')
+      throw new SyncError('No verified setup. Run agent-ops sync now.')
     return { ...identity, revision: seen.revision, hash: seen.hash }
   }
   const path = join(stateDir(), 'source.json')
@@ -46,7 +46,7 @@ function published(): JoinCode {
     if (manifest?.key === setup.key && manifest.setup === setup.setup && hash)
       return { ...identity, revision: manifest.revision, hash }
   }
-  throw new SyncError('Nothing published yet. Run fanout sync now.')
+  throw new SyncError('Nothing published yet. Run agent-ops sync now.')
 }
 
 function result(r: Result) {
@@ -62,7 +62,7 @@ function result(r: Result) {
     published: 'Setup shared.',
     waiting: 'Waiting for edits to settle.',
     current: 'Up to date.',
-    held: 'Sharing held. Check fanout sync.'
+    held: 'Sharing held. Check agent-ops sync.'
   }[r.state]
   return {
     state: r.state,
@@ -78,7 +78,7 @@ function result(r: Result) {
 }
 
 const existingSetup =
-  'Run fanout sync init --new-key on a machine that joined, or run fanout sync init <address> with a new private repository.'
+  'Run agent-ops sync init --new-key on a machine that joined, or run agent-ops sync init <address> with a new private repository.'
 
 async function init(url: string | undefined, args: string[], interactive: boolean) {
   const prior = current()
@@ -87,12 +87,12 @@ async function init(url: string | undefined, args: string[], interactive: boolea
     throw new SyncError(
       'This machine is a ' +
         prior.role +
-        '. Run fanout sync init on an unset machine or fanout sync init --new-key to replace a lost source.'
+        '. Run agent-ops sync init on an unset machine or agent-ops sync init --new-key to replace a lost source.'
     )
   if (!prior && replacing)
-    throw new SyncError('No verified setup here. Run fanout sync init --new-key on a machine that joined.')
+    throw new SyncError('No verified setup here. Run agent-ops sync init --new-key on a machine that joined.')
   if (prior && url && url !== prior.address)
-    throw new SyncError('Use the current repository address. Run fanout sync init --new-key without an address.')
+    throw new SyncError('Use the current repository address. Run agent-ops sync init --new-key without an address.')
   url ??= prior?.address
   let create = false
   if (!url && gh('auth', 'status', '--hostname', 'github.com') !== undefined) {
@@ -114,13 +114,13 @@ async function init(url: string | undefined, args: string[], interactive: boolea
     }
   }
   if (!url && interactive) url = await answer(p.text({ message: 'Private Git repository address' }))
-  if (!url) throw new SyncError('No private repository. Run fanout sync init <address> or gh auth login.')
+  if (!url) throw new SyncError('No private repository. Run agent-ops sync init <address> or gh auth login.')
   const repo = github(address(url))
   const privacy = repo && !create ? gh('repo', 'view', repo, '--json', 'isPrivate', '--jq', '.isPrivate') : 'true'
   const warning =
     privacy === 'true' ? '' : 'Could not verify that this GitHub repository is private. Check it before sharing.'
   if (privacy === 'false')
-    throw new SyncError('This GitHub repository is public. Run fanout sync init with a private repository.')
+    throw new SyncError('This GitHub repository is public. Run agent-ops sync init with a private repository.')
   const target = prior?.address ?? (repo ? 'git@github.com:' + repo + '.git' : url)
   const paths = folders()
   const { items, omitted, read } = scan(paths.home)
@@ -150,13 +150,13 @@ async function init(url: string | undefined, args: string[], interactive: boolea
   ]
   if (prior)
     lines.push(
-      'This machine becomes the source. Run fanout join with the new code on every other machine. Until then they trust the old key.'
+      'This machine becomes the source. Run agent-ops join with the new code on every other machine. Until then they trust the old key.'
     )
   if (interactive) {
     p.note(lines.map((s) => wrap(s)).join('\n'), 'Shared setup')
     if (!(await answer(p.confirm({ message: 'Start sharing?', initialValue: false })))) throw new Cancelled()
   } else if (!args.includes('--share'))
-    return { message: lines.join('\n') + '\nRun fanout sync init again with --share to start.', applied: false }
+    return { message: lines.join('\n') + '\nRun agent-ops sync init again with --share to start.', applied: false }
   if (prior?.role === 'receiver') await receive('now', '')
   function started(publishResult: Result, schedule: string) {
     const r = result(publishResult)
@@ -194,8 +194,8 @@ async function init(url: string | undefined, args: string[], interactive: boolea
     }
     return await locked(async () => {
       if (JSON.stringify(current()) !== JSON.stringify(prior))
-        throw new SyncError('Another setup started. Run fanout sync.')
-      if (readState('journal')) throw new SyncError('An update was interrupted. Run fanout sync now and retry.')
+        throw new SyncError('Another setup started. Run agent-ops sync.')
+      if (readState('journal')) throw new SyncError('An update was interrupted. Run agent-ops sync now and retry.')
       const previous = prior ? published() : undefined
       const setup = {
         role: 'source' as const,
@@ -256,8 +256,9 @@ function leave() {
 async function run(action: string, arg: string, auto: boolean, dropEdits: boolean) {
   const setup = current()
   if (!setup) {
-    if (!action || auto) return { message: 'Sync is off. Run fanout sync init or fanout join <code>.', role: null }
-    throw new SyncError('Sync is off. Run fanout sync init or fanout join <code>.')
+    if (!action || auto)
+      return { message: 'Sync is off. Run agent-ops sync init or agent-ops join <code>.', role: null }
+    throw new SyncError('Sync is off. Run agent-ops sync init or agent-ops join <code>.')
   }
   const { role, paused = false } = setup
   if (auto && paused) return { message: '' }
@@ -281,7 +282,7 @@ async function run(action: string, arg: string, auto: boolean, dropEdits: boolea
       if (action === 'leave') {
         const source = join(stateDir(), 'source.json')
         if (readState('journal') || (existsSync(source) && JSON.parse(readFileSync(source, 'utf8')).undo))
-          throw new SyncError('An update was interrupted. Run fanout sync now before fanout sync leave.')
+          throw new SyncError('An update was interrupted. Run agent-ops sync now before agent-ops sync leave.')
         return leave()
       }
       const paused = action === 'pause'
@@ -289,19 +290,19 @@ async function run(action: string, arg: string, auto: boolean, dropEdits: boolea
       const schedule = timer(!paused)
       return {
         paused,
-        message: paused ? 'Sync paused. Run fanout sync resume to restart.' : 'Sync runs ' + schedule + '.'
+        message: paused ? 'Sync paused. Run agent-ops sync resume to restart.' : 'Sync runs ' + schedule + '.'
       }
     })
   if (role === 'receiver') {
     if (!['now', 'take', 'keep'].includes(action))
-      throw new SyncError('This is a receiver. Run fanout sync ' + action + ' on the source.')
+      throw new SyncError('This is a receiver. Run agent-ops sync ' + action + ' on the source.')
     return receive(action, arg)
   }
   if (['take', 'keep'].includes(action))
-    throw new SyncError('This is the source. Run fanout sync ' + action + ' on a receiver.')
+    throw new SyncError('This is the source. Run agent-ops sync ' + action + ' on a receiver.')
   if (action === 'code') {
     const value = encode(published())
-    return { code: value, message: 'fanout join ' + value }
+    return { code: value, message: 'agent-ops join ' + value }
   }
   if (action === 'allow') {
     const repo = github(setup.address)
@@ -309,11 +310,11 @@ async function run(action: string, arg: string, auto: boolean, dropEdits: boolea
     try {
       key = publicKey(arg)
     } catch {
-      throw new SyncError('Invalid public key. Paste the full fanout sync allow command from the receiver.')
+      throw new SyncError('Invalid public key. Paste the full agent-ops sync allow command from the receiver.')
     }
     if (!repo || !deploy(repo, key))
       throw new SyncError(
-        'Cannot grant read access. Add the public key on the repository host, then run fanout join <code>.'
+        'Cannot grant read access. Add the public key on the repository host, then run agent-ops join <code>.'
       )
     return { message: 'Read access granted. Continue on the receiver.' }
   }
@@ -358,7 +359,7 @@ export async function sync(args: string[]) {
       (action === 'init' ? values.length > 1 : action === 'allow' ? !values.length : values.length !== expected)
     )
       throw new SyncError(
-        'Invalid sync command. Run fanout sync [init|code|now|undo|ok|allow|take|keep|pause|resume|leave].'
+        'Invalid sync command. Run agent-ops sync [init|code|now|undo|ok|allow|take|keep|pause|resume|leave].'
       )
     if (action === 'init') return init(values[0], args, interactive)
     try {

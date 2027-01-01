@@ -190,7 +190,7 @@ for (const action of ['edit', 'create', 'delete', 'full', 'unreadable'])
     try {
       const proc = run(home, action)
       if (action === 'full' || action === 'unreadable') {
-        expect(proc.stderr.toString()).toContain('fanout sync')
+        expect(proc.stderr.toString()).toContain('agent-ops sync')
         expect(readFileSync(join(home, '.agents/AGENTS.md'), 'utf8')).toBe('1')
       } else {
         expect(proc.stderr.toString()).toBe('')

@@ -37,7 +37,7 @@ test('setup, active, journal and notices reject damage without revealing it', ()
     for (const bad of ['{"private"', JSON.stringify({ ...value, private: true }), '{}', 'null', '[]']) {
       writeFileSync(path, bad)
       expect(() => readState(key)).toThrow(SyncError)
-      expect(() => readState(key)).toThrow(/^(?!.*private).*fanout sync/)
+      expect(() => readState(key)).toThrow(/^(?!.*private).*agent-ops sync/)
     }
   }
   expect(statSync(stateDir()).mode & 0o777).toBe(0o700)
@@ -92,7 +92,7 @@ test('missing flock names the program and a retry command', async () => {
   const path = process.env.PATH
   try {
     process.env.PATH = process.env.HOME
-    await expect(locked(() => 42)).rejects.toThrow(/flock.*fanout sync/)
+    await expect(locked(() => 42)).rejects.toThrow(/flock.*agent-ops sync/)
   } finally {
     process.env.PATH = path
   }

@@ -17,7 +17,7 @@ const ignored = (name: string) =>
   ['.git', 'node_modules', '__pycache__', '.venv', '.DS_Store'].includes(name) || name.endsWith('.pyc')
 
 function requireValid(ok: unknown): asserts ok {
-  if (!ok) throw new SyncError('Invalid setup manifest or item path. Check fanout sync on the source.')
+  if (!ok) throw new SyncError('Invalid setup manifest or item path. Check agent-ops sync on the source.')
 }
 
 function safe(name: string) {
@@ -231,7 +231,7 @@ export function scan(home = homeDir(), sourceCatalog: boolean | string = true, p
   try {
     root = realpathSync(home)
   } catch {
-    throw new SyncError('Cannot read the home folder. Check HOME and run fanout sync now.')
+    throw new SyncError('Cannot read the home folder. Check HOME and run agent-ops sync now.')
   }
   const privatePath = home === homeDir() ? privateCatalogPath() : join(home, '.config/agent-ops/catalog.csv')
   const catalog =
@@ -241,7 +241,7 @@ export function scan(home = homeDir(), sourceCatalog: boolean | string = true, p
     const info = lstatSync(path, { throwIfNoEntry: false })
     if (!info) return Buffer.alloc(0)
     if (!info.isFile() || info.size > fileLimit)
-      throw new SyncError('Cannot read local.md. Check the file and run fanout sync now.')
+      throw new SyncError('Cannot read local.md. Check the file and run agent-ops sync now.')
     return readFileSync(inside(path))
   }
   let total = 0,
@@ -410,7 +410,7 @@ export function scan(home = homeDir(), sourceCatalog: boolean | string = true, p
         result.set(name, readers.get(join(id, name))!())
       }
     } catch {
-      throw new SyncError('Source changed or unreadable. Run fanout sync now.')
+      throw new SyncError('Source changed or unreadable. Run agent-ops sync now.')
     }
     return result
   }

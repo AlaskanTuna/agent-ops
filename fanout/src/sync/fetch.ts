@@ -6,12 +6,12 @@ import { verify } from './trust'
 import { SyncError, type Manifest, type ReadFiles, type SharedFile } from './types'
 
 function fail(reason: string): never {
-  throw new SyncError(reason + '. Check fanout sync on the source, then run fanout sync now.')
+  throw new SyncError(reason + '. Check agent-ops sync on the source, then run agent-ops sync now.')
 }
 
 /** `setup` is a proposed one while joining, before anything is saved. */
 export async function fetchSetup(folders: Folders, setup = readState('setup')) {
-  if (setup?.role !== 'receiver') throw new SyncError('Missing receiver setup. Run fanout join <code>.')
+  if (setup?.role !== 'receiver') throw new SyncError('Missing receiver setup. Run agent-ops join <code>.')
   const repo = new Repo({ ...folders, address: setup.address })
   const head = repo.fetch()
   if (!head) fail('Missing remote setup')

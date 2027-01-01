@@ -431,7 +431,7 @@ test('older fetched revision reports a restored backup even with a pending push'
   )
   git(setup.address, 'update-ref', 'refs/heads/main', first.head)
   write(doc, 'third')
-  await expect(publish(opts)).rejects.toThrow(/older.*backup.*fanout sync/i)
+  await expect(publish(opts)).rejects.toThrow(/older.*backup.*agent-ops sync/i)
 })
 
 test('setup.json can reach five MB but cannot exceed it', async () => {
@@ -577,7 +577,7 @@ for (const action of ['before', 'after', 'edit', 'create'])
         env: { ...process.env, ACTION: action }
       })
       if (action === 'edit' || action === 'create') {
-        expect(proc.stderr.toString()).toContain('fanout sync')
+        expect(proc.stderr.toString()).toContain('agent-ops sync')
         expect(readFileSync(join(home, doc), 'utf8')).toBe('concurrent')
       } else {
         expect(proc.signalCode).toBe('SIGKILL')
@@ -595,7 +595,7 @@ test('publish refuses an oversized manifest before it reaches the repository', a
   const prefix = skill + '/' + ('d'.repeat(225) + '/').repeat(8)
   write(skill + '/SKILL.md', 'large names')
   for (let n = 0; n < 2800; n++) write(prefix + n, 'x')
-  await expect(publish(opts)).rejects.toThrow(/5 MB.*fanout sync/)
+  await expect(publish(opts)).rejects.toThrow(/5 MB.*agent-ops sync/)
   expect(git(setup.address, 'for-each-ref')).toBe('')
 }, 30000)
 
@@ -750,3 +750,52 @@ test('undo leaves a dropped setting alone without sharing it again on the next s
   expect((await publish(opts)).state).toBe('published')
   expect((await remote()).items['.config/agent-ops/settings.shared.json']).toBeDefined()
 })
+
+test('an emptied document and a folder in its place are held, not shared', async () => {
+  const { opts, remote } = fixture()
+  write(held, 'text')
+  await publish(opts)
+  const before = (await remote()).items
+  write(held, '')
+  expect((await publish(opts)).held[held]?.rule).toBe('empty file')
+  expect((await remote()).items).toEqual(before)
+  rmSync(join(home, held))
+  mkdirSync(join(home, held))
+  expect((await publish(opts)).removed).toEqual([])
+  expect((await remote()).items).toEqual(before)
+  rmSync(join(home, held), { recursive: true })
+  write(held, '')
+  await publish(opts)
+  expect((await accept(held, opts)).state).toBe('published')
+  expect((await remote()).items[held]).not.toEqual(before[held])
+}, 15000)
+
+test('files changed by hand in the repository are put back, and other files there stay', async () => {
+  const { opts, remote, reader } = fixture()
+  await publish(opts)
+  const address = join(home, 'remote.git')
+  const git = (...args: string[]) =>
+    Bun.spawnSync(['git', '-c', 'user.name=t', '-c', 'user.email=t', '-C', join(home, 'clone'), ...args], { cwd: home })
+  function tamper(name: string) {
+    Bun.spawnSync(['git', 'clone', '-q', address, join(home, 'clone')], { cwd: home })
+    writeFileSync(join(home, 'clone', name), 'by hand')
+    git('add', '-A')
+    git('commit', '-qm', 'by hand')
+    expect(git('push', '-q', 'origin', 'HEAD:main').success).toBeTrue()
+    rmSync(join(home, 'clone'), { recursive: true })
+  }
+  const blob = async (name: string) => (await reader.blobs(reader.fetch()!, [name]))[0].toString()
+  const original = await blob('setup/' + doc)
+  const { revision } = await remote()
+  tamper('README.md')
+  tamper('setup/' + doc)
+  expect(await blob('setup/' + doc)).toBe('by hand')
+  expect((await publish(opts)).state).toBe('current')
+  expect(await blob('setup/' + doc)).toBe(original)
+  expect(await blob('README.md')).toBe('by hand')
+  expect((await remote()).revision).toBe(revision)
+  tamper('setup/' + doc)
+  write(held, 'new')
+  expect((await publish(opts)).state).toBe('published')
+  expect(await blob('setup/' + doc)).toBe(original)
+}, 20000)

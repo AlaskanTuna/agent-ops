@@ -55,7 +55,7 @@ test('signature comes before parsing, then setup, key and the join revision and 
   push(bad, [], Buffer.alloc(0), sign(key, bytes(base)))
   await expect(fetchSetup(folders)).rejects.toThrow(/signature/i)
   push(bad)
-  await expect(fetchSetup(folders)).rejects.toThrow(/^(?!.*private).*manifest.*fanout/i)
+  await expect(fetchSetup(folders)).rejects.toThrow(/^(?!.*private).*manifest.*agent-ops/i)
   for (const change of [{ setup: 'two' }, { key: 1 }, { key: 3 }, { revision: 2 }]) {
     push(bytes({ ...base, ...change }))
     await expect(fetchSetup(folders)).rejects.toThrow(SyncError)
@@ -94,7 +94,7 @@ test('missing or changed blobs never advance seen', async () => {
   for (const blobs of [[], [doc]]) {
     push(data, blobs, Buffer.from('private'))
     const fetched = await fetchSetup(folders)
-    await expect(sync.apply(fetched.manifest, fetched.read)).rejects.toThrow(/^(?!.*private).*fanout sync/)
+    await expect(sync.apply(fetched.manifest, fetched.read)).rejects.toThrow(/^(?!.*private).*agent-ops sync/)
     expect(readState('seen')).toBeUndefined()
   }
 })

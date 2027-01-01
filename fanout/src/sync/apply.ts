@@ -62,7 +62,7 @@ export interface Result {
 const MB = 1024 ** 2
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false })
 const target = (id: string) => join(homeDir(), id)
-const failure = (why: string) => new SyncError(why + '. Check the files and retry fanout sync now.')
+const failure = (why: string) => new SyncError(why + '. Check the files and retry agent-ops sync now.')
 
 async function safe<T>(work: () => Promise<T>): Promise<T> {
   try {

@@ -88,7 +88,7 @@ const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 const hash = (item?: Item) => (item ? itemHash(item) : '')
 const settingsHash = (item?: Item) => (item?.kind === 'file' ? item.files[''].sha256 : '')
 function stop(reason: string): never {
-  throw new SyncError(reason + '. Check fanout sync on the source, then run fanout sync now.')
+  throw new SyncError(reason + '. Check agent-ops sync on the source, then run agent-ops sync now.')
 }
 
 function context(options: Source) {
@@ -193,6 +193,8 @@ async function fetchSource(ctx: Context) {
       record(ctx, m, { commit: head, revision: m.revision, hash }, remote.publicKey)
       return head
     }
+    // Same signed setup, other files: someone changed the repository by hand. Put the published files back on top.
+    if (head !== active.commit) return repo.restore(head, active.commit!)
   }
   if (active.pending) {
     delete active.pending
@@ -319,6 +321,13 @@ async function run(options: Source, approve?: string): Promise<Result> {
   }
   const pendingRemovals: string[] = []
   for (const id of changed) {
+    const digest = hash(items[id])
+    if (settingsHash(items[id]) !== manifestHash(new Uint8Array()) || !old[id]) continue
+    if (active.accepted?.[id] === digest) continue
+    held[id] = { rule: 'empty file', file: id, hash: digest }
+    retain(id)
+  }
+  for (const id of changed) {
     const prior = active.secrets?.[id] ?? previous[id]
     if (prior?.rule === 'possible secret' && prior.hash === hash(items[id]) && active.accepted?.[id] !== prior.hash) {
       held[id] = prior
@@ -403,7 +412,24 @@ async function run(options: Source, approve?: string): Promise<Result> {
     if (active.manifest) return result('current')
   }
   const initial = unchanged()
-  if (initial) return initial
+  if (initial) {
+    if (now && active.manifest) {
+      const fixed = fetched
+        ? head
+        : await fetchSource(ctx).catch((error) => {
+            // Nothing to share also works offline.
+            if (!/^Git (fetch|ls-remote) failed/.test(error.message)) throw error
+            return undefined
+          })
+      if (fixed && fixed !== active.commit) {
+        ctx.repo.push(fixed)
+        ctx.repo.pin('current', fixed)
+        active.commit = fixed
+        save()
+      }
+    }
+    return initial
+  }
   const folder = snapshot(state)
   try {
     for (const id of changed) {
@@ -553,7 +579,9 @@ async function restore(options: Folders, dropEdits: boolean) {
     hash(local.items[settingsId]) !== hash(current.items[settingsId]) &&
     active.localSettings !== settingsHash(local.items[settingsId])
   )
-    throw new SyncError('Unpublished settings edit blocks undo. Run fanout sync now or fanout sync undo --drop-edits.')
+    throw new SyncError(
+      'Unpublished settings edit blocks undo. Run agent-ops sync now or agent-ops sync undo --drop-edits.'
+    )
   // Items that were never shared, such as a held skill, are not part of an undo.
   const moves = new Set<string>()
   for (const id of ids) {
@@ -562,10 +590,12 @@ async function restore(options: Folders, dropEdits: boolean) {
     if (!local.items[id] && present(file) && !local.logins[id] && local.omitted[id] !== privateOnly)
       stop('Unreadable item blocks undo')
     if (!dropEdits && (local.logins[id] || actual !== hash(current.items[id])))
-      throw new SyncError('Unpublished edit blocks undo. Run fanout sync now or fanout sync undo --drop-edits.')
+      throw new SyncError('Unpublished edit blocks undo. Run agent-ops sync now or agent-ops sync undo --drop-edits.')
     if (local.logins[id] || actual !== hash(manifest.items[id])) {
       if (!dropEdits && before.get(id)?.extra)
-        throw new SyncError('Skill has excluded files. Run fanout sync undo --drop-edits to back up the whole folder.')
+        throw new SyncError(
+          'Skill has excluded files. Run agent-ops sync undo --drop-edits to back up the whole folder.'
+        )
       moves.add(id)
     }
   }

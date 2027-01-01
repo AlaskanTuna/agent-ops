@@ -136,11 +136,11 @@ function replace(from: string, to: string) {
 
 function load() {
   try {
-    return JSON.parse(read('state.json'))
-  } catch {
-    // Missing, or emptied by a power cut. update.sh starts again from the same values.
-    return { pending: '', highest: '', hash: '', auto: false, failed: [] as string[] }
-  }
+    const state = JSON.parse(read('state.json'))
+    if (Array.isArray(state?.failed)) return state
+  } catch {}
+  // Missing, damaged, or emptied by a power cut. update.sh starts again from the same values.
+  return { pending: '', highest: '', hash: '', auto: false, failed: [] as string[] }
 }
 
 // v0.2.5 runs the new program only for self-check, once before and once after switching.
@@ -150,7 +150,10 @@ export function finishUpgrade() {
 
 function repairLinks(silent: boolean) {
   const message = run(['sh', '-c', recovery, 'update.sh', 'links']).trim()
-  if (message) fs.writeFileSync('link-notice', message)
+  const shown = fs.existsSync('link-shown') ? read('link-shown') : ''
+  // The hourly check says it once. An update by hand always does.
+  if (message && (!silent || message !== shown)) fs.writeFileSync('link-notice', message)
+  fs.writeFileSync('link-shown', message)
   if (!silent) showLinkNotice()
 }
 
