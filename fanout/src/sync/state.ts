@@ -9,7 +9,6 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
-  statSync,
   unlinkSync
 } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
@@ -18,21 +17,29 @@ import { readStartTicks } from '../exec'
 import { isStale } from '../lease'
 import { homeDir } from '../paths'
 import { scrubNote } from '../scrub'
+import { encode, type JoinCode } from './code'
+import { checkManifest, itemKind } from './items'
+import { address } from './repo'
 import { SyncError, type Manifest } from './types'
+
+type Revision = Pick<JoinCode, 'revision' | 'hash'>
 
 export interface Setup {
   role: 'source' | 'receiver'
-  repository: string
+  address: string
   setup: string
   publicKey: string
   key: number
   paused?: boolean
+  joined?: Revision
+  previous?: JoinCode
 }
 
 export interface Active {
   transaction: string
   manifest: Manifest
   last: Record<string, string>
+  owned: string[]
   kept: string[]
   held: string[]
 }
@@ -41,15 +48,18 @@ export interface Step {
   id: string
   before: string | null
   after: string | null
+  whole?: boolean
 }
 
 export interface Journal {
+  hash?: string
   active: Active
   steps: Step[]
 }
 
 interface State {
   setup: Setup
+  seen: Record<string, Record<number, Revision>>
   active: Active
   journal: Journal
   notice: { messages: string[] }
@@ -80,101 +90,83 @@ function distinct(paths: string[]): boolean {
   return true
 }
 
-function manifestOk(v: unknown): v is Manifest {
-  if (
-    !fields(v, 'items key revision schema setup') ||
-    v.schema !== 1 ||
-    !positive(v.key) ||
-    !positive(v.revision) ||
-    !text(v.setup) ||
-    !object(v.items) ||
-    !distinct(Object.keys(v.items))
-  )
-    return false
-  const items = v.items
-  let count = 0
-  for (const [id, item] of Object.entries(items)) {
-    if (!path(id) || !object(item)) return false
-    if (item.kind === 'link') {
-      if (!fields(item, 'kind to') || !path(item.to) || !Object.hasOwn(items, item.to)) return false
-      count++
-    } else {
-      if (!fields(item, 'files kind') || !object(item.files)) return false
-      const names = Object.keys(item.files)
-      if (item.kind === 'skill') {
-        if (!names.includes('SKILL.md') || !names.every(path) || !distinct(names)) return false
-      } else if (item.kind !== 'file' || names.length !== 1 || names[0] !== '') return false
-      for (const file of Object.values(item.files)) {
-        if (!fields(file, 'mode sha256') || !digest(file.sha256) || (file.mode !== 0o644 && file.mode !== 0o755))
-          return false
-      }
-      count += names.length
-    }
-    if (count > 10000) return false
-  }
-  const done = new Set<string>()
-  for (let id of Object.keys(items)) {
-    const chain = new Set<string>()
-    while (!done.has(id)) {
-      if (chain.has(id)) return false
-      chain.add(id)
-      const item = items[id] as Manifest['items'][string]
-      if (item.kind !== 'link') break
-      id = item.to
-    }
-    for (const name of chain) done.add(name)
-  }
-  return true
+function revisionOk(v: unknown) {
+  return fields(v, 'hash revision') && digest(v.hash) && positive(v.revision)
 }
 
-export function checkManifest(value: unknown): asserts value is Manifest {
-  if (!manifestOk(value)) throw new SyncError('Invalid sync manifest. Check the source and run fanout sync now.')
-}
+const setupId = (v: unknown) => typeof v === 'string' && /^[\w-]{1,128}$/.test(v)
 
 function activeOk(v: unknown): v is Active {
   if (
-    !fields(v, 'held kept last manifest transaction') ||
+    !fields(v, 'held kept last manifest owned transaction') ||
     !transaction(v.transaction) ||
-    !manifestOk(v.manifest) ||
+    !Array.isArray(v.owned) ||
     !object(v.last) ||
     !Array.isArray(v.kept) ||
     !Array.isArray(v.held)
   )
     return false
-  const items = v.manifest.items
+  const items = checkManifest(v.manifest).items
   const ids = [...v.kept, ...v.held]
+  const last = v.last
+  const known = (id: string) =>
+    Object.hasOwn(items, id) || (ids.includes(id) && !!itemKind(id) && Object.hasOwn(last, id))
   return (
+    v.owned.every((id) => path(id) && Object.hasOwn(items, id)) &&
     new Set(ids).size === ids.length &&
-    ids.every((id) => path(id) && Object.hasOwn(items, id)) &&
-    Object.entries(v.last).every(([id, hash]) => Object.hasOwn(items, id) && digest(hash))
+    ids.every((id) => path(id) && known(id)) &&
+    Object.entries(v.last).every(([id, hash]) => known(id) && digest(hash))
   )
 }
 
 function valid(key: keyof State, v: unknown): boolean {
   switch (key) {
-    case 'setup':
+    case 'setup': {
+      if (!object(v)) return false
+      const { paused, joined, previous, ...base } = v
       return (
-        (fields(v, 'key publicKey repository role setup') ||
-          (fields(v, 'key paused publicKey repository role setup') && typeof v.paused === 'boolean')) &&
-        (v.role === 'receiver' || v.role === 'source') &&
-        text(v.repository) &&
-        !/:\/\/[^/]*:[^/]*@/.test(v.repository) &&
-        text(v.publicKey) &&
-        text(v.setup) &&
-        positive(v.key)
+        fields(base, 'address key publicKey role setup') &&
+        (base.role === 'receiver' || base.role === 'source') &&
+        !!address(base.address) &&
+        text(base.publicKey) &&
+        setupId(base.setup) &&
+        positive(base.key) &&
+        (paused === undefined || typeof paused === 'boolean') &&
+        (joined === undefined || revisionOk(joined)) &&
+        (previous === undefined || (base.role === 'source' && !!encode(previous as JoinCode)))
+      )
+    }
+    case 'seen':
+      return (
+        object(v) &&
+        Object.entries(v).every(
+          ([id, keys]) =>
+            setupId(id) &&
+            object(keys) &&
+            Object.entries(keys).every(
+              ([key, value]) => positive(Number(key)) && String(Number(key)) === key && revisionOk(value)
+            )
+        )
       )
     case 'notice':
       return fields(v, 'messages') && Array.isArray(v.messages) && v.messages.every(text)
     case 'active':
       return activeOk(v)
     case 'journal': {
-      if (!fields(v, 'active steps') || !activeOk(v.active) || !Array.isArray(v.steps)) return false
+      if (
+        !(fields(v, 'active steps') || (fields(v, 'active hash steps') && digest(v.hash))) ||
+        !activeOk(v.active) ||
+        !Array.isArray(v.steps)
+      )
+        return false
       const { last, manifest } = v.active
       return (
         v.steps.every(
           (s) =>
-            fields(s, 'after before id') &&
+            (fields(s, 'after before id') ||
+              (fields(s, 'after before id whole') && s.whole === true && s.before !== null)) &&
             path(s.id) &&
+            !!itemKind(s.id) &&
             (s.before === null || digest(s.before)) &&
             s.before !== s.after &&
             (s.after === null ? !Object.hasOwn(manifest.items, s.id) : digest(s.after) && last[s.id] === s.after)
@@ -195,10 +187,6 @@ export function flush(dir: string) {
 
 export function ensureDir(dir: string) {
   if (dir === homeDir() || lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return
-  if (statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
-    checkInside(dir)
-    return
-  }
   ensureDir(dirname(dir))
   mkdirSync(dir, { mode: 0o700 })
   flush(dirname(dir))
@@ -218,10 +206,9 @@ export function checkParent(file: string, allowBlocked = false) {
     parent = join(parent, part)
     const entry = lstatSync(parent, { throwIfNoEntry: false })
     if (!entry) break
-    if (entry.isSymbolicLink()) checkInside(parent)
-    if (!entry.isDirectory() && !statSync(parent).isDirectory()) {
+    if (!entry.isDirectory()) {
       if (allowBlocked) return false
-      throw Error()
+      throw new SyncError('Parent folder is a link or not a directory. Fix it and run fanout sync now.')
     }
   }
   return true
@@ -259,14 +246,46 @@ export function writeState<K extends keyof State>(key: K, value: State[K]) {
   }
 }
 
+function checkedSeen(
+  { setup, key, revision }: Pick<Manifest, 'setup' | 'key' | 'revision'>,
+  hash: string,
+  joined?: Revision
+) {
+  const seen = readState('seen') ?? {}
+  const keys = Object.hasOwn(seen, setup) ? seen[setup] : {}
+  for (const prior of [joined, keys[key]]) {
+    if (!prior) continue
+    if (revision < prior.revision) throw new SyncError('Older sync revision. Check fanout sync on the source.')
+    if (revision === prior.revision && hash !== prior.hash)
+      throw new SyncError('Conflicting manifest hash for this revision. Check fanout sync on the source.')
+  }
+  return { seen, keys }
+}
+
+export function checkRevision(manifest: Manifest, hash: string, setup: Setup | undefined) {
+  if (setup?.role !== 'receiver' || manifest.setup !== setup.setup)
+    throw new SyncError('Different setup ID. Check fanout sync on the source.')
+  if (manifest.key !== setup.key)
+    throw new SyncError('Different signing key number. Run fanout sync code on the source.')
+  checkedSeen(manifest, hash, setup.joined)
+}
+
+export function recordSeen(setup: string, key: number, revision: number, hash: string) {
+  const { seen, keys } = checkedSeen({ setup, key, revision }, hash)
+  const prior = keys[key]
+  if (prior?.revision !== revision) writeState('seen', { ...seen, [setup]: { ...keys, [key]: { revision, hash } } })
+}
+
 export async function locked<T>(work: () => Promise<T> | T): Promise<T> {
   let fd: number | undefined
+  const flock = Bun.which('flock', { PATH: process.env.PATH })
+  if (!flock) throw new SyncError('Cannot lock sync. Install flock and run fanout sync now.')
   const lock = join(stateDir(), 'lock')
   try {
     prepare()
     fd = openSync(stateDir(), 'r')
     // Serialize stale-owner removal too. The kernel drops this lock on exit.
-    if (Bun.spawnSync(['flock', '-n', '0'], { stdin: fd }).exitCode !== 0) throw Error()
+    if (Bun.spawnSync([flock, '-n', '0'], { stdin: fd }).exitCode !== 0) throw Error()
     let owner
     try {
       owner = JSON.parse(readFileSync(lock, 'utf8'))

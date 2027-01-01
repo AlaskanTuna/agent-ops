@@ -40,6 +40,10 @@ for(const key of ['writeFileSync','renameSync','unlinkSync','rmSync','rmdirSync'
   }
 }
 if(action==='full') wrapped.statfsSync=(p)=>armed?{bsize:4096,bavail:8192}:real.statfsSync(p)
+if(action==='unreadable') wrapped.openSync=(path,...args)=>{
+  if(armed && path.includes('/.agents/.agent-ops-old-')) throw Error('cannot read')
+  return real.openSync(path,...args)
+}
 mock.module('node:fs',()=>wrapped)
 const original={...ffi}
 mock.module('bun:ffi',()=>({...original,dlopen(...args){
@@ -97,7 +101,7 @@ test('deleting a newly installed file before the first active record survives re
       manifest,
       async (_, names) => new Map(names.map((name) => [name, Buffer.from('2')]))
     )
-    expect(result.held).toContain('.agents/AGENTS.md')
+    expect(result.held).toContainEqual({ id: '.agents/AGENTS.md', reason: expect.any(String) })
     expect(existsSync(doc)).toBe(false)
   } finally {
     process.env.HOME = original
@@ -146,19 +150,20 @@ for (const mode of ['apply', 'resume'])
     60000
   )
 
-for (const action of ['edit', 'create', 'delete', 'full'])
+for (const action of ['edit', 'create', 'delete', 'full', 'unreadable'])
   test('race at switch or disk failure: ' + action, () => {
     const home = mkdtempSync(join(tmpdir(), 'sync-race-'))
     try {
       const proc = run(home, action)
-      if (action === 'full') {
+      if (action === 'full' || action === 'unreadable') {
         expect(proc.stderr.toString()).toContain('fanout sync')
         expect(readFileSync(join(home, '.agents/AGENTS.md'), 'utf8')).toBe('1')
       } else {
         expect(proc.stderr.toString()).toBe('')
         const id = action === 'delete' ? '.agents/docs/gone.md' : '.agents/AGENTS.md'
         expect(readFileSync(join(home, id), 'utf8')).toBe('user')
-        if (action !== 'delete') expect(JSON.parse(proc.stdout.toString()).result.held).toContain(id)
+        if (action !== 'delete')
+          expect(JSON.parse(proc.stdout.toString()).result.held).toContainEqual({ id, reason: expect.any(String) })
       }
     } finally {
       rmSync(home, { recursive: true, force: true })

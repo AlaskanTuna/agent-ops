@@ -32,7 +32,7 @@ test('shared restrictions apply before private rows and wildcards, with safe fal
     }
     const original = load()
     expect(original.rows).toHaveLength(2)
-    expect(original.warnings.join()).toContain('catalog.shared.csv')
+    expect(original.warnings.join()).not.toContain('catalog.shared.csv')
     for (const bad of ['harness,model,tier\nx,a,0', 'bad', 'harness,model,note\nx,b,"secret']) {
       writeFileSync(shared, bad)
       const damaged = load()

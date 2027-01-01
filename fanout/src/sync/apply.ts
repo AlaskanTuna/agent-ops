@@ -17,18 +17,20 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homeDir } from '../paths'
-import { diskHash, itemHash, sha256 } from './hash'
+import { checkManifest, itemHash, itemKind } from './items'
+import { diskHash, sha256 } from './hash'
 import { render } from './render'
 import {
   backups,
   checkInside,
-  checkManifest,
   checkParent,
+  checkRevision,
   ensureDir,
   flush,
   locked,
   pruneBackups,
   readState,
+  recordSeen,
   stateDir,
   writeState,
   type Active,
@@ -42,12 +44,13 @@ export type Choices = Record<string, 'take' | 'keep'>
 export interface Preview {
   id: string
   state: 'equal' | 'write' | 'held' | 'remove' | 'forget' | 'waiting'
+  reason?: string
   local?: string
   incoming?: string
 }
 export interface Result {
   applied: string[]
-  held: string[]
+  held: { id: string; reason: string }[]
   waiting: string[]
 }
 
@@ -70,7 +73,7 @@ async function safe<T>(work: () => Promise<T>): Promise<T> {
 
 function notes() {
   const path = target('.config/agent-ops/local.md')
-  checkParent(path)
+  if (!checkParent(path, true)) return Buffer.alloc(0)
   const s = stat(path)
   if (!s) return Buffer.alloc(0)
   if (!s.isFile() || s.size > 20 * MB) throw failure('Cannot read local.md')
@@ -130,11 +133,15 @@ async function contents(
   local: Buffer,
   visit: (name: string, data: Buffer, mode: Mode) => void
 ) {
+  let files
+  try {
+    files = await read(id, Object.keys(item.files))
+  } catch (error) {
+    if (error instanceof SyncError) throw error
+    throw failure('Cannot read sync item')
+  }
   for (const [name, info] of Object.entries(item.files)) {
-    let data
-    try {
-      data = (await read(id, [name])).get(name)
-    } catch {}
+    const data = files.get(name)
     if (!Buffer.isBuffer(data) || data.length > 20 * MB || sha256(data) !== info.sha256)
       throw failure('Missing, oversized or changed sync file')
     visit(name, item.kind === 'file' ? render(id, data, homeDir(), local) : data, info.mode)
@@ -152,28 +159,38 @@ async function inspect(
   checkManifest(m)
   const previous = readState('active')
   const local = notes()
-  const ids = new Set(only ? [only] : [...Object.keys(m.items), ...Object.keys(previous?.manifest.items ?? {})])
+  const ids = new Set(
+    only
+      ? [only]
+      : [...Object.keys(m.items), ...Object.keys(previous?.manifest.items ?? {}), ...Object.keys(previous?.last ?? {})]
+  )
   const rows: Preview[] = []
   const steps: Step[] = []
   const last = { ...previous?.last }
+  const owned = new Set(previous?.owned)
   let size = 0
   for (const id of ids) {
     const item = m.items[id]
     const prior = previous?.manifest.items[id]
-    if (!allowed(id, (item ?? prior!).kind)) throw failure('Disallowed sync path')
+    if (!allowed(id, item?.kind ?? prior?.kind ?? itemKind(id))) throw failure('Disallowed sync path')
     const file = target(id)
-    if (!checkParent(file, true)) {
-      rows.push({ id, state: item ? 'held' : 'forget' })
-      if (!item) delete last[id]
+    if (!item && (owned.delete(id) || previous?.kept.includes(id))) {
+      rows.push({ id, state: 'forget' })
+      delete last[id]
       continue
     }
-    const before = diskHash(file, item, prior)
+    if (!checkParent(file, true) || (item?.kind === 'link' && !checkParent(target(item.to), true))) {
+      if (item || last[id]) rows.push({ id, state: 'held', reason: 'Parent folder is a link or not a directory' })
+      continue
+    }
+    const { hash: before, extra } = diskHash(file, item, prior)
+    const take = choices[id] === 'take'
     let after: string | null = null
     const row: Preview = { id, state: 'held' }
     if (item) {
       after = itemHash(item)
       if (item.kind === 'link') checkLink(m, item, allowed)
-      else
+      else if (item.kind === 'file' || before !== after)
         await contents(id, item, read, local, (name, data, mode) => {
           size += data.length
           if (size > 400 * MB) throw failure('Setup exceeds 400 MB')
@@ -186,22 +203,25 @@ async function inspect(
           }
         })
       if (choices[id] === 'keep' || (!choices[id] && previous?.kept.includes(id))) row.state = 'waiting'
-      else if (before === after) row.state = 'equal'
-      else if (
-        choices[id] === 'take' ||
-        before === last[id] ||
-        (before === null && !last[id] && !previous?.held.includes(id))
-      )
+      else if (before === after) {
+        row.state = 'equal'
+        if (!previous) owned.add(id)
+      } else if (take || before === last[id] || (before === null && !last[id] && !previous?.held.includes(id)))
         row.state = 'write'
+      if (extra && !take && row.state === 'write') row.state = 'held'
       if (row.state === 'equal' || row.state === 'write') last[id] = after
     } else {
-      row.state = before && before === last[id] && !previous?.kept.includes(id) ? 'remove' : 'forget'
-      delete last[id]
+      if (!before || (!take && before !== last[id])) row.state = 'forget'
+      else if (take || !extra) row.state = 'remove'
+      if (row.state !== 'held') delete last[id]
     }
-    if (row.state === 'write' || row.state === 'remove') steps.push({ id, before, after })
+    if (row.state === 'held')
+      row.reason = extra ? 'Skill contains excluded files' : before ? 'Local version differs' : 'Deleted locally'
+    if (row.state === 'write' || row.state === 'remove')
+      steps.push({ id, before, after, ...(extra && { whole: true }) })
     rows.push(row)
   }
-  return { rows, steps, last, local, size, previous }
+  return { rows, steps, last, owned: [...owned], local, size, previous }
 }
 
 async function stageItem(active: Active, id: string, read: ReadFiles, local: Buffer) {
@@ -228,28 +248,33 @@ function checkLink(manifest: Manifest, item: Extract<Item, { kind: 'link' }>, al
   if (stat(path)?.isSymbolicLink()) checkInside(path)
 }
 
-function settle(active: Active, { id, before, after }: Step, allowed: Allowed, previous?: Active): boolean {
+function settle(active: Active, { id, before, after, whole }: Step, allowed: Allowed, previous?: Active): boolean {
   const { file, old, stage } = paths(active, id)
   const item = active.manifest.items[id]
   if (item?.kind === 'link') checkLink(active.manifest, item, allowed)
   const prior = previous?.manifest.items[id]
-  const now = () => diskHash(file, item, prior)
-  if (now() === after && (!stat(old) || after !== null)) return true
-  const ready = after === null || diskHash(stage, item) === after
+  const now = diskHash(file, item, prior).hash
+  if (now === after && (!stat(old) || after !== null)) return true
+  const staged = diskHash(stage, item)
+  const ready = after === null || (staged.hash === after && !staged.extra)
   if (before === null) {
     if (!ready || stat(file)) return false
     // An empty old directory records absence. A consumed stage then means a local deletion.
     ensureDir(old)
     return move(stage, file)
   }
-  if (ready && !stat(old) && now() === before) move(file, old)
-  if (stat(file)) return now() === after
-  if (stat(old) && (!ready || diskHash(old, item, prior) !== before)) {
-    if (stat(stage) || ready) move(old, file)
-    return false
+  if (!stat(old) && (!ready || now !== before || !move(file, old))) return false
+  if (stat(file)) return false
+  if (!ready && !stat(stage)) return false
+  try {
+    const moved = diskHash(old, item, prior)
+    if (ready && moved.hash === before && (!moved.extra || whole)) return after === null || move(stage, file)
+  } catch (error) {
+    move(old, file)
+    throw error
   }
-  if (!ready || !stat(old)) return false
-  return after === null || move(stage, file)
+  move(old, file)
+  return false
 }
 
 function commit(journal: Journal, previous: Active | undefined, applied: string[]) {
@@ -265,14 +290,18 @@ function commit(journal: Journal, previous: Active | undefined, applied: string[
     }
     writeState('active', active)
   }
-  for (const { id, before } of steps) {
+  if (journal.hash) {
+    const { setup, key, revision } = active.manifest
+    recordSeen(setup, key, revision, journal.hash)
+  }
+  for (const { id, before, whole } of steps) {
     const { stage, old, copy } = paths(active, id)
     if (before === null && stat(old)) {
       rmdirSync(old)
       flush(dirname(old))
     } else if (stat(old)) {
       // Keep the original inode too. An editor may still have it open.
-      const saved = join(dirname(copy), '.moved-' + sha256(id))
+      const saved = whole ? copy : join(dirname(copy), '.moved-' + sha256(id))
       checkParent(saved)
       if (!move(old, saved)) throw failure('Cannot save old sync item')
     }
@@ -284,6 +313,10 @@ function commit(journal: Journal, previous: Active | undefined, applied: string[
   unlinkSync(join(stateDir(), 'journal.json'))
   flush(stateDir())
   pruneBackups()
+}
+
+const missingReader: ReadFiles = async () => {
+  throw failure('Missing sync repository reader')
 }
 
 export function receiver(allowed: Allowed, readHeld?: ReadFiles) {
@@ -304,8 +337,15 @@ export function receiver(allowed: Allowed, readHeld?: ReadFiles) {
     commit(journal, previous, applied)
   }
 
-  async function run(m: Manifest, read: ReadFiles, choices: Choices, only?: string): Promise<Result> {
-    const { rows, steps, last, local, size, previous } = await inspect(m, read, allowed, choices, false, only)
+  async function run(
+    m: Manifest,
+    read: ReadFiles & { manifestHash?: string },
+    choices: Choices,
+    only?: string
+  ): Promise<Result> {
+    const hash = only ? undefined : read.manifestHash
+    if (hash) checkRevision(m, hash, readState('setup'))
+    const { rows, steps, last, owned, local, size, previous } = await inspect(m, read, allowed, choices, false, only)
     const disk = statfsSync(stateDir())
     if (disk.bavail * disk.bsize < 2 * size + 32 * MB) throw failure('Insufficient free space')
     const transaction = String(
@@ -317,20 +357,28 @@ export function receiver(allowed: Allowed, readHeld?: ReadFiles) {
       if (row.state === 'held') held.push(row.id)
       if (row.state === 'waiting') kept.push(row.id)
     }
-    const active: Active = { transaction, manifest: m, last, held, kept }
-    for (const { id, before } of steps) {
+    const active: Active = { transaction, manifest: m, last, held, kept, owned }
+    for (const { id, before, whole } of steps) {
       const { file, stage, old, copy } = paths(active, id)
       if (stat(stage) || stat(old)) throw failure('Occupied staging path')
-      if (before !== null) backup(file, copy)
+      checkParent(copy)
+      if (whole) ensureDir(dirname(copy))
+      else if (before !== null) backup(file, copy)
     }
-    writeState('journal', { active, steps })
+    const journal = { active, steps, ...(hash && { hash }) }
+    writeState('journal', journal)
     const applied: string[] = []
     for (const step of steps) {
       await stageItem(active, step.id, read, local)
       if (settle(active, step, allowed, previous)) applied.push(step.id)
     }
-    commit({ active, steps }, previous, applied)
-    return { applied, held, waiting: kept }
+    commit(journal, previous, applied)
+    const reasons = new Map(rows.map((row) => [row.id, row.reason]))
+    return {
+      applied,
+      held: held.map((id) => ({ id, reason: reasons.get(id) ?? 'Local version changed during sync' })),
+      waiting: kept
+    }
   }
 
   const exclusive = <T>(work: () => Promise<T> | T) =>
@@ -340,23 +388,24 @@ export function receiver(allowed: Allowed, readHeld?: ReadFiles) {
         return work()
       })
     )
-  function pending(id: string) {
+  function pending(id: string, deleted = false) {
     const active = readState('active')
-    if (!active || !(active.held.includes(id) || active.kept.includes(id))) throw failure('Item is not held')
-    return active
+    if (active && (active.held.includes(id) || active.kept.includes(id))) return active
+    if (deleted && active && Object.hasOwn(active.last, id) && checkParent(target(id), true) && !stat(target(id)))
+      return active
+    throw failure('Item is not held')
   }
 
   return {
     preview: (manifest: Manifest, readFiles: ReadFiles, texts = false) =>
-      safe(async () => (await inspect(manifest, readFiles, allowed, {}, texts)).rows),
+      exclusive(async () => (await inspect(manifest, readFiles, allowed, {}, texts)).rows),
     apply: (manifest: Manifest, readFiles: ReadFiles, choices: Choices = {}) =>
       exclusive(() => run(manifest, readFiles, choices)),
     recover: () => exclusive(() => {}),
     take: (id: string, read = readHeld) =>
       exclusive(() => {
-        const { manifest } = pending(id)
-        if (!read) throw failure('Missing sync repository reader')
-        return run(manifest, read, { [id]: 'take' }, id)
+        const { manifest } = pending(id, true)
+        return run(manifest, read ?? missingReader, { [id]: 'take' }, id)
       }),
     keep: (id: string) =>
       exclusive(() => {

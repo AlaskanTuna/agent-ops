@@ -208,7 +208,8 @@ const PRIVATE_UNREADABLE = 'REFUSED cannot read ~/.config/agent-ops/catalog.csv'
 function readSharedRows(warnings: string[]): Record<string, string>[] {
   try {
     const path = join(dirname(privateCatalogPath()), 'catalog.shared.csv')
-    const info = lstatSync(path)
+    const info = lstatSync(path, { throwIfNoEntry: false })
+    if (!info) return []
     if (!info.isFile() || info.size > 20 * 1024 ** 2) throw Error()
     const text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path))
     const rows = parseCsv(text)
@@ -237,7 +238,7 @@ function readSharedRows(warnings: string[]): Record<string, string>[] {
       return row
     })
   } catch {
-    warnings.push('WARN missing or invalid ~/.config/agent-ops/catalog.shared.csv. Using local catalogs.')
+    warnings.push('WARN unreadable or invalid ~/.config/agent-ops/catalog.shared.csv. Using local catalogs.')
     return []
   }
 }

@@ -30,3 +30,9 @@ test('source replaces only whole home paths and refuses ambiguous placeholders',
   )
   expect(() => unrender(id, bytes('secret @HOME@'), home, notes)).toThrow(SyncError)
 })
+
+test('a docs subfolder called skills still gets the home path', () => {
+  const id = '.agents/docs/skills/setup.md'
+  expect(render(id, bytes('@HOME@/docs'), home, notes)).toEqual(bytes(home + '/docs'))
+  expect(unrender(id, bytes(home + '/docs'), home, notes)).toEqual(bytes('@HOME@/docs'))
+})

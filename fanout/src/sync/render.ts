@@ -1,9 +1,10 @@
+import { itemKind } from './items'
 import { SyncError } from './types'
 
 const instructions = new Set(['.agents/AGENTS.md', '.claude/CLAUDE.md'])
 
 export function render(id: string, data: Buffer, home: string, local: Buffer): Buffer {
-  if (!id.endsWith('.md') || id.includes('/skills/')) return data
+  if (!id.endsWith('.md') || itemKind(id) === 'skill') return data
   const path = Buffer.from(home).toString('latin1')
   const text = data.toString('latin1').replaceAll('@HOME@', () => path)
   if (!local.length || !instructions.has(id)) return Buffer.from(text, 'latin1')
@@ -11,7 +12,7 @@ export function render(id: string, data: Buffer, home: string, local: Buffer): B
 }
 
 export function unrender(id: string, data: Buffer, home: string, local: Buffer): Buffer {
-  if (!id.endsWith('.md') || id.includes('/skills/')) return data
+  if (!id.endsWith('.md') || itemKind(id) === 'skill') return data
   let text = data.toString('latin1')
   if (local.length && instructions.has(id) && text.endsWith('\n\n' + local.toString('latin1')))
     text = text.slice(0, -local.length - 1)

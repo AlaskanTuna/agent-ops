@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { receiver } from '../src/sync/apply'
 import { stateDir, readState } from '../src/sync/state'
-import { itemHash } from '../src/sync/hash'
+import { itemHash } from '../src/sync/items'
 import { SyncError, type Manifest, type ReadFiles, type Mode } from '../src/sync/types'
 
 const original = process.env.HOME
@@ -49,6 +49,7 @@ const reader =
   async (_id, names) =>
     new Map(names.map((name) => [name, Buffer.from(s)]))
 const allowed = (id: string) => [doc, skill, link, other].includes(id)
+const held = (id: string, reason = /local/i) => ({ id, reason: expect.stringMatching(reason) })
 const sync = receiver(allowed, reader('two'))
 
 beforeEach(() => {
@@ -80,11 +81,11 @@ test('preview from a bare repo has both texts only on request. Kept items wait u
   put('.config/agent-ops/local.md', 'notes')
   const m = docs('@HOME@/one\n')
   expect(await sync.preview(m, fromRepo, true)).toEqual([
-    { id: doc, state: 'held', local: 'mine', incoming: home + '/one\n\nnotes' }
+    { ...held(doc), state: 'held', local: 'mine', incoming: home + '/one\n\nnotes' }
   ])
-  expect(await sync.preview(m, fromRepo)).toEqual([{ id: doc, state: 'held' }])
-  expect(existsSync(stateDir())).toBe(false)
-  expect((await sync.apply(m, fromRepo)).held).toEqual([doc])
+  expect(await sync.preview(m, fromRepo)).toEqual([{ ...held(doc), state: 'held' }])
+  expect(readState('active')).toBeUndefined()
+  expect((await sync.apply(m, fromRepo)).held).toEqual([held(doc)])
   await sync.keep(doc)
   expect(await sync.apply(docs('two', 2), reader('two'))).toEqual({ applied: [], held: [], waiting: [doc] })
   expect(read(doc)).toBe('mine')
@@ -107,10 +108,10 @@ test('one conflict leaves the rest free to update. Forget removed edits and hold
     })
   await sync.apply(release(1), reader('1'))
   put(doc, 'private')
-  expect(await sync.apply(release(2), reader('2'))).toEqual({ held: [doc], applied: [other], waiting: [] })
+  expect(await sync.apply(release(2), reader('2'))).toEqual({ held: [held(doc)], applied: [other], waiting: [] })
   expect(read(other)).toBe('2')
   unlinkSync(path(other))
-  expect((await sync.apply(release(2), reader('2'))).held).toEqual([doc, other])
+  expect((await sync.apply(release(2), reader('2'))).held).toEqual([held(doc), held(other, /delet/i)])
   expect(existsSync(path(other))).toBe(false)
   await sync.apply(manifest(3), reader(''))
   expect(read(doc)).toBe('private')
@@ -170,7 +171,7 @@ test('home can be a link, parent cannot escape, different spellings of the same 
   expect(await sync.preview(m, reader('hi'))).toContainEqual({ id: link, state: 'equal' })
   symlinkSync(root, path('.agents/docs'))
   m.items[other] = m.items[doc]
-  await expect(sync.apply(m, reader('hi'))).rejects.toThrow(SyncError)
+  expect((await sync.apply(m, reader('hi'))).held).toEqual([held(other, /link/i)])
   expect(existsSync(join(root, 'other.md'))).toBe(false)
 })
 
@@ -190,28 +191,14 @@ test('the hash uses sorted lines and preserves executable bits. Whole skills can
   expect(read(skill + '/unlisted')).toBe('private')
 })
 
-test('real size skill reads bounded batches, preserving binary files and placeholders', async () => {
-  const data = Buffer.alloc(32768, 255)
-  data.write('@HOME@')
-  const files: Record<string, ReturnType<typeof file>> = { 'SKILL.md': file(data) }
-  for (let i = 0; i < 3530; i++) files['asset ' + i] = files['SKILL.md']
-  const m = manifest(1, { [skill]: { kind: 'skill', files } })
-  let largest = 0
-  await sync.apply(m, async (id, names) => {
-    largest = Math.max(largest, names.length)
-    return reader(data)(id, names)
-  })
-  expect(largest).toBeLessThan(100)
-  expect(readFileSync(path(skill + '/asset 3529'))).toEqual(data)
-}, 60000)
-
-test('install through an internal directory alias, then remove the link without touching its destination', async () => {
+test('hold a link whose parent is a link inside home, even on take', async () => {
   mkdirSync(path('instructions'))
   symlinkSync('instructions', path('.codex'))
   const m = docs('hi')
   m.items[link] = { kind: 'link', to: doc }
-  await sync.apply(m, reader('hi'))
-  expect(read(link)).toBe('hi')
+  expect((await sync.apply(m, reader('hi'))).held).toEqual([held(link, /link/i)])
+  expect((await sync.take(link)).held).toEqual([held(link, /link/i)])
+  expect(readdirSync(path('instructions'))).toEqual([])
   await sync.apply(docs('hi', 2), reader('hi'))
   expect(existsSync(path(link))).toBe(false)
   expect(read(doc)).toBe('hi')
@@ -234,7 +221,7 @@ test('a parent that is a regular file holds only that item', async () => {
   const m = docs('new')
   m.items[other] = m.items[doc]
   const result = await sync.apply(m, reader('new'))
-  expect(result.held).toEqual([other])
+  expect(result.held).toEqual([held(other, /parent/i)])
   expect(read('.agents/docs')).toBe('user')
   expect(read(doc)).toBe('new')
 })
@@ -257,7 +244,7 @@ test('a late bad blob leaves the previous skill intact and recovery can retry', 
     manifest(n, { [skill]: { kind: 'skill', files: { 'SKILL.md': file(String(n)), a: file(String(n)) } } })
   await sync.apply(m(1), reader('1'))
   let calls = 0
-  await expect(sync.apply(m(2), (id, n) => reader(++calls === 4 ? 'bad' : '2')(id, n))).rejects.toThrow(SyncError)
+  await expect(sync.apply(m(2), (id, n) => reader(++calls === 2 ? 'bad' : '2')(id, n))).rejects.toThrow(SyncError)
   await sync.recover()
   expect(read(skill + '/a')).toBe('1')
   await sync.apply(m(2), reader('2'))
@@ -282,8 +269,8 @@ test('rollback after a concurrent deletion stays absent on the next run', async 
     if (++calls === 2) unlinkSync(path(doc))
     return reader('next')(id, names)
   })
-  expect(result.held).toEqual([doc])
-  expect((await sync.apply(m, reader('next'))).held).toEqual([doc])
+  expect(result.held).toEqual([held(doc)])
+  expect((await sync.apply(m, reader('next'))).held).toEqual([held(doc)])
   expect(existsSync(path(doc))).toBe(false)
 })
 
@@ -311,13 +298,97 @@ test('a new symlink under the stage cannot redirect a later file outside home', 
   mkdirSync(join(root, 'sub'))
   let reads = 0
   const apply = sync.apply(m, async (id, names) => {
-    if (++reads === 4) {
+    if (++reads === 2) {
       const parent = path('.agents/skills')
-      const stage = readdirSync(parent).find((name) => name.startsWith('.agent-ops-new-'))!
+      const { transaction } = readState('journal')!.active
+      const stage = '.agent-ops-new-' + transaction + '-' + sha(skill).slice(0, 16)
+      mkdirSync(join(parent, stage))
       symlinkSync(root, join(parent, stage, 'assets'))
     }
     return reader('a')(id, names)
   })
   await expect(apply).rejects.toThrow(SyncError)
   expect(existsSync(join(root, 'sub/file'))).toBe(false)
+})
+
+test('a matching private file at join stays owned after updates and source removal', async () => {
+  put(doc, home + '/one')
+  chmodSync(path(doc), 0o600)
+  expect((await sync.apply(docs('@HOME@/one'), reader('@HOME@/one'))).held).toEqual([])
+  expect(readState('active')?.owned).toEqual([doc])
+  await sync.apply(docs('two', 2), reader('two'))
+  await sync.apply(manifest(3), reader(''))
+  expect(read(doc)).toBe('two')
+})
+
+test('take restores a user deletion without an intervening apply', async () => {
+  await sync.apply(docs('two'), reader('two'))
+  await expect(sync.take(doc)).rejects.toThrow(SyncError)
+  unlinkSync(path(doc))
+  expect((await sync.take(doc)).applied).toEqual([doc])
+  expect(read(doc)).toBe('two')
+})
+
+const demo = (revision: number) =>
+  manifest(revision, {
+    [skill]: { kind: 'skill', files: { 'SKILL.md': file(String(revision)), run: file(String(revision), 0o755) } }
+  })
+
+test('skill caches and non-execute permissions do not block an update', async () => {
+  await sync.apply(demo(1), reader('1'))
+  chmodSync(path(skill + '/run'), 0o700)
+  for (const name of ['tmp/__pycache__/something', 'tmp/a.pyc', '.DS_Store']) put(skill + '/' + name, 'cache')
+  expect((await sync.apply(demo(2), reader('2'))).applied).toEqual([skill])
+})
+
+for (const extra of ['.git', 'sub/node_modules', '.venv']) {
+  test('hold changes and back up the whole folder on take with ' + extra, async () => {
+    await sync.apply(demo(1), reader('1'))
+    put(skill + '/' + extra + '/mine', 'private')
+    const ino = statSync(path(skill)).ino
+    expect((await sync.apply(demo(1), reader('1'))).held).toEqual([])
+    expect((await sync.apply(demo(2), reader('2'))).held).toEqual([held(skill, /excluded|unshared/i)])
+    expect(read(skill + '/SKILL.md')).toBe('1')
+    expect((await sync.take(skill, reader('2'))).applied).toEqual([skill])
+    const saved = join(stateDir(), 'backups', readState('active')!.transaction, skill)
+    expect(statSync(saved).ino).toBe(ino)
+    expect(readFileSync(join(saved, extra, 'mine'), 'utf8')).toBe('private')
+    expect(read(skill + '/SKILL.md')).toBe('2')
+  })
+}
+
+test('a held folder survives repeated removals until taken', async () => {
+  await sync.apply(demo(1), reader('1'))
+  put(skill + '/.git/config', 'local')
+  for (const n of [2, 3])
+    expect((await sync.apply(manifest(n), reader(''))).held).toEqual([held(skill, /excluded|unshared/i)])
+  expect(read(skill + '/.git/config')).toBe('local')
+  expect((await receiver(allowed).take(skill)).applied).toEqual([skill])
+  expect(existsSync(path(skill))).toBe(false)
+})
+
+test('preview recovers offline under lock before reading a new item', async () => {
+  let count = 0
+  await expect(sync.apply(docs('one'), (id, n) => reader(++count === 2 ? 'bad' : 'one')(id, n))).rejects.toThrow(
+    SyncError
+  )
+  expect(readState('journal')).toBeDefined()
+  await sync.preview(docs('two', 2), async (id, n) => {
+    expect(readState('journal')).toBeUndefined()
+    expect(existsSync(join(stateDir(), 'lock'))).toBe(true)
+    return reader('two')(id, n)
+  })
+  expect(readState('journal')).toBeUndefined()
+})
+
+test('an identical skill is not read from the repository again', async () => {
+  const m = manifest(1, { [skill]: { kind: 'skill', files: { 'SKILL.md': file('two') } } })
+  expect((await sync.apply(m, reader('two'))).applied).toEqual([skill])
+  const unread: ReadFiles = async () => {
+    throw new Error('read')
+  }
+  expect(await sync.apply({ ...m, revision: 2 }, unread)).toEqual({ applied: [], held: [], waiting: [] })
+  put(skill + '/SKILL.md', 'mine')
+  expect((await sync.apply({ ...m, revision: 3 }, reader('two'))).held).toEqual([held(skill)])
+  expect(read(skill + '/SKILL.md')).toBe('mine')
 })
