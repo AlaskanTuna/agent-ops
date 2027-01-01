@@ -93,7 +93,7 @@ The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [arc
 1. **Run.** In a Git repository each attempt gets a fresh worktree. If none can be made, the job stops instead of editing your files. Private tasks exclude workers marked public-only.
 1. **Fall back.** A limit puts the model or account in cooldown, with a backoff that doubles from 15 minutes to 4 hours, and the chunk moves on. Escalation increases effort before moving up a tier.
 1. **Report.** The result block, a Claude Code Stop hook and a desktop toast all make sure the user hears about every fallback and every paid job.
-1. **Maintain itself.** A daily systemd timer discovers new and retired models, refreshes Artificial Analysis benchmarks, smoke-tests new models and learns new error patterns from real failures.
+1. **Maintain itself.** Daily upkeep discovers new and retired models, refreshes Artificial Analysis benchmarks, smoke-tests new models and learns new error patterns from real failures.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
@@ -105,38 +105,36 @@ The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [arc
 - **Fail open.** A broken ledger, DuckDB or upkeep never blocks a worker.
 - **Private by default.** A repository with a private remote, or no remote, is private, checked anonymously so your own login cannot make it look public.
 - **Append-only, schema-versioned JSONL ledger**, with `fanout report` analytics through DuckDB.
+- **Signed updates.** Each release is built, tested and signed on GitHub. A machine checks the signature, tests the new version and keeps the old one if that fails.
 - **Self-maintaining catalog.** Private overrides take precedence over public defaults and discovered models. Keep overrides in `~/.config/agent-ops/catalog.csv`.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
 ### Supported Workers
 
-| Harness           | Worker CLI                            | Billing                        |
-| ----------------- | ------------------------------------- | ------------------------------ |
-| codex             | `codex exec`, `CODEX_HOME=~/.codex`   | ChatGPT subscription           |
-| codex2            | `codex exec`, `CODEX_HOME=~/.codex-2` | Second ChatGPT subscription    |
-| agy               | Antigravity `agy -p`                  | Google subscription            |
-| meta              | `claude -p` on Meta Model API         | USD credit                     |
-| river             | `claude -p` through CLIProxyAPI       | USD credit                     |
-| openrouter-fanout | `claude -p` through CLIProxyAPI       | OpenRouter USD credit          |
-| modelscope        | `claude -p` through CLIProxyAPI       | Magicubes per call             |
-| opencode          | `opencode run`                        | Free Zen and opencode-go       |
-| omp               | `omp -p` for Claude and GPT           | Anthropic or OpenAI API credit |
-| claude (`cc`)     | `claude -p` on a setup-token          | Main Claude subscription       |
-| claude2 (`cc2`)   | `claude -p` on a setup-token          | Second Claude subscription     |
+| Harness     | Provider                        | Billing                      |
+| ----------- | ------------------------------- | ---------------------------- |
+| Codex CLI   | OpenAI                          | ChatGPT subscription         |
+| Claude Code | Anthropic                       | Claude subscription          |
+| Claude Code | Meta Model API                  | USD credit                   |
+| Claude Code | River AI, through CLIProxyAPI   | USD credit                   |
+| Claude Code | OpenRouter, through CLIProxyAPI | USD credit                   |
+| Claude Code | ModelScope, through CLIProxyAPI | Magicubes per call           |
+| Antigravity | Google                          | Google subscription          |
+| OpenCode    | OpenCode Zen and Go             | Free models and subscription |
+| OMP         | Anthropic or OpenAI             | API credit                   |
 
-The two Claude accounts each need a long-lived token in `~/.config/tolong/secrets.env` (mode `600`). Run `claude setup-token` while signed in to that account, then save the result as `CLAUDE_OAUTH_TOKEN` for `claude` or `CLAUDE2_OAUTH_TOKEN` for `claude2`. `--model`, `--harness` and `--expect` also accept the short names `cc` and `cc2`; the private catalog takes full names only. Automatic routing holds both in reserve: `claude2` after the other subscription workers of its tier, then `claude`, then paid workers.
-
-OMP selects the API provider from the requested model. Configure credentials locally for each provider you use. The worker requires an active catalog entry and the corresponding key. Fanout tracks OMP costs and account cooldowns separately for Anthropic and OpenAI. The Codex subscription routes use their own login profiles.
+You need only one of them. Fanout skips a worker that is not installed or signed in, and `fanout doctor` shows why. The [fanout guide](/fanout/README.md#worker-credentials) covers sign-in and keys.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
 ### Tech Stack
 
-- [Bun](https://bun.sh/) and TypeScript for the fanout bundle
+- TypeScript, compiled with [Bun](https://bun.sh/) into one program
 - Python 3.11+, Git and OpenSSH for optional signed maintenance
-- [DuckDB](https://duckdb.org/) for analytics over the JSONL ledger
-- Separate systemd user timers for fanout upkeep and signed maintenance
+- [DuckDB](https://duckdb.org/), included in the download, for analytics over the JSONL ledger
+- GitHub Actions for tests and signed releases
+- systemd user timers for updates, upkeep and signed maintenance
 - Claude Code hooks for the report check
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
@@ -149,38 +147,46 @@ The steps below install fanout. For the optional settings service, see [Signed H
 
 ### Prerequisites
 
-- Linux or WSL2 with a systemd user session
-- [Bun](https://bun.sh/) 1.4 or later
-- [DuckDB](https://duckdb.org/) CLI 2.0 or later, for `fanout report`
-- At least one configured worker CLI, such as `codex`, `agy`, `claude`, `omp` or `opencode`. Proxied routes also require [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).
+- Linux or WSL2, on x64 or ARM64
+- `curl`, `tar`, `git`, `ssh-keygen`, `sha256sum`, `flock` and `timeout`
+- At least one worker CLI, installed and signed in: `codex`, `claude`, `agy`, `opencode` or `omp`. Routes through a proxy also need [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).
+
+Bun, Python and DuckDB are not needed to use fanout.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
 ### Installation
 
-1. Clone the repository and install its development tools.
+1. Install the latest release. The installer checks its signature before it runs anything from it.
 
    ```sh
-   git clone https://github.com/AlaskanTuna/agent-ops.git
-   cd agent-ops
-   bun install
+   curl -fsSLO https://github.com/AlaskanTuna/agent-ops/releases/latest/download/install.sh
+   sh install.sh
    ```
 
-1. Build a copy and run the installer from the directory printed by the build. The installer links `fanout` onto `PATH`, adds the skill links and enables the daily upkeep timer.
+1. Link the skill, so your agents know how to use fanout. Claude Code reads the first folder. Other agents read the second.
 
    ```sh
-   bash fanout/install/build.sh
-   bash ~/.local/lib/agent-ops/fanout/BUILD_ID/install.sh  # replace BUILD_ID with the printed ID
+   mkdir -p ~/.claude/skills ~/.agents/skills
+   ln -s ~/.local/lib/agent-ops/app/skill ~/.claude/skills/fanout
+   ln -s ~/.local/lib/agent-ops/app/skill ~/.agents/skills/fanout
    ```
 
-1. Check the install.
+1. Check which workers are ready.
 
    ```sh
    fanout doctor
-   bash ~/.local/lib/agent-ops/fanout/current/verify.sh --live
    ```
 
-1. To refresh benchmarks daily, provide an optional [Artificial Analysis](https://artificialanalysis.ai/data-api) key as `AA_API_KEY` in the upkeep service environment. Keep API keys outside the repository.
+1. Choose how to update. Updates are manual until you turn on automatic ones.
+
+   ```sh
+   fanout update          # update now
+   fanout update auto on  # check every hour and update by itself
+   fanout update --rollback
+   ```
+
+See the [fanout guide](/fanout/README.md#install) for the optional Claude Code hooks, and for building from source.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
@@ -206,7 +212,7 @@ Tier 1 covers `transcribe`, `reformat`, `rename`, `summarize`, `extract` and `in
 
 ## Signed Harness Maintenance
 
-The [maintenance guide](/maintenance/README.md) covers the publisher, a Linux peer and additional workstations. Set up the signing key, read-only access for each host and the local launcher before using these commands. See [automatic releases](/maintenance/README.md#automatic-releases) for the soak and rollback procedure.
+The [maintenance guide](/maintenance/README.md) covers the publisher, a Linux peer and additional workstations. Set up the signing key, read-only access for each host and the local launcher before using these commands.
 
 ```sh
 agent-ops doctor --offline --json  # inspect the local inventory without a network call
@@ -215,7 +221,7 @@ agent-ops sync --dry-run --all     # verify the policy and preview affected file
 agent-ops review --all             # inspect cached skill update candidates
 ```
 
-Each host checks for work on its own systemd timer. An optional Windows task starts WSL2 at sign-in and daily. Routine maintenance needs no GitHub Actions runner or model calls. Keep credentials, session history and backup files on their host. The service reports third-party skill updates for review and applies only supported settings from the signed policy.
+Each host checks for work on its own systemd timer. An optional Windows task starts WSL2 at sign-in and daily. Routine maintenance needs no model calls. Keep credentials, session history and backup files on their host. The service reports third-party skill updates for review and applies only supported settings from the signed policy.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
