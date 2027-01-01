@@ -481,7 +481,7 @@ async function restore(options: Folders, dropEdits: boolean) {
   const ids = new Set([...Object.keys(manifest.items), ...Object.keys(current.items)])
   const before = new Map([...ids].map((id) => [id, fingerprint(destination(home, id))]))
   const local = scan(home, true)
-  for (const id of [...Object.keys(local.items), ...Object.keys(local.logins)]) ids.add(id)
+  // Items that were never shared, such as a held skill, are not part of an undo.
   const moves = new Set<string>()
   for (const id of ids) {
     const actual = hash(local.items[id])

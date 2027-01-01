@@ -257,7 +257,7 @@ test('publishing a held target does not leave a new document pointing at missing
   expect((await remote()).items[held]).toBeUndefined()
 })
 
-test('undo checks every edit and backs up even unrelated edits with dropEdits', async () => {
+test('undo checks every shared item and backs up edits with dropEdits', async () => {
   const { opts, remote, reader } = fixture()
   write(held, 'unchanged')
   await publish(opts)
@@ -272,7 +272,7 @@ test('undo checks every edit and backs up even unrelated edits with dropEdits', 
   write(skill + '/SKILL.md', 'unpublished skill')
   write(skill + '/.env', 'local')
   const { backup } = await undo(opts, { dropEdits: true })
-  expect(readFileSync(join(backup, skill, '.env'), 'utf8')).toBe('local')
+  expect(readFileSync(join(home, skill, '.env'), 'utf8')).toBe('local')
   expect(readFileSync(join(backup, held), 'utf8')).toBe('still editing')
   const latest = await remote()
   expect((await reader.blobs(latest.head, ['setup/' + held]))[0].toString()).toBe('unchanged')
@@ -593,3 +593,17 @@ test('publish refuses an oversized manifest before it reaches the repository', a
   await expect(publish(opts)).rejects.toThrow(/5 MB.*fanout sync/)
   expect(git(setup.address, 'for-each-ref')).toBe('')
 }, 30000)
+
+test('undo leaves items alone that were never shared', async () => {
+  const { opts } = fixture()
+  await publish(opts)
+  write(doc, 'second')
+  write('.agents/skills/held/SKILL.md', 'gh' + 'p_' + 'q7Rz2LmX9vKpT4wY'.repeat(2))
+  expect(Object.keys((await publish(opts)).held)).toEqual(['.agents/skills/held'])
+  await undo(opts)
+  expect(readFileSync(join(home, doc), 'utf8')).not.toBe('second')
+  write(doc, 'third')
+  await publish(opts)
+  await undo(opts, { dropEdits: true })
+  expect(readFileSync(join(home, '.agents/skills/held/SKILL.md'), 'utf8')).toContain('q7Rz2')
+}, 15000)
