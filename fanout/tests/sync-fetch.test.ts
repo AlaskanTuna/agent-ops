@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { receiver } from '../src/sync/apply'
 import { fetchSetup } from '../src/sync/fetch'
-import { manifestHash } from '../src/sync/items'
+import { checkManifest, manifestHash } from '../src/sync/items'
 import { Repo, type Folders } from '../src/sync/repo'
 import { readState, recordSeen, stateDir, writeState, type Setup } from '../src/sync/state'
 import { makeKey, sign } from '../src/sync/trust'
@@ -135,4 +135,47 @@ test('recovery completes the revision record offline before the next apply', asy
   await sync.recover()
   expect(readState('seen')?.one[2]).toEqual(joined)
   expect(readState('journal')).toBeUndefined()
+})
+
+test('only receivers skip unknown signed IDs, still checking all names and recording the full hash', async () => {
+  const future = '.config/agent-ops/future.json'
+  const file = { mode: 0o644, sha256: manifestHash(Buffer.from('ok')) } as const
+  const item = { kind: 'file', files: { '': file } } as const
+  const next = { ...base, revision: 4, items: { [future]: item, [doc]: item } }
+  expect(() => checkManifest(next)).toThrow(SyncError)
+  push(bytes(next), [], Buffer.alloc(0), sign(key, bytes(base)))
+  await expect(fetchSetup(folders)).rejects.toThrow(/signature/i)
+  const invalid: Manifest['items'][] = [
+    { '../future': item },
+    { 'future/.git/config': item },
+    { [future]: { kind: 'link' as const, to: '../outside' } },
+    { [future]: { kind: 'skill' as const, files: { 'SKILL.md': file, '../outside': file } } },
+    { [future]: item, [future.toUpperCase()]: item }
+  ]
+  for (const items of invalid) {
+    push(bytes({ ...next, items }))
+    await expect(fetchSetup(folders)).rejects.toThrow(/manifest/i)
+  }
+  push(bytes(next), [doc], Buffer.from('ok'))
+  const result = await fetchSetup(folders)
+  expect(result.manifest.items).toEqual({ [doc]: item })
+  expect(result.omitted.join(' ')).toMatch(/update/i)
+  expect((await sync.apply(result.manifest, result.read)).applied).toEqual([doc])
+  expect(readState('seen')?.one[2].hash).toBe(manifestHash(bytes(next)))
+})
+
+test('a malformed settings item cannot edit configs or block the next signed revision', async () => {
+  const id = '.config/agent-ops/settings.shared.json'
+  for (const [i, codex] of [
+    { disable_skills: ['../../outside'] },
+    { model: 'private' },
+    { model_verbosity: 'low' }
+  ].entries()) {
+    const data = Buffer.from(JSON.stringify({ codex }))
+    const file = { mode: 0o644, sha256: manifestHash(data) } as const
+    push(bytes({ ...base, revision: 4 + i, items: { [id]: { kind: 'file', files: { '': file } } } }), [id], data)
+    const fetched = await fetchSetup(folders)
+    const result = await sync.apply(fetched.manifest, fetched.read)
+    expect(result.held.length).toBe(i === 2 ? 0 : 1)
+  }
 })

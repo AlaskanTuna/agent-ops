@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { chmodSync, existsSync, renameSync, unlinkSync } from 'node:fs'
+import { chmodSync, existsSync, renameSync, unlinkSync, statSync, symlinkSync, linkSync } from 'node:fs'
 import { join } from 'node:path'
 import { machine, secret, codex, config } from './helpers/setup'
 import { decode, encode } from '../src/sync/code'
@@ -658,4 +658,291 @@ test('promotion never introduces a receiver-only private model list', () => {
   const next = b.json('sync', 'init', '--new-key', '--share')
   c.json('join', next.code, '--yes')
   expect(existsSync(c.path('.config/agent-ops/catalog.shared.csv'))).toBeFalse()
+})
+
+const shared = '.config/agent-ops/settings.shared.json'
+const toml = '.codex/config.toml'
+const yaml = '.omp/agent/config.yml'
+const providers = '.omp/agent/models.yml'
+const settingsState = state + 'settings-state.json'
+function backupFor(b: ReturnType<typeof device>) {
+  return state + 'backups/' + JSON.parse(b.read(state + 'active.json')).transaction + '/'
+}
+
+test('join names Codex differences, keeps or takes the item, and backs up the private config', () => {
+  const a = source(),
+    b = device()
+  const nested = '.agents/skills/group/tool/SKILL.md'
+  const rules = 'long '.repeat(2000) + '\n' + a.home + '/notes'
+  a.file(
+    toml,
+    `model_verbosity = "low"
+developer_instructions = ${JSON.stringify(rules)}
+[mcp_servers.playwright]
+enabled = false
+[mcp_servers.chrome-devtools]
+enabled = false
+[mcp_servers.uninstalled]
+enabled = false
+[[skills.config]]
+path = "${a.path(nested)}"
+enabled = false
+`
+  )
+  const before = `developer_instructions = """
+[mcp_servers.playwright]
+mine
+""" # end
+model_verbosity = 'high'  # comment
+[[skills.config]]
+path = "alias"
+enabled = true
+[mcp_servers.browsermcp]
+command = "local"
+[mcp_servers.playwright]
+enabled = true # local
+[mcp_servers.chrome-devtools]
+command = 'test'
+[mcp_servers.chrome-devtools.env]
+TOKEN = "fixture"
+`.replaceAll('\n', '\r\n')
+  b.file(toml, before, 0o644)
+  b.file(nested, 'skill')
+  const code = a.init()
+  const preview = b.json('join', code)
+  expect(preview.message).toContain('Codex: model_verbosity')
+  expect(preview.message).toContain('Codex: developer_instructions')
+  expect(preview.message).toContain('playwright')
+  expect(preview.message).not.toMatch(/high|low|long |fixture/)
+  expect(b.read(toml)).toBe(before)
+  expect(existsSync(b.path(settingsState))).toBeFalse()
+  const joined = b.json('join', code, '--yes')
+  expect(joined.message).toContain('Codex: model_verbosity')
+  expect(joined.kept).toContain(shared)
+  expect(b.read(toml)).toBe(before)
+  b.json('sync', 'take', shared)
+  const backup = backupFor(b)
+  expect(b.read(backup + toml)).toBe(before)
+  expect(statSync(b.path(backup + toml)).mode & 0o777).toBe(0o600)
+  expect(b.read(backup + '.personal')).toContain(toml)
+  const after = b.read(toml)
+  expect(after).toContain("model_verbosity = 'low'  # comment\r\n")
+  expect(after).toContain('enabled = false # local\r\n')
+  expect(after).toContain('TOKEN = "fixture"\r\n')
+  expect(after).not.toMatch(/(?<!\r)\n|uninstalled/)
+  expect(Bun.TOML.parse(after)).toMatchObject({
+    developer_instructions: rules.replace(a.home, b.home),
+    skills: {
+      config: [
+        { path: 'alias', enabled: true },
+        { path: b.path(nested), enabled: false }
+      ]
+    },
+    mcp_servers: { 'chrome-devtools': { enabled: false, command: 'test' } }
+  })
+  expect(b.json('sync', 'now').updated).toBe(0)
+  expect(b.read(toml)).toBe(after)
+})
+
+test('missing or disabled browsermcp keeps browser tools and still disables an installed skill', () => {
+  const a = source()
+  const path = skill + '/SKILL.md'
+  a.file(
+    toml,
+    `[mcp_servers.playwright]
+enabled = false
+[[skills.config]]
+path = '${a.path(path)}'
+enabled = false
+`
+  )
+  const code = a.init()
+  for (const browser of ['', '[mcp_servers.browsermcp]\nenabled = false\n']) {
+    const b = device()
+    b.file(path, 'tool')
+    b.file(
+      toml,
+      `${browser}[mcp_servers.playwright]
+enabled = true
+[[skills.config]]
+path = '${b.path(path)}'
+enabled = true`
+    )
+    b.json('join', code, '--yes', '--take-all')
+    expect(Bun.TOML.parse(b.read(toml))).toMatchObject({
+      mcp_servers: { playwright: { enabled: true } },
+      skills: { config: [{ path: b.path(path), enabled: false }] }
+    })
+  }
+})
+
+test('per-setting history recovers an unrecorded edit and forgets settings the source drops', () => {
+  const a = source(),
+    b = device()
+  a.file(toml, 'model_verbosity = "low"\ndeveloper_instructions = "one"')
+  b.file(toml, 'model = "mine"\n')
+  b.json('join', a.init(), '--yes')
+  const first = b.read(settingsState)
+  a.file(toml, 'model_verbosity = "medium"\ndeveloper_instructions = "two"')
+  a.json('sync', 'now')
+  b.json('sync', 'now')
+  expect(b.read(backupFor(b) + '.personal')).toContain(toml)
+  b.file(settingsState, first)
+  expect(b.json('sync', 'now').held).toEqual([])
+  b.file(toml, b.read(toml).replace('two', 'mine'))
+  a.file(toml, 'model_verbosity = "high"\ndeveloper_instructions = "three"')
+  a.json('sync', 'now')
+  expect(b.json('sync', 'now').message).toContain('Codex: developer_instructions')
+  expect(b.json('sync').message).toContain('Codex: developer_instructions')
+  expect(Bun.TOML.parse(b.read(toml))).toEqual({
+    model: 'mine',
+    model_verbosity: 'high',
+    developer_instructions: 'mine'
+  })
+  b.json('sync', 'keep', shared)
+  a.file(toml, 'model_verbosity = "low"')
+  a.json('sync', 'now')
+  expect(b.json('sync', 'now').kept).toContain(shared)
+  b.json('sync', 'take', shared)
+  expect(b.read(toml)).toContain('mine')
+  a.file(toml, '')
+  a.json('sync', 'now')
+  b.json('sync', 'now')
+  a.file(toml, 'model_verbosity = "high"')
+  a.json('sync', 'now')
+  expect(b.json('sync', 'now').message).toContain('Codex: model_verbosity')
+  expect(b.read(toml)).toContain('low')
+  b.json('sync', 'leave')
+  expect(existsSync(b.path(settingsState))).toBeFalse()
+}, 15000)
+
+test('missing, malformed, linked and hard-linked configs stay untouched without leaking values', () => {
+  const a = source(),
+    b = device()
+  a.file(toml, 'model_verbosity = "low"')
+  b.json('join', a.init(), '--yes')
+  expect(existsSync(b.path(toml))).toBeFalse()
+  b.file(toml, 'secret = "' + secret)
+  expect(b.json('sync', 'now').held.length).toBe(1)
+  expect(b.read(toml)).toContain(secret)
+  unlinkSync(b.path(toml))
+  for (const link of [symlinkSync, linkSync]) {
+    link(a.path(doc), b.path(toml))
+    expect(b.json('sync', 'now').held.length).toBe(1)
+    expect(b.read(toml)).toBe('one')
+    unlinkSync(b.path(toml))
+  }
+})
+
+test('OMP keeps unconfigured roles, updates the rest and picks up a newly configured provider', () => {
+  const a = source(),
+    b = device()
+  a.file(
+    yaml,
+    `modelRoles:
+  default: anthropic/a:xhigh
+  smol: anthropic/b
+  slow: openai/c:high
+enabledModels:
+  - anthropic/a
+  - openai/c
+  - anthropic/b
+`
+  )
+  const before = `modelRoles:
+  default: 'anthropic/old'  # keep
+  custom: local/model
+  slow: local/slow
+enabledModels:
+  - anthropic/old
+theme:
+  dark: test
+`.replaceAll('\n', '\r\n')
+  b.file(yaml, before)
+  b.file(providers, 'providers:\n  anthropic:\n    apiKey: ' + secret + '\n  openai:\n    apiKey: ""\n')
+  const code = a.init()
+  const preview = b.json('join', code).message
+  expect(preview).toContain('OMP: default')
+  expect(preview).toContain('OMP: enabledModels')
+  expect(preview).not.toContain('anthropic')
+  expect(b.json('join', code, '--yes', '--take-all').message).toContain('unconfigured')
+  expect(b.read(backupFor(b) + yaml)).toBe(before)
+  const after = `modelRoles:
+  default: 'anthropic/a:xhigh'  # keep
+  custom: local/model
+  slow: local/slow
+  smol: anthropic/b
+enabledModels:
+  - anthropic/a
+  - anthropic/b
+theme:
+  dark: test
+`.replaceAll('\n', '\r\n')
+  expect(b.read(yaml)).toBe(after)
+  expect(b.json('sync', 'now').updated).toBe(0)
+  b.file(providers, b.read(providers).replace('""', 'fixture'))
+  expect(b.json('sync', 'now').message).toContain('OMP: slow')
+  expect(b.read(yaml)).toBe(after.replace('  - anthropic/b', '  - openai/c\r\n  - anthropic/b'))
+  b.json('sync', 'take', shared)
+  expect(b.read(yaml)).toContain('slow: openai/c:high')
+  a.file(yaml, 'enabledModels:\n  - anthropic/a\n')
+  a.json('sync', 'now')
+  b.file(yaml, b.read(yaml).replace('openai/c\r', 'openai/c  # keep me\r'))
+  b.json('sync', 'now')
+  expect(b.read(yaml)).toContain('  # keep me\r\ntheme:')
+}, 10000)
+
+test('OMP skips missing providers and holds unsupported YAML without editing it', () => {
+  const a = source(),
+    b = device()
+  a.file(yaml, 'enabledModels:\n  - anthropic/a\n')
+  b.file(yaml, '')
+  b.json('join', a.init(), '--yes')
+  expect(b.read(yaml)).toBe('')
+  b.file(providers, 'providers:\n  anthropic:\n    apiKey: fixture\n')
+  for (const text of [
+    '"enabledModels": []',
+    'enabledModels: [old]\n',
+    'enabledModels:\nenabledModels:\n',
+    'modelRoles:\n  default: |\n    secret\n'
+  ]) {
+    b.file(yaml, text)
+    expect(b.json('sync', 'now').held.length).toBe(1)
+    expect(b.read(yaml)).toBe(text)
+  }
+  b.file(yaml, 'theme: mine')
+  b.json('sync', 'now')
+  expect(b.read(yaml)).toBe('theme: mine\nenabledModels:\n  - anthropic/a\n')
+})
+
+test('init and publish catch assignments inside quoted instructions without printing their values', () => {
+  const a = source()
+  const value = 'mix' + '8'.repeat(9)
+  a.file(toml, 'developer_instructions = ' + JSON.stringify('some text\npassword = "' + value + '"'))
+  const preview = a.json('sync', 'init', a.address)
+  expect(preview.message).toContain('possible secret')
+  expect(preview.message).not.toContain(value)
+  a.init()
+  expect(a.json('sync').message).toContain('possible secret')
+  expect(JSON.parse(a.read(state + 'source.json')).manifest.items[shared]).toBeUndefined()
+})
+
+test('a missing provider pauses updates without forgetting the last role or model list', () => {
+  const a = source(),
+    b = device()
+  const keys = 'providers:\n  demo:\n    apiKey: fixture\n'
+  const first = 'modelRoles:\n  smol: demo/a\nenabledModels:\n  - demo/a\n'
+  const next = first.replaceAll('demo/a', 'demo/b')
+  a.file(yaml, first)
+  b.file(yaml, '')
+  b.file(providers, keys)
+  b.json('join', a.init(), '--yes')
+  b.file(providers, 'providers: {}\n')
+  a.file(yaml, next)
+  a.json('sync', 'now')
+  b.json('sync', 'now')
+  expect(b.read(yaml)).toBe(first)
+  b.file(providers, keys)
+  expect(b.json('sync', 'now').held).toEqual([])
+  expect(b.read(yaml)).toBe(next)
 })

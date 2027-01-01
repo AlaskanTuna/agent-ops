@@ -31,6 +31,11 @@ export function unrender(id: string, data: Buffer, home: string, local: Buffer):
       text = before + text.slice(last + end.length).replace(/^\r?\n/, '')
     } else if (local.length && text.endsWith('\n\n' + local.toString('latin1'))) text = text.slice(0, -local.length - 1)
   }
+  return portableHome(Buffer.from(text, 'latin1'), home)
+}
+
+export function portableHome(data: Buffer, home: string) {
+  const text = data.toString('latin1')
   if (text.includes('@HOME@')) throw new SyncError('Literal @HOME@ in a document. Remove it and run fanout sync now.')
   const path = Buffer.from(home)
     .toString('latin1')

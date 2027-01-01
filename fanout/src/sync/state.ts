@@ -54,12 +54,14 @@ export interface Step {
 }
 
 export interface Journal {
+  settings?: 'take' | 'apply'
   hash?: string
   active: Active
   steps: Step[]
 }
 
 interface State {
+  'settings-state': Record<string, string>
   setup: Setup
   seen: Record<string, Record<number, Revision>>
   active: Active
@@ -143,6 +145,8 @@ function valid(key: keyof State, v: unknown): boolean {
         (previous === undefined || (base.role === 'source' && !!encode(previous as JoinCode)))
       )
     }
+    case 'settings-state':
+      return object(v) && Object.values(v).every(digest)
     case 'seen':
       return (
         object(v) &&
@@ -160,8 +164,11 @@ function valid(key: keyof State, v: unknown): boolean {
     case 'active':
       return activeOk(v)
     case 'journal': {
+      if (!object(v)) return false
+      const { settings, ...base } = v
       if (
-        !(fields(v, 'active steps') || (fields(v, 'active hash steps') && digest(v.hash))) ||
+        (settings !== undefined && settings !== 'take' && settings !== 'apply') ||
+        !(fields(base, 'active steps') || (fields(base, 'active hash steps') && digest(v.hash))) ||
         !activeOk(v.active) ||
         !Array.isArray(v.steps)
       )
@@ -343,7 +350,10 @@ const personalMarker = (name: string) => join(stateDir(), 'backups', name, '.per
 
 export function markPersonal(name: string, ids: string[]) {
   const marker = personalMarker(name)
-  writeDurable(marker, ids.join('\n'))
+  const existing = lstatSync(marker, { throwIfNoEntry: false })?.isFile()
+    ? readFileSync(marker, 'utf8').split('\n')
+    : []
+  writeDurable(marker, [...new Set([...existing, ...ids])].join('\n'))
   flush(dirname(marker))
 }
 

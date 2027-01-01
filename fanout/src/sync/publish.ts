@@ -30,6 +30,7 @@ import {
   scan
 } from './items'
 import { Repo, type Folders } from './repo'
+import { settingsId, applySettings, rollbackConfig, sourceSettings } from './settings'
 import { move } from './apply'
 import { diskHash } from './hash'
 import { invalidNotes, render } from './render'
@@ -53,7 +54,13 @@ interface UndoStep {
   after: string | null
 }
 interface Active {
-  undo?: { backup: string; steps: UndoStep[] }
+  localSettings?: string
+  undo?: {
+    localSettings?: string
+    backup: string
+    steps: UndoStep[]
+    configs?: { id: string; before: string; after: string }[]
+  }
   manifest?: Manifest
   hash?: string
   commit?: string
@@ -79,6 +86,7 @@ export interface Result {
 }
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 const hash = (item?: Item) => (item ? itemHash(item) : '')
+const settingsHash = (item?: Item) => (item?.kind === 'file' ? item.files[''].sha256 : '')
 function stop(reason: string): never {
   throw new SyncError(reason + '. Check fanout sync on the source, then run fanout sync now.')
 }
@@ -132,6 +140,7 @@ function record(ctx: Context, manifest: Manifest, revision: Revision, publicKey:
   repo.pin('current', revision.commit)
   Object.assign(active, { manifest, hash: revision.hash, commit: revision.commit, publicKey })
   delete active.pending
+  if (active.undo) active.localSettings = active.undo.localSettings
   delete active.undo
   save()
   repo.pin('pending')
@@ -259,6 +268,15 @@ async function run(options: Source, approve?: string): Promise<Result> {
   rollback(ctx, options)
   const old = active.manifest?.items ?? {}
   const { items, modified, read, omitted, logins } = scan(home, true, Object.keys(old))
+  if (active.localSettings !== undefined && !omitted[settingsId]) {
+    if (settingsHash(items[settingsId]) === active.localSettings) {
+      if (old[settingsId]) items[settingsId] = old[settingsId]
+      else delete items[settingsId]
+    } else {
+      delete active.localSettings
+      save()
+    }
+  }
   const held: Record<string, Held> = {}
   for (const [id, file] of Object.entries(logins)) held[id] = { file, rule: 'login file', hash: '' }
   for (const [id, rule] of Object.entries(omitted)) if (rule === invalidNotes) held[id] = { rule, file: id, hash: '' }
@@ -452,6 +470,7 @@ export function accept(id: string, options: Folders): Promise<Result> {
 }
 
 function gone(home: string, id: string) {
+  if (id === settingsId) return true
   try {
     const file = destination(home, id)
     try {
@@ -485,6 +504,7 @@ function rollback({ active, save }: Context, { home, state }: Folders) {
   if (!journal) return
   if (!/^\d+-\w+$/.test(journal.backup)) stop('Invalid undo journal')
   const backup = join(state, 'backups', journal.backup)
+  for (const config of journal.configs ?? []) rollbackConfig(config.id, backup, config.before, config.after)
   for (const { id, before, after } of journal.steps) {
     itemKind(id)
     const path = destination(home, id)
@@ -522,8 +542,18 @@ async function restore(options: Folders, dropEdits: boolean) {
   )
     stop('Unexpected local revision')
   const ids = new Set([...Object.keys(manifest.items), ...Object.keys(current.items)])
+  const hasSettings = ids.delete(settingsId)
   const before = new Map([...ids].map((id) => [id, fingerprint(destination(home, id))]))
   const local = scan(home, true, Object.keys(current.items))
+  const restoreSettings = hasSettings && hash(local.items[settingsId]) !== hash(manifest.items[settingsId])
+  if (hasSettings && local.omitted[settingsId]) stop('Unreadable settings block undo')
+  if (
+    hasSettings &&
+    !dropEdits &&
+    hash(local.items[settingsId]) !== hash(current.items[settingsId]) &&
+    active.localSettings !== settingsHash(local.items[settingsId])
+  )
+    throw new SyncError('Unpublished settings edit blocks undo. Run fanout sync now or fanout sync undo --drop-edits.')
   // Items that were never shared, such as a held skill, are not part of an undo.
   const moves = new Set<string>()
   for (const id of ids) {
@@ -593,6 +623,22 @@ async function restore(options: Folders, dropEdits: boolean) {
         const saved = join(backup, id)
         if (before && (!move(path, saved) || fingerprint(saved).hash !== before)) stop('Edit during undo')
         if (after && !move(join(stage, id), path)) stop('New item appeared during undo')
+      }
+      if (restoreSettings && manifest.items[settingsId]) {
+        const data = readFileSync(join(folder, settingsId))
+        const result = applySettings(data, true, basename(backup), (id, before, after) => {
+          active.undo!.configs ??= []
+          active.undo!.configs.push({ id, before, after })
+          ctx.save()
+        })
+        if (result.held.length) stop(result.held.join(', '))
+      }
+      if (hasSettings) {
+        // A dropped or unavailable setting stays local after undo.
+        const actual = sourceSettings(home)
+        const item = manifest.items[settingsId]
+        const digest = actual ? manifestHash(actual.data) : ''
+        if (digest !== settingsHash(item)) active.undo!.localSettings = digest
       }
       await push(ctx, head, options, folder, manifest.items, new Set(Object.keys(manifest.items)))
     } catch (error) {

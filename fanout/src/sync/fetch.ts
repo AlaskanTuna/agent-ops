@@ -17,9 +17,10 @@ export async function fetchSetup(folders: Folders, setup = readState('setup')) {
   if (!head) fail('Missing remote setup')
   const [bytes, signature] = await repo.blobs(head, ['setup.json', 'setup.json.sig'], 5 * 1024 ** 2)
   verify(setup.publicKey, bytes, signature)
+  const unknown: string[] = []
   let manifest: Manifest
   try {
-    manifest = checkManifest(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)))
+    manifest = checkManifest(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), unknown)
   } catch {
     fail('Invalid setup manifest')
   }
@@ -44,5 +45,6 @@ export async function fetchSetup(folders: Folders, setup = readState('setup')) {
     )
     return files
   }
-  return { manifest, hash, read: Object.assign(read, { manifestHash: hash }) }
+  const omitted = unknown.map((id) => 'Left out ' + id + '. Update agent-ops on this machine.')
+  return { manifest, hash, omitted, read: Object.assign(read, { manifestHash: hash }) }
 }

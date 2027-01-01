@@ -36,7 +36,7 @@ type Fetched = Awaited<ReturnType<typeof fetchSetup>>
 const allowed: Parameters<typeof receiver>[0] = (id, kind) => itemKind(id) === kind || kind === 'link'
 const client = receiver(allowed)
 
-function received({ applied, held, waiting }: Result) {
+function received({ applied, held, waiting, skipped = [] }: Result) {
   const count = applied.length
   const list = held.map(({ id, reason }) => clean(id + ' (' + reason + ')'))
   report({ held: list, problem: undefined, failed: undefined })
@@ -47,11 +47,12 @@ function received({ applied, held, waiting }: Result) {
     message:
       `${count} item${count === 1 ? '' : 's'} updated.` +
       (list.length ? ' ' + list.length + ' held: ' + list.join(', ') : '') +
-      (waiting.length ? ' ' + waiting.length + ' kept.' : '')
+      (waiting.length ? ' ' + waiting.length + ' kept.' : '') +
+      (skipped.length ? ' ' + skipped.join('. ') : '')
   }
 }
 
-async function apply({ manifest, read }: Fetched, choices: Choices, run: typeof client.apply) {
+async function apply({ manifest, read, omitted }: Fetched, choices: Choices, run: typeof client.apply) {
   const old = readState('active')?.manifest.items
   const risks: string[] = []
   // A first join already listed every skill.
@@ -75,8 +76,9 @@ async function apply({ manifest, read }: Fetched, choices: Choices, run: typeof 
     if (gains.size) risks.push(clean(id) + ' gained ' + [...gains].join(', '))
   }
   const result = await run(manifest, read, choices)
-  if (risks.length || !old) report({ risks, omitted: [] })
-  return received(result)
+  const warnings = [...new Set([...omitted, ...(result.skipped ?? [])].map(clean))]
+  report({ ...(risks.length || !old ? { risks } : {}), omitted: warnings })
+  return received({ ...result, skipped: warnings })
 }
 
 export async function receive(action: string, id: string) {
@@ -92,11 +94,11 @@ export async function receive(action: string, id: string) {
   }, take)
 }
 
-async function decide(rows: Preview[], interactive: boolean, args: string[]) {
+async function decide(rows: Preview[], interactive: boolean, args: string[], omitted: string[]) {
   const differences = rows.filter((row) => row.state === 'held')
   const choices: Choices = {}
   const tools = { '.codex/': 'Codex', '.claude/': 'Claude', '.gemini/': 'Gemini', '.config/opencode/': 'OpenCode' }
-  const lines = rows.map(({ id, state }) => {
+  const lines = rows.flatMap(({ id, state, differences }) => {
     const tool = Object.entries(tools).find(([root]) => id.startsWith(root))?.[1]
     const note = tool && !Bun.which(tool.toLowerCase()) ? ' · Install ' + tool : ''
     const skill = itemKind(id) === 'skill' ? ' · can run commands' : ''
@@ -108,8 +110,9 @@ async function decide(rows: Preview[], interactive: boolean, args: string[]) {
       remove: 'remove',
       forget: 'keep mine'
     }[state]
-    return clean(id) + ' · ' + action + skill + note
+    return [clean(id) + ' · ' + action + skill + note, ...(differences ?? []).map(clean)]
   })
+  lines.push(...omitted.map(clean))
   if (interactive) p.note(lines.map((line) => wrap(line)).join('\n') || 'No items', 'Shared setup')
   let all = args.includes('--take-all') ? 'take' : 'keep'
   const options = [
@@ -205,7 +208,7 @@ export function joinCommand(args: string[]) {
       }
       const fetched = await fetchSetup({ ...paths, state: temp, config: reuse ? paths.config : temp }, next)
       const rows = await client.preview(fetched.manifest, fetched.read, interactive)
-      const { choices, differences, lines } = await decide(rows, interactive, args)
+      const { choices, differences, lines } = await decide(rows, interactive, args, fetched.omitted)
       if (!interactive && !args.includes('--yes'))
         return {
           differences,
@@ -233,7 +236,8 @@ export function joinCommand(args: string[]) {
         return { schedule, result: await apply(fetched, choices, run) }
       })
       await setup?.()
-      return { ...result, differences, message: result.message + ' Sync runs ' + schedule + '.' }
+      const names = interactive ? [] : rows.flatMap((row) => (row.differences ?? []).map(clean))
+      return { ...result, differences, message: [...names, result.message + ' Sync runs ' + schedule + '.'].join('\n') }
     } catch (err) {
       if (deployed) {
         if (err instanceof Cancelled) throw new Cancelled(warning)

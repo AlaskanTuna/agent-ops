@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
+import { settingsId, sourceSettings } from './settings'
 import { loginFile } from './checks'
 import { unrender } from './render'
 import { sharedRows } from '../catalog'
@@ -28,7 +29,7 @@ function safe(name: string) {
   )
 }
 
-export function itemKind(id: string): 'file' | 'skill' {
+function knownKind(id: string) {
   requireValid(safe(id))
   const parts = id.split('/')
   const name = parts.at(-1)!
@@ -36,14 +37,21 @@ export function itemKind(id: string): 'file' | 'skill' {
     requireValid(!name.startsWith('.') && name !== 'fanout')
     return 'skill'
   }
-  requireValid(
+  if (
     instructions.includes(id) ||
-      id === catalogId ||
-      ((/^\.claude\/(?:agents\/)?[^/]+\.md$/.test(id) ||
-        docs.some((root) => id.startsWith(root + '/') && name.endsWith('.md'))) &&
-        !parts.slice(1).some((p) => p.startsWith('.')))
+    id === catalogId ||
+    id === settingsId ||
+    ((/^\.claude\/(?:agents\/)?[^/]+\.md$/.test(id) ||
+      docs.some((root) => id.startsWith(root + '/') && name.endsWith('.md'))) &&
+      !parts.slice(1).some((p) => p.startsWith('.')))
   )
-  return 'file'
+    return 'file'
+}
+
+export function itemKind(id: string) {
+  const kind = knownKind(id)
+  requireValid(kind)
+  return kind
 }
 
 function record(value: unknown, keys?: string[]): asserts value is Record<string, unknown> {
@@ -71,7 +79,7 @@ function distinct(names: string[], omit?: (name: string, conflict: string) => vo
   }
 }
 
-export function checkManifest(value: unknown): Manifest {
+export function checkManifest(value: unknown, omitUnknown?: string[]): Manifest {
   record(value, ['schema', 'setup', 'key', 'revision', 'items'])
   const { schema, setup, key, revision, items } = value
   requireValid(schema === 1 && typeof setup === 'string' && /^[\w-]{1,128}$/.test(setup))
@@ -80,20 +88,26 @@ export function checkManifest(value: unknown): Manifest {
   distinct(Object.keys(items))
   let count = 0
   for (const [id, item] of Object.entries(items)) {
-    const kind = itemKind(id)
+    const known = knownKind(id)
     record(item)
+    if (!known) {
+      requireValid(omitUnknown)
+      omitUnknown.push(id)
+    }
+    const kind = known ?? item.kind
     if (item.kind === 'link') {
       record(item, ['kind', 'to'])
       requireValid(
-        (kind === 'skill' || instructions.includes(id)) &&
+        (!known || kind === 'skill' || instructions.includes(id)) &&
           typeof item.to === 'string' &&
-          itemKind(item.to) === kind &&
+          safe(item.to) &&
+          (!known || itemKind(item.to) === kind) &&
           Object.hasOwn(items, item.to)
       )
       count++
     } else {
       record(item, ['kind', 'files'])
-      requireValid(item.kind === kind)
+      requireValid((kind === 'file' || kind === 'skill') && item.kind === kind)
       record(item.files, kind === 'file' ? [''] : undefined)
       if (kind === 'skill') requireValid(Object.hasOwn(item.files, 'SKILL.md'))
       distinct(Object.keys(item.files))
@@ -124,6 +138,7 @@ export function checkManifest(value: unknown): Manifest {
     }
     for (const name of chain) done.add(name)
   }
+  for (const id of omitUnknown ?? []) delete manifest.items[id]
   return manifest
 }
 
@@ -359,6 +374,22 @@ export function scan(home = homeDir(), sourceCatalog: boolean | string = true, p
   for (const folder of ['.claude', '.claude/agents', ...skillRoots]) list(folder)
   for (const folder of docs) list(folder, true)
   visit(catalogId, catalog)
+  if (sourceCatalog)
+    attempt(settingsId, () => {
+      const source = sourceSettings(home)
+      if (!source) return
+      const { data } = source
+      modified[settingsId] = source.modified
+      total += data.length
+      count++
+      requireSource(data.length <= fileLimit && total <= totalLimit && count <= 10000, 'settings too large')
+      items[settingsId] = { kind: 'file', files: { '': { mode: 0o644, sha256: manifestHash(data) } } }
+      readers.set(settingsId, () => {
+        requireSource(sourceSettings(home)?.data.equals(data), 'settings changed')
+        return data
+      })
+    })
+  else visit(settingsId)
   distinct([...published, ...Object.keys(items).sort()], (id, conflict) => {
     omitted[id] = 'path conflicts with ' + conflict
     delete items[id]

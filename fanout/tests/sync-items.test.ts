@@ -211,3 +211,59 @@ test('a home symlink is allowed but a file under an outside parent is omitted', 
   expect(result.items['.claude/agents/a.md']).toBeUndefined()
   expect(result.omitted['.claude/agents']).toBeTruthy()
 })
+
+test('the source projects only portable settings and rechecks them when read', async () => {
+  const { home, write } = fixture()
+  const shared = '.config/agent-ops/settings.shared.json'
+  const codex = '.codex/config.toml'
+  write(shared, 'ignored')
+  write(
+    codex,
+    `model = "private"
+model_verbosity = "medium"
+developer_instructions = """
+See ${home}/rules
+"""
+[mcp_servers.on]
+command = "private"
+[mcp_servers.off]
+enabled = false
+command = "private"
+[[skills.config]]
+path = "${home}/.agents/skills/group/tool/SKILL.md"
+enabled = false
+[[skills.config]]
+path = "alias"
+enabled = false
+`
+  )
+  write(
+    '.omp/agent/config.yml',
+    'modelRoles:\n  smol: demo/b\n  custom: private\nenabledModels:\n  - demo/b\ntheme: private\n'
+  )
+  const s = scan(home)
+  expect(Object.keys(s.items)).toEqual([shared])
+  const read = async () => (await s.read(shared, [''])).get('')!.toString()
+  expect(JSON.parse(await read())).toEqual({
+    codex: {
+      model_verbosity: 'medium',
+      developer_instructions: 'See @HOME@/rules\n',
+      disable_mcp: ['off'],
+      disable_skills: ['group/tool']
+    },
+    omp: { smol: 'demo/b', enabledModels: ['demo/b'] }
+  })
+  write(codex, 'model_verbosity = "low"')
+  await expect(read()).rejects.toThrow(SyncError)
+  for (const bad of [
+    'developer_instructions = "@HOME@"',
+    'model_verbosity = "private',
+    `[[skills.config]]\npath = "${home}/.agents/skills/../../escape/SKILL.md"\nenabled = false`
+  ]) {
+    write(codex, bad)
+    const next = scan(home)
+    expect(next.items[shared]).toBeUndefined()
+    expect(next.omitted[shared]).toBeTruthy()
+    expect(next.omitted[shared]).not.toContain('private')
+  }
+})

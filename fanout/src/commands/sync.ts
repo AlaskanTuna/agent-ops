@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import * as p from '@clack/prompts'
 import { wrap } from '../setup/screen'
-import { checks } from '../sync/checks'
+import { checks, settingsSecret } from '../sync/checks'
 import { encode, type JoinCode } from '../sync/code'
+import { settingsId } from '../sync/settings'
 import { scan, catalogId, itemKind } from '../sync/items'
 import { writeDurable } from '../durable'
 import { nowMs } from '../clock'
@@ -122,14 +123,16 @@ async function init(url: string | undefined, args: string[], interactive: boolea
     throw new SyncError('This GitHub repository is public. Run fanout sync init with a private repository.')
   const target = prior?.address ?? (repo ? 'git@github.com:' + repo + '.git' : url)
   const paths = folders()
-  const { items, omitted } = scan(paths.home)
+  const { items, omitted, read } = scan(paths.home)
   const ids = Object.keys(items)
   const findings = checks(
     paths.home,
     items,
-    ids.filter((id) => id !== catalogId),
+    ids.filter((id) => id !== catalogId && id !== settingsId),
     false
   )
+  if (items[settingsId] && settingsSecret((await read(settingsId, [''])).get('')!.toString()))
+    findings[settingsId] = { rule: 'possible secret', file: settingsId }
   const lines = [
     (create ? 'Create private repository ' : 'Share through ') + clean(target),
     ...(warning ? [warning] : []),
@@ -142,7 +145,7 @@ async function init(url: string | undefined, args: string[], interactive: boolea
       )
     }),
     ...Object.entries(omitted).map(([id, why]) => clean('Left out: ' + id + ' (' + why + ')')),
-    'Logins, settings, billing and local notes stay here. Sign in on each machine.',
+    'Logins, permissions, billing and local notes stay here. Sign in on each machine.',
     'Later edits reach the other machines automatically.'
   ]
   if (prior)
@@ -235,8 +238,17 @@ function leave() {
     renameSync(path, to)
   }
   move(join(home, catalogId), catalogId)
+  move(join(home, settingsId), settingsId)
   for (const name of ['git', 'git.pub', 'sign', 'sign.pub']) move(join(config, name), 'keys/' + name)
-  for (const name of ['active.json', 'source.json', 'repo.git', 'notice.json', 'alerts.json', 'setup.json'])
+  for (const name of [
+    'active.json',
+    'settings-state.json',
+    'source.json',
+    'repo.git',
+    'notice.json',
+    'alerts.json',
+    'setup.json'
+  ])
     move(join(state, name), name)
   return { backup, message: 'Left the setup. Your files stay here. The shared model list is off. Backup: ' + backup }
 }

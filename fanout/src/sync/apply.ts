@@ -20,6 +20,7 @@ import { dirname, join } from 'node:path'
 import { homeDir } from '../paths'
 import { checkManifest, itemHash, itemKind } from './items'
 import { diskHash, sha256 } from './hash'
+import { settingsId, applySettings } from './settings'
 import { render } from './render'
 import {
   backups,
@@ -46,6 +47,7 @@ export type Choices = Record<string, 'take' | 'keep'>
 export interface Preview {
   id: string
   state: 'equal' | 'write' | 'held' | 'remove' | 'forget' | 'waiting'
+  differences?: string[]
   reason?: string
   local?: string
   incoming?: string
@@ -53,6 +55,7 @@ export interface Preview {
 export interface Result {
   applied: string[]
   held: { id: string; reason: string }[]
+  skipped?: string[]
   waiting: string[]
 }
 
@@ -199,6 +202,7 @@ async function inspect(
   allowed: Allowed,
   choices: Choices,
   texts: boolean,
+  preview: boolean,
   only?: string
 ) {
   checkManifest(m)
@@ -250,7 +254,11 @@ async function inspect(
           if (size > 400 * MB) throw failure('Setup exceeds 400 MB')
           if (item.kind === 'file') {
             after = itemHash({ kind: 'file', files: { '': { mode, sha256: sha256(data) } } })
-            if (texts) {
+            if (id === settingsId && preview) {
+              const plan = applySettings(data, false)
+              row.differences = plan.differences
+              if (plan.held.length) row.reason = plan.held.join(', ')
+            } else if (texts && id !== settingsId) {
               row.incoming = data.toString()
               if (stat(file)?.isFile()) row.local = readFileSync(file, 'utf8')
             }
@@ -262,6 +270,7 @@ async function inspect(
         if (!previous) owned.add(id)
       } else if (take || before === last[id] || (before === null && !last[id] && !previous?.held.includes(id)))
         row.state = 'write'
+      if (row.reason) row.state = 'held'
       if (extra && !take && row.state === 'write') row.state = 'held'
       if (row.state === 'equal' || row.state === 'write') last[id] = after
     } else {
@@ -270,7 +279,7 @@ async function inspect(
       if (row.state !== 'held') delete last[id]
     }
     if (row.state === 'held')
-      row.reason = extra ? 'Skill contains excluded files' : before ? 'Local version differs' : 'Deleted locally'
+      row.reason ??= extra ? 'Skill contains excluded files' : before ? 'Local version differs' : 'Deleted locally'
     if (row.state === 'write' || row.state === 'remove')
       steps.push({ id, before, after, ...(extra && { whole: true }) })
     rows.push(row)
@@ -334,6 +343,7 @@ function settle(active: Active, { id, before, after, whole }: Step, allowed: All
 }
 
 function commit(journal: Journal, previous: Active | undefined, applied: string[]) {
+  let settings
   const { active, steps } = journal
   if (previous?.transaction !== active.transaction) {
     for (const { id, before, after } of steps) {
@@ -343,6 +353,20 @@ function commit(journal: Journal, previous: Active | undefined, applied: string[
       else delete active.last[id]
       const { file, old } = paths(active, id)
       if (before !== null || last || stat(file) || stat(old)) active.held.push(id)
+    }
+    const incomplete = steps.some((step) => step.id === settingsId && step.after && !applied.includes(settingsId))
+    if (journal.settings && !incomplete) {
+      const item = active.manifest.items[settingsId]
+      const path = target(settingsId)
+      checkParent(path)
+      const data = item && stat(path)?.isFile() ? readFileSync(path) : undefined
+      if (item && (item.kind !== 'file' || !data || sha256(data) !== item.files[''].sha256))
+        active.held.push(settingsId)
+      else {
+        settings = applySettings(data, journal.settings === 'take', active.transaction)
+        if (settings.held.length) active.held.push(settingsId)
+        if (settings.changed && !applied.includes(settingsId)) applied.push(settingsId)
+      }
     }
     writeState('active', active)
   }
@@ -369,6 +393,7 @@ function commit(journal: Journal, previous: Active | undefined, applied: string[
   unlinkSync(join(stateDir(), 'journal.json'))
   flush(stateDir())
   pruneBackups()
+  return settings
 }
 
 const missingReader: ReadFiles = async () => {
@@ -381,6 +406,7 @@ export function receiver(allowed: Allowed, readHeld?: ReadFiles) {
     if (!journal) return
     const previous = readState('active')
     const { active, steps } = journal
+    if (journal.settings && !allowed(settingsId, 'file')) throw failure('Unsafe recovery path')
     for (const { id } of steps) {
       const item = active.manifest.items[id] ?? previous?.manifest.items[id]
       if (item ? !allowed(id, item.kind) : !(['file', 'skill', 'link'] as const).some((k) => allowed(id, k)))
@@ -401,7 +427,15 @@ export function receiver(allowed: Allowed, readHeld?: ReadFiles) {
   ): Promise<Result> {
     const hash = read.manifestHash
     if (hash) checkRevision(m, hash, readState('setup'))
-    const { rows, steps, last, owned, local, size, previous } = await inspect(m, read, allowed, choices, false, only)
+    const { rows, steps, last, owned, local, size, previous } = await inspect(
+      m,
+      read,
+      allowed,
+      choices,
+      false,
+      false,
+      only
+    )
     const disk = statfsSync(stateDir())
     if (disk.bavail * disk.bsize < 2 * size + 32 * MB) throw failure('Insufficient free space')
     const transaction = String(
@@ -442,16 +476,21 @@ export function receiver(allowed: Allowed, readHeld?: ReadFiles) {
       else if (before !== null) backup(file, copy)
     }
     if (personal.length) markPersonal(transaction, personal)
-    const journal = { active, steps, ...(hash && { hash }) }
+    const journal: Journal = { active, steps, ...(hash && { hash }) }
+    const settingsRow = rows.find((row) => row.id === settingsId)
+    if (settingsRow && settingsRow.state !== 'held' && settingsRow.state !== 'waiting')
+      journal.settings = choices[settingsId] === 'take' ? 'take' : 'apply'
     writeState('journal', journal)
     const applied: string[] = []
     for (const step of steps) {
       await stageItem(active, step.id, read, local)
       if (settle(active, step, allowed, previous)) applied.push(step.id)
     }
-    commit(journal, previous, applied)
+    const settings = commit(journal, previous, applied)
     const reasons = new Map(rows.map((row) => [row.id, row.reason]))
+    if (settings?.held.length) reasons.set(settingsId, settings.held.join(', '))
     return {
+      ...(settings?.skipped.length && { skipped: settings.skipped }),
       applied,
       held: held.map((id) => ({
         id,
@@ -484,7 +523,9 @@ export function receiver(allowed: Allowed, readHeld?: ReadFiles) {
       }),
     preview: (manifest: Manifest, readFiles: ReadFiles, texts = false) =>
       // Before a first join there is nothing to recover, and a preview leaves no trace.
-      (stat(stateDir()) ? exclusive : safe)(async () => (await inspect(manifest, readFiles, allowed, {}, texts)).rows),
+      (stat(stateDir()) ? exclusive : safe)(
+        async () => (await inspect(manifest, readFiles, allowed, {}, texts, true)).rows
+      ),
     apply: (manifest: Manifest, readFiles: ReadFiles, choices: Choices = {}) =>
       exclusive(() => run(manifest, readFiles, choices)),
     recover: () => exclusive(() => {}),

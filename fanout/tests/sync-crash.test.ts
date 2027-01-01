@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { receiver } from '../src/sync/apply'
 import { stateDir } from '../src/sync/state'
 
@@ -198,6 +198,63 @@ for (const action of ['edit', 'create', 'delete', 'full', 'unreadable'])
         expect(readFileSync(join(home, id), 'utf8')).toBe('user')
         if (action !== 'delete')
           expect(JSON.parse(proc.stdout.toString()).result.held).toContainEqual({ id, reason: expect.any(String) })
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+const settingsChild = `
+import { mock } from 'bun:test'
+import * as fs from 'node:fs'
+const real = {...fs}
+const home = process.env.HOME
+const config = home+'/.codex/config.toml'
+const action = process.env.ACTION
+let edits = 0
+mock.module('node:fs',()=>({...real,renameSync(from,to) {
+  real.renameSync(from,to)
+  if (action === 'journal' && to.endsWith('/journal.json')) process.kill(process.pid,'SIGKILL')
+  if (action === 'config' && to === config) process.kill(process.pid,'SIGKILL')
+  if (to.includes('/backups/') && to.endsWith('/config.toml') && edits < Number(action)) {
+    real.writeFileSync(config,'model = "local'+(++edits)+'"')
+  }
+}}))
+const {receiver} = await import('./apply')
+const {manifestHash} = await import('./items')
+const id = '.config/agent-ops/settings.shared.json'
+const data = Buffer.from(JSON.stringify({codex:{model_verbosity:action==='next'?'medium':'low'}}))
+const manifest = {schema:1,setup:'test',key:1,revision:1,items:{
+  [id]:{kind:'file',files:{'':{mode:420,sha256:manifestHash(data)}}}
+}}
+const result = await receiver(()=>true).apply(manifest,async()=>new Map([['',data]]))
+console.log(JSON.stringify(result.held))
+`
+
+for (const action of ['journal', 'config', '1', '2'])
+  test('settings recover from a kill or concurrent edit at ' + action, () => {
+    const home = mkdtempSync(join(tmpdir(), 'settings-race-'))
+    const config = join(home, '.codex/config.toml')
+    const run = (mode: string) =>
+      Bun.spawnSync([process.execPath, '-e', settingsChild], {
+        cwd: join(import.meta.dir, '../src/sync'),
+        env: { ...process.env, HOME: home, ACTION: mode }
+      })
+    try {
+      mkdirSync(dirname(config))
+      writeFileSync(config, 'model = "local"')
+      const first = run(action)
+      expect(first.stderr.toString()).toBe('')
+      if (action === 'journal' || action === 'config') {
+        expect(first.signalCode).toBe('SIGKILL')
+        expect(run('resume').stdout.toString().trim()).toBe('[]')
+        expect(run('next').stdout.toString().trim()).toBe('[]')
+        expect(Bun.TOML.parse(readFileSync(config, 'utf8'))).toEqual({ model: 'local', model_verbosity: 'medium' })
+      } else if (action === '1') {
+        expect(Bun.TOML.parse(readFileSync(config, 'utf8'))).toEqual({ model: 'local1', model_verbosity: 'low' })
+      } else {
+        expect(first.stdout.toString()).toContain('changed during sync')
+        expect(readFileSync(config, 'utf8')).toBe('model = "local2"')
       }
     } finally {
       rmSync(home, { recursive: true, force: true })

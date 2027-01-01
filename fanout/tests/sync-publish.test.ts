@@ -677,3 +677,76 @@ test('bad or empty shared settings never replace the last valid model list', asy
     expect((await remote()).items[id]).toEqual(first.items[id])
   }
 }, 15000)
+
+test('settings are checked for secrets, signed without private fields and undone into existing configs', async () => {
+  const { opts, reader, remote } = fixture()
+  const id = '.config/agent-ops/settings.shared.json'
+  const codex = '.codex/config.toml'
+  const omp = '.omp/agent/config.yml'
+  const path = write(
+    codex,
+    `model_verbosity = 'low'
+developer_instructions = "${home}/notes"
+model = "private"
+`
+  )
+  const yml = write(omp, 'modelRoles:\n  default: demo/a\nenabledModels:\n  - demo/a\n')
+  write('.omp/agent/models.yml', 'providers:\n  demo:\n    apiKey: fixture\n')
+  await publish(opts)
+  const first = await remote()
+  expect(Object.keys(first.items).sort()).toEqual([doc, id].sort())
+  const [data] = await reader.blobs(first.head, ['setup/' + id])
+  expect(data.toString()).not.toContain(home)
+  expect(data.toString()).not.toContain('private')
+  expect(reader.has(first.head, 'setup/' + codex)).toBeFalse()
+  expect(existsSync(join(home, id))).toBeFalse()
+  write(codex, 'developer_instructions = "sk-' + 'a7'.repeat(15) + '"')
+  expect((await publish(opts)).held[id].rule).toBe('possible secret')
+  const second = "model_verbosity = 'high' # keep\nmodel = 'new local'\n"
+  write(codex, second)
+  chmodSync(path, 0o644)
+  write(omp, 'modelRoles:\n  default: demo/b\nenabledModels:\n  - demo/b\ntheme: mine\n')
+  await publish(opts)
+  write(codex, second.replace('high', 'medium'))
+  await expect(undo(opts)).rejects.toThrow(/edit/)
+  const { backup } = await undo(opts, { dropEdits: true })
+  expect(readFileSync(join(backup, codex), 'utf8')).toBe(second.replace('high', 'medium'))
+  expect(statSync(join(backup, codex)).mode & 0o777).toBe(0o600)
+  expect(readFileSync(join(backup, '.personal'), 'utf8')).toContain(codex)
+  expect(readFileSync(path, 'utf8')).toContain("model_verbosity = 'low' # keep")
+  expect(Bun.TOML.parse(readFileSync(path, 'utf8'))).toMatchObject({
+    model: 'new local',
+    developer_instructions: home + '/notes'
+  })
+  expect(readFileSync(yml, 'utf8')).toBe('modelRoles:\n  default: demo/a\nenabledModels:\n  - demo/a\ntheme: mine\n')
+  expect(existsSync(join(home, id))).toBeFalse()
+  expect((await publish(opts)).state).toBe('current')
+})
+
+test('an interrupted settings undo rolls back before push and stays applied after push', async () => {
+  const { opts } = fixture()
+  const id = '.codex/config.toml'
+  const path = write(id, 'model_verbosity = "low"')
+  await publish(opts)
+  write(id, 'model_verbosity = "high"')
+  await publish(opts)
+  cutPush('before', 'undo')
+  expect((await publish(opts)).state).toBe('current')
+  expect(readFileSync(path, 'utf8')).toBe('model_verbosity = "high"')
+  cutPush('after', 'undo')
+  expect((await publish(opts)).state).toBe('current')
+  expect(readFileSync(path, 'utf8')).toBe('model_verbosity = "low"')
+})
+
+test('undo leaves a dropped setting alone without sharing it again on the next scan', async () => {
+  const { opts, remote } = fixture()
+  await publish(opts)
+  const path = write('.codex/config.toml', 'model_verbosity = "medium"')
+  await publish(opts)
+  await undo(opts)
+  expect(readFileSync(path, 'utf8')).toBe('model_verbosity = "medium"')
+  expect((await publish(opts)).state).toBe('current')
+  writeFileSync(path, 'model_verbosity = "low"')
+  expect((await publish(opts)).state).toBe('published')
+  expect((await remote()).items['.config/agent-ops/settings.shared.json']).toBeDefined()
+})
