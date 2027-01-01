@@ -17,10 +17,14 @@ export function nowIso(): string {
   return new Date(nowMs()).toISOString()
 }
 
-export async function sleepClock(ms: number): Promise<void> {
+/** Sleep, or stop early once `stop` says so. */
+export async function sleepClock(ms: number, stop: () => boolean = () => false): Promise<void> {
   if (process.env.FANOUT_NO_SLEEP === '1') {
     virtualOffsetMs += ms
     return
   }
-  await new Promise((r) => setTimeout(r, ms))
+  const end = performance.now() + ms
+  for (let left = ms; left > 0 && !stop(); left = end - performance.now()) {
+    await new Promise((r) => setTimeout(r, Math.min(left, 250)))
+  }
 }

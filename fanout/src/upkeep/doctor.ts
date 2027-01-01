@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFile
 import { join } from 'node:path'
 import { adapterFor } from '../adapters/index'
 import { harnessConfigured, siblingHarnesses, siblingHome } from '../adapters/siblings'
-import { homeDir } from '../paths'
+import { dataDir, homeDir } from '../paths'
 import { loadCatalog } from '../catalog'
 import { LEDGER_WINDOW_MS, nowIso, nowMs } from '../clock'
 import { appendEvent, readEvents } from '../events'
@@ -217,7 +217,7 @@ function checkAaKey(): Check {
 }
 
 function checkLearned(): Check {
-  const dir = join(process.env.FANOUT_HOME ?? '', 'learned')
+  const dir = join(dataDir(), 'learned')
   const jsonFiles = ['catalog.auto.json', 'patterns.json', 'benchmarks.json']
   for (const f of jsonFiles) {
     const path = join(dir, f)
@@ -245,7 +245,7 @@ function checkLearned(): Check {
 function checkLedger(): Check {
   let skipped = 0
   try {
-    const eventsDir = join(process.env.FANOUT_HOME ?? '', 'events')
+    const eventsDir = join(dataDir(), 'events')
     if (!existsSync(eventsDir)) return { name: 'ledger', level: 'PASS', detail: '0 future-version events skipped' }
     for (const f of readdirSync(eventsDir)) {
       if (!f.endsWith('.jsonl')) continue

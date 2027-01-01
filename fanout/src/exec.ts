@@ -23,6 +23,8 @@ export interface RunProcessOptions {
   logErr: string
   stdinPath?: string
   stdinText?: string
+  /** Keys the worker holds. They are replaced before its output is stored. */
+  secrets?: string[]
   onSpawn?: (info: SpawnInfo) => void
 }
 
@@ -113,6 +115,47 @@ export function workerEnv(adapter: Adapter, built: BuiltCommand): Record<string,
   return env
 }
 
+/** Replace known secrets in a byte stream, also when one is split across two chunks. */
+function redactor(secrets: string[]): { push(d: Buffer): Buffer; end(): Buffer } {
+  const keys = [...new Set(secrets)].filter((s) => s.length >= 8).map((s) => Buffer.from(s))
+  keys.sort((a, b) => b.length - a.length)
+  const mark = Buffer.from('[secret]')
+  let held = Buffer.alloc(0)
+  const clean = (d: Buffer): Buffer => {
+    let out = d
+    for (const k of keys) {
+      const parts: Buffer[] = []
+      let from = 0
+      for (let at = out.indexOf(k); at >= 0; at = out.indexOf(k, from)) {
+        parts.push(out.subarray(from, at), mark)
+        from = at + k.length
+      }
+      if (from > 0) out = Buffer.concat([...parts, out.subarray(from)])
+    }
+    return out
+  }
+  return {
+    push(d) {
+      if (keys.length === 0) return d
+      const all = clean(Buffer.concat([held, d]))
+      // Hold back only a tail that could be the start of a secret, so live logs stay current.
+      let keep = 0
+      for (const k of keys) {
+        for (let n = Math.min(k.length - 1, all.length); n > keep; n--) {
+          if (all.subarray(all.length - n).equals(k.subarray(0, n))) keep = n
+        }
+      }
+      held = Buffer.from(all.subarray(all.length - keep))
+      return all.subarray(0, all.length - keep)
+    },
+    end() {
+      const rest = held
+      held = Buffer.alloc(0)
+      return rest
+    }
+  }
+}
+
 export async function runProcess(argv: string[], o: RunProcessOptions): Promise<ProcessResult> {
   mkdirSync(dirname(o.logOut), { recursive: true, mode: 0o700 })
   mkdirSync(dirname(o.logErr), { recursive: true, mode: 0o700 })
@@ -158,9 +201,13 @@ export async function runProcess(argv: string[], o: RunProcessOptions): Promise<
     let timedOut = false
     let done = false
     const timers: ReturnType<typeof setTimeout>[] = []
+    const outSecrets = redactor(o.secrets ?? [])
+    const errSecrets = redactor(o.secrets ?? [])
     const finish = (exit: number | null) => {
       if (done) return
       done = true
+      onOut(outSecrets.end())
+      onErr(errSecrets.end())
       for (const t of timers) clearTimeout(t)
       if (outFd >= 0) {
         try {
@@ -178,27 +225,26 @@ export async function runProcess(argv: string[], o: RunProcessOptions): Promise<
       }
       resolvePromise({ exit, stdout, stderr, timedOut })
     }
-    const decoder = new TextDecoder()
-    child.stdout?.on('data', (d: Buffer) => {
-      if (outFd >= 0) {
-        try {
-          writeSync(outFd, d)
-        } catch {
-          // ignore
-        }
+    const write = (fd: number, d: Buffer) => {
+      if (fd < 0) return
+      try {
+        writeSync(fd, d)
+      } catch {
+        // ignore
       }
-      stdout = (stdout + decoder.decode(d, { stream: true })).slice(-STDOUT_TAIL)
-    })
-    child.stderr?.on('data', (d: Buffer) => {
-      if (errFd >= 0) {
-        try {
-          writeSync(errFd, d)
-        } catch {
-          // ignore
-        }
-      }
-      stderr = (stderr + decoder.decode(d, { stream: true })).slice(-STDERR_TAIL)
-    })
+    }
+    const outDecoder = new TextDecoder()
+    const errDecoder = new TextDecoder()
+    const onOut = (d: Buffer) => {
+      write(outFd, d)
+      stdout = (stdout + outDecoder.decode(d, { stream: true })).slice(-STDOUT_TAIL)
+    }
+    const onErr = (d: Buffer) => {
+      write(errFd, d)
+      stderr = (stderr + errDecoder.decode(d, { stream: true })).slice(-STDERR_TAIL)
+    }
+    child.stdout?.on('data', (d: Buffer) => onOut(outSecrets.push(d)))
+    child.stderr?.on('data', (d: Buffer) => onErr(errSecrets.push(d)))
     if (child.pid) {
       try {
         o.onSpawn?.({ pid: child.pid, pgid: child.pid })

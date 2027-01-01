@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { sandbox } from './helpers/sandbox'
 
@@ -138,6 +138,60 @@ test('a plain (non-git) dir gets the inputs and is cleaned afterwards', async ()
   const args = ['run', '--brief', sb.brief('x'), '--dir', plain, '--kind', 'transcribe', '--attach', target]
   const r = await sb.fanout(args)
   expect(r.code).toBe(0)
-  expect(readFileSync(join(plain, 'probe.txt'), 'utf8')).toContain('.fanout/inputs/target.txt=TARGET-BODY')
+  expect(readFileSync(join(plain, 'probe.txt'), 'utf8')).toMatch(/\.fanout\/inputs-\w+\/target\.txt=TARGET-BODY/)
   expect(existsSync(join(plain, '.fanout'))).toBe(false)
+})
+
+test('a plain dir keeps its own .fanout/inputs, and the brief names the job folder', async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['inputs_probe'] })
+  const plain = join(sb.home, 'plain')
+  mkdirSync(join(plain, '.fanout', 'inputs'), { recursive: true })
+  writeFileSync(join(plain, '.fanout', 'inputs', 'target.txt'), 'MINE\n')
+  const target = file(sb, 'target.txt', 'TARGET-BODY\n')
+  const brief = sb.brief('Read .fanout/inputs/target.txt and copy it.')
+  const r = await sb.fanout(['run', '--brief', brief, '--dir', plain, '--kind', 'transcribe', '--attach', target])
+  expect(r.code).toBe(0)
+  expect(readFileSync(join(plain, '.fanout', 'inputs', 'target.txt'), 'utf8')).toBe('MINE\n')
+  expect(readdirSync(join(plain, '.fanout'))).toEqual(['inputs'])
+  const probe = readFileSync(join(plain, 'probe.txt'), 'utf8')
+  const dir = /(\.fanout\/inputs-\w+)\/target\.txt=TARGET-BODY/.exec(probe)?.[1]
+  expect(dir).toBeDefined()
+  expect(probe).toContain(`Read ${dir}/target.txt and copy it.`)
+  expect(probe).toContain(`Attached inputs (read-only copies): ${dir}/target.txt`)
+})
+
+test('a second attempt in a plain dir names its own inputs folder', async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['rate_limited'], 'fake2/f1-b': ['inputs_probe'], 'fake/f1-b': ['inputs_probe'] })
+  const plain = join(sb.home, 'plain')
+  mkdirSync(plain)
+  const target = file(sb, 'target.txt', 'TARGET-BODY\n')
+  const brief = sb.brief('Read .fanout/inputs/target.txt.')
+  const r = await sb.fanout(['run', '--brief', brief, '--dir', plain, '--kind', 'transcribe', '--attach', target])
+  expect(r.stdout).toContain('FALLBACK fake/f1-a')
+  const end = sb.ledger().findLast((e) => e.event === 'job_end')
+  expect(end?.outcome).toBe('ok')
+  if (existsSync(join(plain, 'probe.txt'))) {
+    const probe = readFileSync(join(plain, 'probe.txt'), 'utf8')
+    expect(probe).toContain(`.fanout/inputs-${end?.job}/target.txt=TARGET-BODY`)
+    expect(probe).toContain(`Read .fanout/inputs-${end?.job}/target.txt.`)
+  } else throw new Error('the second attempt did not run the probe')
+})
+
+test("another job's inputs in a plain dir do not count as this job's edits", async () => {
+  const sb = sandbox()
+  sb.script({ 'fake/f1-a': ['rate_limited'] })
+  const plain = join(sb.home, 'plain')
+  mkdirSync(plain)
+  const target = file(sb, 'target.txt', 'TARGET-BODY\n')
+  // The stand-in adds a second job's inputs while the first worker runs.
+  const other = join(plain, '.fanout', 'inputs-OTHER')
+  const real = Bun.which('bun')
+  const act = `case "$*" in *fake-worker*rate_limited*) mkdir -p "${other}"; echo x > "${other}/y";; esac`
+  sb.bin('bun', `#!/bin/sh\n${act}\nexec "${real}" "$@"\n`)
+  const r = await sb.fanout(['run', '--brief', sb.brief(), '--dir', plain, '--kind', 'transcribe', '--attach', target])
+  expect(existsSync(other)).toBe(true)
+  expect(r.stdout).toContain('FALLBACK fake/f1-a')
+  expect(r.code).toBe(0)
 })

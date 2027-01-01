@@ -8,7 +8,7 @@ import { adapterFor } from './adapters/index'
 import { detectCaller } from './caller'
 import { kindInfo, type CatalogRow, loadCatalog } from './catalog'
 import { chunkClass, rowClass } from './dataclass'
-import { classify, defaultScope } from './classify'
+import { defaultScope } from './classify'
 import { billableCost, billableCostAsync, estimate, estimateLine, type Estimate } from './cost'
 import { appendEvent, readEvents } from './events'
 import { killGroup, readStartTicks, runProcess, workerEnv } from './exec'
@@ -33,8 +33,8 @@ import { scrubTail } from './scrub'
 import { newId } from './ulid'
 import { LEDGER_WINDOW_MS, nowIso, nowMs, sleepClock } from './clock'
 import { writeDurable } from './durable'
-import { openWorkspace } from './workspace'
-import { type Attachment, attachedLine, resolveAttachments, unattachedPaths } from './attach'
+import { NoSafeCopy, openWorkspace, type Workspace } from './workspace'
+import { type Attachment, INPUTS_DIR, attachedLine, resolveAttachments, unattachedPaths } from './attach'
 
 export interface RunOptions {
   brief: string
@@ -57,6 +57,8 @@ export interface RunOptions {
   allow?: string[]
   attach?: string[]
   bypass?: boolean
+  /** --in-place: edit a Git folder directly when no safe copy of it can be made. */
+  inPlace?: boolean
   dryRun?: boolean
   /** --no-nudge: a writing job that changed no file is not retried once with a nudge. */
   noNudge?: boolean
@@ -503,13 +505,13 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
   process.once('SIGTERM', onTerm)
   process.once('SIGINT', onInt)
   try {
-    // The worker reads its brief from this copy, which also names the attached inputs.
-    let workerBrief = o.brief
-    if (attachments.length > 0) {
-      workerBrief = join(dataDir(), 'logs', `${root}.brief`)
-      mkdirSync(join(dataDir(), 'logs'), { recursive: true, mode: 0o700 })
-      writeDurable(workerBrief, `${briefText.replace(/\s+$/, '')}\n\n${attachedLine(attachments)}\n`)
-    }
+    // Every attempt reads this copy: the caller may reuse or delete its own file. It also names the attached inputs.
+    const workerBrief = join(dataDir(), 'logs', `${root}.brief`)
+    mkdirSync(join(dataDir(), 'logs'), { recursive: true, mode: 0o700 })
+    writeDurable(
+      workerBrief,
+      attachments.length > 0 ? `${briefText.replace(/\s+$/, '')}\n\n${attachedLine(attachments)}\n` : briefText
+    )
     briefFile = workerBrief
     const { caller, session, terminal } = detectCaller()
     const repo = repoName(dir)
@@ -553,7 +555,21 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         return false
       }
     }
+    /** End the chain on a signal that arrived while no worker was running. */
+    const interrupted = (): { code: number; block: string; root: string } => {
+      if (activeTrial) {
+        releaseTrial(activeTrial)
+        activeTrial = undefined
+      }
+      const failedText = `FAILED interrupted by ${signal} before the next attempt`
+      if (attempts.length === 0) recordNoAttempt(root, dir, failedText)
+      const block = liveBlock(root, { ...(preFallback ? { preFallback } : {}), notes, failedText }, liveValues())
+      console.log(block)
+      writeBlock(root, block)
+      return { code: signal === 'SIGTERM' ? 143 : 130, block, root }
+    }
     for (;;) {
+      if (signal) return interrupted()
       const next = nextCandidate(list, tried, skippedHarness, deferred)
       if (!next) {
         const now = nowMs()
@@ -567,7 +583,8 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         if (target && !waited && !o.pin && target.until - now < 30 * 60 * 1000) {
           const waitS = Math.max(1, Math.round((target.until - now) / 1000))
           console.error(`WAIT ${waitS}s until ${formatLocalHM(target.until)}`)
-          await sleepClock(waitS * 1000)
+          await sleepClock(waitS * 1000, () => signal !== undefined)
+          if (signal) continue
           waited = true
           notes.push(
             `NOTE waited ${waitS}s for ${target.harness}/${target.model} to reset (${formatLocalHM(target.until)})`
@@ -694,7 +711,33 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       }
       const startTs = nowMs()
       const startMono = performance.now()
-      const ws = openWorkspace(dir, root, job, attempt, attachments)
+      let ws: Workspace
+      try {
+        ws = openWorkspace(dir, root, job, attempt, attachments, o.inPlace === true)
+      } catch (err) {
+        if (!(err instanceof NoSafeCopy)) throw err
+        if (activeTrial) {
+          releaseTrial(activeTrial)
+          activeTrial = undefined
+        }
+        const failedText = `FAILED no safe copy: ${err.message}. ${attempts.length === 0 ? 'Nothing was run' : 'The chain stopped'}. Fix the repository, or pass --in-place to let the worker edit ${dir} directly.`
+        if (attempts.length === 0) recordNoAttempt(root, dir, failedText)
+        const block = liveBlock(root, { ...(preFallback ? { preFallback } : {}), notes, failedText }, liveValues())
+        console.log(block)
+        writeBlock(root, block)
+        return { code: 1, block, root }
+      }
+      if (ws.inPlace !== undefined) {
+        const note = `NOTE no safe copy (${ws.inPlace}); --in-place let the worker edit ${dir} directly`
+        if (!notes.includes(note)) notes.push(note)
+      }
+      // Outside a worktree the inputs sit in the job's own folder, so the brief must name that one.
+      let attemptBrief = briefFile
+      if (attachments.length > 0 && ws.inputsDir !== INPUTS_DIR) {
+        attemptBrief = join(dataDir(), 'logs', `${job}.inputs-brief`)
+        const text = readFileSync(briefFile, 'utf8').replaceAll(`${INPUTS_DIR}/`, `${ws.inputsDir}/`)
+        writeDurable(attemptBrief, text)
+      }
       // An adapter can refuse a candidate before anything starts (brief too large for argv, missing key):
       // note it and move on without a job_start, so nothing is spent and nothing is reported as run.
       let built: BuiltCommand
@@ -703,7 +746,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           model: next.row.model,
           effort: next.effort,
           cwd: ws.cwd,
-          briefPath: briefFile,
+          briefPath: attemptBrief,
           job,
           outDir: join(dataDir(), 'logs'),
           timeoutS,
@@ -719,13 +762,21 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         tried.add(`${next.row.harness}/${next.row.model}`)
         pendingSkips.push({ from: `${next.row.harness}/${next.row.model}`, reason: why })
         pendingReason = 'fallback'
-        ws.finish(job)
+        ws.discard()
         attempt -= 1
         if (activeTrial) {
           releaseTrial(activeTrial)
           activeTrial = undefined
         }
         continue
+      }
+      if (signal) {
+        ws.discard()
+        return interrupted()
+      }
+      if (ws.submodules) {
+        const note = 'NOTE this repository has submodules; the worker cannot see or change the files inside them'
+        if (!notes.includes(note)) notes.push(note)
       }
       for (const sk of pendingSkips.splice(0)) {
         notes.push(
@@ -785,6 +836,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         timeoutS,
         logOut,
         logErr,
+        secrets: built.secrets,
         ...(built.stdinPath !== undefined ? { stdinPath: built.stdinPath } : {}),
         ...(built.stdinText !== undefined ? { stdinText: built.stdinText } : {}),
         onSpawn: (info) => {
@@ -855,11 +907,17 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         // fall back to the captured tail
       }
       const usage = adapter.usage(usageText)
-      const classified = classify(adapter, out, endTs)
+      const classified = adapter.classify(out, endTs)
       let outcome = classified.outcome
       if (outcome === 'ok' && kindInfo(o.kind).writes) {
         const changed = ws.changedFiles()
         if (Array.isArray(changed) && changed.length === 0) outcome = 'no_effect'
+        const ignored = outcome === 'no_effect' ? ws.ignoredFiles() : []
+        if (ignored.length > 0) {
+          notes.push(
+            `NOTE the repository ignores what the worker wrote, so no patch has it: ${ignored.slice(0, 3).join(', ')}`
+          )
+        }
       }
       // Only the nudged retry was told it may answer NO_CHANGE_NEEDED.
       const noChange =
@@ -910,10 +968,38 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       appendEvent(endEvent)
       const rowKey = `${next.row.harness}/${next.row.model}`
       recordFirstUse(next.row, outcome, caller, session, repo)
+      // Outside a worktree the edits are in the user's own files, so another attempt would run on top of them.
+      const dirtyStop = (): string | undefined => {
+        if (ws.mode !== 'plain') return undefined
+        const changed = ws.changedFiles()
+        if (changed !== 'unknown' && changed.length === 0) return undefined
+        if (changed === 'unknown' && !kindInfo(o.kind).writes) return undefined
+        const may = changed === 'unknown' ? 'may have changed' : 'changed'
+        stopNote = `NOTE attempt ${attempt} ${may} files outside git; not retrying`
+        attempts.push({ harness: next.row.harness, model: next.row.model, outcome })
+        finishAttempt()
+        const block = liveBlock(
+          root,
+          { ...(preFallback ? { preFallback } : {}), notes: [...notes, stopNote], failedText: '' },
+          liveValues()
+        )
+        console.log(block)
+        writeBlock(root, block)
+        return block
+      }
       const hitTurnCap =
         outcome === 'job_error' &&
         (/max.?turns/i.test(classified.pattern ?? '') || /error_max_turns/.test(out.stdout.slice(-4096)))
-      if (hitTurnCap && o.maxTurns === undefined && !turnRetried && next.row.billing !== 'per_call' && turnsNow < 500) {
+      if (
+        hitTurnCap &&
+        o.maxTurns === undefined &&
+        !turnRetried &&
+        next.row.billing !== 'per_call' &&
+        turnsNow < 500 &&
+        attempt < maxAttempts
+      ) {
+        const stopBlock = dirtyStop()
+        if (stopBlock !== undefined) return { code: 1, block: stopBlock, root }
         const raised = Math.min(500, turnsNow * 3)
         notes.push(
           `NOTE ${next.row.harness}/${next.row.model} hit its ${turnsNow}-turn limit; retrying once with ${raised} turns`
@@ -991,7 +1077,9 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       if (outcome === 'unknown') {
         const seen = (unknownCounts.get(rowKey) ?? 0) + 1
         unknownCounts.set(rowKey, seen)
-        if (seen === 1) {
+        if (seen === 1 && attempt < maxAttempts) {
+          const stopBlock = dirtyStop()
+          if (stopBlock !== undefined) return { code: 1, block: stopBlock, root }
           attempts.push({ harness: next.row.harness, model: next.row.model, outcome })
           pendingReason = 'retry'
           finishAttempt({ tried: false, release: false })
@@ -999,6 +1087,8 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         }
       }
       if (outcome === 'timeout') {
+        const dirty = dirtyStop()
+        if (dirty !== undefined) return { code: 1, block: dirty, root }
         const prior = attempts.filter((a) => a.outcome === 'timeout').length
         attempts.push({ harness: next.row.harness, model: next.row.model, outcome })
         finishAttempt()
@@ -1031,7 +1121,8 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         outcome === 'auth_error' ||
         outcome === 'model_unavailable' ||
         outcome === 'worker_error' ||
-        outcome === 'unknown'
+        // One unexplained failure is no proof that the model is unavailable.
+        (outcome === 'unknown' && (unknownCounts.get(rowKey) ?? 0) > 1)
       ) {
         const scope = classified.scope ?? defaultScope(outcome)
         const at =
@@ -1060,34 +1151,9 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           repo
         })
       }
-      if (
-        (outcome === 'rate_limited' ||
-          outcome === 'quota_exhausted' ||
-          outcome === 'credits_exhausted' ||
-          outcome === 'auth_error' ||
-          outcome === 'model_unavailable' ||
-          outcome === 'worker_error' ||
-          outcome === 'unknown') &&
-        ws.mode === 'plain'
-      ) {
-        const changed = ws.changedFiles()
-        if (changed !== 'unknown' && changed.length > 0) {
-          stopNote = `NOTE attempt ${attempt} changed files outside git; not retrying`
-          attempts.push({ harness: next.row.harness, model: next.row.model, outcome })
-          finishAttempt()
-          const block = liveBlock(
-            root,
-            {
-              ...(preFallback ? { preFallback } : {}),
-              notes: [...notes, stopNote],
-              failedText: ''
-            },
-            liveValues()
-          )
-          console.log(block)
-          writeBlock(root, block)
-          return { code: 1, block, root }
-        }
+      if (outcome !== 'ok') {
+        const stopBlock = dirtyStop()
+        if (stopBlock !== undefined) return { code: 1, block: stopBlock, root }
       }
       if (
         outcome === 'rate_limited' ||

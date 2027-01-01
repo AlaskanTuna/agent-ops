@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { sandbox } from './helpers/sandbox'
 
@@ -112,6 +112,9 @@ test('a 130 KB brief skips agy', async () => {
   const r = await sb.fanout(['run', '--brief', brief, '--dir', sb.repo, '--kind', 'transcribe'])
   expect(r.stdout).toContain('NOTE agy: brief too large for agy argv')
   expect(r.stdout.split('\n')[0]).toMatch(/harness=fake model=f1-a outcome=ok/)
+  // The next candidate still gets its own copy, never the caller's folder.
+  expect(r.stdout).toContain('WORKTREE=')
+  expect(existsSync(join(sb.repo, 'out.txt'))).toBe(false)
   expect(r.stdout).toContain('not started (brief too large for agy argv) -> fake/f1-a')
 }, 30000)
 
