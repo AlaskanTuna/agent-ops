@@ -34,7 +34,9 @@ Test: port open, port closed, and opened during the wait. Model list with a good
 
 ### 3. DuckDB from beside the program
 
-`duckdb.ts` starts a separate process, `__query`, which reads SQL from stdin and prints JSON rows. It gets `PATH` and nothing else from the environment. Limits: 2 threads, 512 MB memory, 2 GB temporary disk space, no extension downloads.
+`duckdb.ts` starts a separate process, `__query`, which reads SQL from stdin and prints JSON rows. It gets `PATH` and nothing else from the environment. Limits: 2 threads, 1 GB memory, 2 GB temporary disk space, no extension downloads.
+
+DuckDB reserves buffers for the longest allowed line in each thread. With the current 200 MB line limit, `insights` ran out of memory at 512 MB, 1 GB and 1.5 GB on 2.5 GB of real transcripts. With a 32 MB line limit and insertion order off, it finished in 5 seconds under 1 GB. The longest real line was 4.5 MB. So `insights.sql` uses 32 MB.
 
 Order: the library beside the program, then the `duckdb` command on `PATH`. The second keeps today's bundle working and goes away in phase 3. Separate messages for "not available" and "the query failed", because today both say DuckDB is missing.
 
