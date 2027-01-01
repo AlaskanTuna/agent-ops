@@ -27,7 +27,8 @@ WITH raw AS (
 turns AS (
   SELECT
     id,
-    any_value(sid) AS sid,
+    -- A resumed session repeats earlier responses. Always count them under the same session.
+    min(sid) AS sid,
     bool_or(side) AS side,
     min(ts) AS ts,
     max(coalesce((u ->> 'input_tokens')::BIGINT, 0)) AS fresh,
