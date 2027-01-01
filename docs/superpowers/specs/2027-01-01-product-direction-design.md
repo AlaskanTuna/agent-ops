@@ -29,23 +29,100 @@ agent-ops started as one person's setup. It should become an open source tool th
 
 ## Approaches
 
-|      | 1. Rewrite as one program                                                                        | 2. Improve in place (chosen)                        | 3. Split into two products                                        |
-| ---- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------- | ----------------------------------------------------------------- |
-| Idea | Move sync from Python to TypeScript, then delete the Python                                      | Keep both engines. Remove what is tied to one owner | Publish routing and sync separately                               |
-| Good | One language, easier macOS support                                                               | Keeps tested recovery code. Each step is small      | Each is simpler to explain                                        |
-| Bad  | Replaces about 3,700 lines of working file-safety code at the same time as releases and accounts | Two languages stay for now                          | Sync stops being part of agent-ops, which the owner does not want |
+The owner chose approach 1.
 
-One program remains a sensible destination, with no deadline. Start it only when keeping Python costs more than replacing it, or when macOS users need it.
+|      | 1. One program (chosen)                                                         | 2. Improve in place                                    | 3. Split into two products          |
+| ---- | ------------------------------------------------------------------------------- | ------------------------------------------------------ | ----------------------------------- |
+| Idea | Move sync, release and update from Python to TypeScript, then delete the Python | Keep both engines and remove what is tied to one owner | Publish routing and sync separately |
+| Good | One language, one install, nothing else to set up                               | Smallest change                                        | Each is simpler to explain          |
+| Bad  | Replaces about 3,700 lines of tested file-safety code                           | Two languages stay                                     | Sync stops being part of agent-ops  |
+
+The risk of approach 1 is losing what the Python already handles, such as a crash halfway through an update. So the 4,992 lines of Python tests become the checklist for the new code, and the old receiver stays installed until the new one passes it.
+
+## Stack
+
+One TypeScript program, compiled to one file per platform. Users install nothing else except Git, OpenSSH and the agent CLIs they choose.
+
+| Layer                         | Choice                                                  | Why                                                                                                           |
+| ----------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Language                      | TypeScript 7, strict                                    | Fanout already uses it                                                                                        |
+| Runtime                       | Bun 1.4, pinned, built with `bun build --compile`       | One file with no Bun or Python needed. Loading `.env` and `bunfig.toml` from the current folder is turned off |
+| Platforms                     | Linux and WSL2, x64 and arm64                           | macOS later                                                                                                   |
+| Commands                      | The existing parser                                     | No framework needed                                                                                           |
+| Checking config and manifests | Zod                                                     | These files cross a trust boundary                                                                            |
+| Editing user config           | `@decimalturn/toml-patch`, `yaml`, `jsonc-parser`       | Change one key and keep the user's comments                                                                   |
+| Job records                   | JSONL files, append only                                | Already in use. The source of truth                                                                           |
+| Reports                       | SQLite, built into Bun                                  | An index that can be deleted and rebuilt                                                                      |
+| Setup storage                 | The user's private Git repository, through system `git` | Works with any host                                                                                           |
+| Signing                       | Ed25519 SSH keys through `ssh-keygen`                   | Already in use and already installed                                                                          |
+| Secret check                  | Built-in patterns, plus gitleaks when installed         | A new user should not need gitleaks                                                                           |
+| Schedule                      | systemd user timers                                     | Without systemd, check when a command runs                                                                    |
+| Build and release             | GitHub Actions, GitHub Releases, build attestations     | Free for a public repository                                                                                  |
+| Tests                         | `bun test`, the fake harness, clean containers          | No accounts or quota needed                                                                                   |
+| Code checks                   | `tsc`, Prettier, commitlint, husky, gitleaks            | Already in use                                                                                                |
+| Optional                      | CLIProxyAPI, for providers that need it                 | Off unless the user turns it on                                                                               |
+
+There is no server, hosted database, web dashboard or background daemon.
+
+**Tried on 1 January 2027:** fanout compiled for Linux x64 and arm64 at about 81 MB each. The x64 file started in 0.04 seconds with neither Bun nor Python on its path. The TOML and YAML libraries kept comments in a compiled program. The arm64 file was built but not run.
+
+### Code layout
+
+```
+harness/   one file per CLI: identity, worker part, setup part
+provider/  endpoint, error rules, prices
+accounts/  reads config.toml
+route/     pick, run, classify, cooldown, ledger
+sync/      init, publish, join, apply, undo
+trust/     sign, verify, revision check
+update/    download, verify, switch, roll back
+insight/   SQLite index, reports, usage
+schedule/  systemd, or check on use
+```
+
+Working files move only when a phase changes them.
+
+## Local data and telemetry
+
+agent-ops sends no usage data to its maintainer or anyone else. All records stay on the machine. Network calls go only to GitHub, the user's Git host, and the providers and price or benchmark sources the user turned on.
+
+- **Ledger:** JSONL, one file per month. Jobs, outcomes, tokens, cost, verdicts and incidents. Never synced. The current format stays readable.
+- **Index:** one SQLite file built from the ledger and from harness transcripts. It stores counts, times, models and token totals, never prompt text. It reads only what is new since the last run.
+- **DuckDB goes.** It powers `report` and `insights` only, and each user must install it. In a test on 2.5 GB of real transcripts, SQLite took 24 seconds for the first build and made a 4.6 MB file. A weekly count then took 6 ms. DuckDB takes about 9 seconds on every `insights` run.
+
+Issues #1 to #4 (skill, memory, usage and tool-error audits) can use this index later. They are not in this plan.
+
+## What happens to each existing part
+
+| Part                                               | Plan                                                            |
+| -------------------------------------------------- | --------------------------------------------------------------- |
+| Pick, run, fallback, cooldowns, worktrees          | Keep, with the phase 0 fixes                                    |
+| Ledger, verdicts, incidents, `ack`                 | Keep                                                            |
+| Fanout skill and Claude Code hooks                 | Keep. `setup` offers to install the hooks                       |
+| Model catalog                                      | Keep. Shared rows travel with sync, and private rows stay local |
+| `usage` quota board                                | Keep. Each harness reports its own accounts                     |
+| `report`, `insights`                               | Keep the commands, move to SQLite                               |
+| Discovery, error-pattern learning, housekeeping    | Keep, for configured accounts only                              |
+| Benchmarks                                         | Keep, off until the user adds a key                             |
+| Daily model tests                                  | Keep, off by default because they spend quota                   |
+| Catalog push over SSH                              | Replace with sync                                               |
+| Signed settings and docs sync                      | Rewrite in TypeScript as one sync                               |
+| Device status                                      | Keep for the owner of the machines, read over SSH as now        |
+| Release install, rollback and recovery             | Rewrite in TypeScript as `update`                               |
+| Laptop publisher and soak                          | Delete. GitHub Actions replaces them                            |
+| Skill inventory, tool probes, skill-update checker | Delete. `doctor` and `sync status` cover what is needed         |
+| Transcript mining tool                             | Delete. It was a one-time tool                                  |
+| ModelScope, OpenRouter, River, Meta                | Keep as providers, off by default                               |
 
 ## Design
 
 ### One command
 
-`agent-ops` is the public command. `fanout` keeps working as it does today. Routing and sync never depend on each other.
+`agent-ops` is the public command. `fanout` keeps working as an alias. Until phase 4 the new commands live under `fanout`, because the Python launcher owns the name `agent-ops`. Routing and sync never depend on each other.
 
 ### Harnesses, providers and accounts
 
-- **Harness:** a CLI such as Codex. One definition has identity, an optional worker part and an optional setup part. The setup part is plain data, so both engines can read it.
+- **Harness:** a CLI such as Codex. One definition has identity, an optional worker part and an optional setup part. The setup part is plain data, and the sync engine does all the file work.
 - **Provider:** an endpoint with its own errors, prices and data rules, such as Meta.
 - **Account:** the user's login. It lives in `~/.config/agent-ops/config.toml` on that machine, under any name.
 
@@ -61,21 +138,25 @@ The source machine publishes signed snapshots to the user's own private Git repo
 
 - **Enrolment:** `init` creates a join code with the setup ID, address, full key fingerprint and current revision. The user carries it to the new machine outside the repository. Each machine gets its own read-only access.
 - **What syncs:** instruction files, shared docs, chosen skills, named settings and routing preferences.
-- **What does not:** secrets, logins, history, accounts, permission grants, hooks and MCP servers. `join` lists hooks and MCP servers by name so the user can add them by hand.
-- **Skills:** whole folders with their file modes, including third-party ones. `init` lists every skill and marks those with scripts, hooks or tool permissions. New permissions need their own yes.
+- **What does not:** secrets, logins, history, accounts, permission grants, hooks and MCP servers. `join` lists hooks and MCP servers by name so the user can add them by hand. They often hold secrets or paths that fit one machine only.
+- **Skills:** whole folders with their file modes, including third-party ones. `init` lists every skill and marks those with scripts, hooks or tool permissions, so the user knows what they share.
 - **Differences:** stay on the machine that differs. The shared setup names no machine.
 - **Missing harness:** its part waits and applies when the harness appears.
 - **Conflicts:** hold only the item that changed on both sides, and continue with the rest. A skill is applied as one unit. Related settings are checked together.
 - **One publisher** at first.
 - **Lost machine:** revoke its Git access and sign out its AI accounts. If it was the publisher, replace the key on every machine. An offline machine trusts the old key until then, and the guide must say so.
 
-Keep the existing journal, backups, recheck before write and crash recovery.
+The new code must match today's journal, backups, recheck before write and crash recovery.
 
-### Publishing is a human decision
+### Publishing is automatic
 
-Agents obey these files, so a bad edit on the source can harm every machine. Today edits publish by themselves after 30 quiet minutes. The checks look for secrets and broken links, not for harmful instructions.
+Running `sync init` is the user's consent to share their own setup with their own machines. After that, changes publish by themselves once the files have been quiet for 30 minutes. There is no passphrase and no approval step, on either side.
 
-Change this to one explicit publish that shows the full difference. A session notice says when changes are waiting. The publishing key has a passphrase, so an agent cannot publish alone. Receiving machines need no approval.
+These checks stay, because they catch accidents without asking anyone: possible secrets, broken links and the removal of more than three files hold the change and show a notice.
+
+`sync undo` on the source publishes the previous setup again. Every machine also keeps its own backup.
+
+**Accepted risk:** agents obey these files. If an agent writes a harmful instruction on the source, it reaches the other machines within about two hours. The owner accepts this for their own machines, and the README must tell other users.
 
 ### Releases
 
@@ -105,17 +186,18 @@ It stays a separate project and works without agent-ops. It shares two documente
 
 Each ships alone and has a way back.
 
-| Phase                      | Work                                                                                             | Done when                                                                                     |
-| -------------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| **0. Fix what is unsafe**  | The defects below. Publish docs only on approval                                                 | Each defect has a test that failed before the fix                                             |
-| **1. Release from GitHub** | Both projects. Public manifest. Retire laptop publishing and both soaks                          | A merge reaches every device with the laptop publisher off. A changed file is rejected        |
-| **2. Any accounts**        | Config, `setup`, tool detection, install command, harness contract. Chibi reads the account list | A container with only one harness gets only its routes. A third account needs no code         |
-| **3. Sync for anyone**     | `init`, `join`, any device name, more harnesses, per-item conflicts                              | A fresh machine joins with one command. Lost key, stale join and interrupted apply are tested |
-| **4. Outside users**       | New README. Invite 3 to 5 people on Linux or WSL2                                                | Three finish setup without help                                                               |
+| Phase                      | Work                                                                                                                      | Done when                                                                                                                           |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **0. Fix what is unsafe**  | The defects below                                                                                                         | Each defect has a test that failed before the fix                                                                                   |
+| **1. Release from GitHub** | Both projects. One compiled file, public signed manifest, `update` in TypeScript. Retire laptop publishing and both soaks | A merge reaches every device with the laptop publisher off. A changed file is rejected, and a broken version rolls back             |
+| **2. Any accounts**        | Config, `setup`, tool detection, install command, harness contract, SQLite reports. Chibi reads the account list          | A container with only one harness gets only its routes. A third account needs no code. Reports match DuckDB, then DuckDB goes       |
+| **3. Sync for anyone**     | New sync in TypeScript: `init`, `join`, any device name, more harnesses, per-item conflicts                               | A fresh machine joins with one command. Lost key, stale join and interrupted apply are tested. The Python test checklist is covered |
+| **4. One program**         | Delete the Python. `agent-ops` becomes the one command                                                                    | The program runs on a clean machine with neither Python nor Bun, and all devices use it                                             |
+| **5. Outside users**       | New README. Invite 3 to 5 people on Linux or WSL2                                                                         | Three finish setup without help                                                                                                     |
 
-**Order rules:** keep the whole current receiver installable until phase 3 passes. Move one channel at a time: releases, docs, settings, then catalog. Each channel has its own off switch, so two writers never run together.
+**Order rules:** keep the whole current Python receiver installable until phase 4. Nothing new is added to the Python. Move one channel at a time: releases, docs, settings, then catalog. Each channel has its own off switch, so two writers never run together. A change that breaks a device rolls back by itself.
 
-**Later, if users ask:** macOS, MCP and hook sync, one program without Python, several publishers.
+**Later, if users ask:** macOS, MCP and hook sync, several publishers, the audits in issues #1 to #4.
 
 ## Defects to fix in phase 0
 
