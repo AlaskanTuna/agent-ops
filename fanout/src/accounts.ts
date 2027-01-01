@@ -9,12 +9,12 @@ import {
   unlinkSync,
   writeFileSync
 } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { proxyDir } from './adapters/proxy'
 import { writeDurable } from './durable'
 import { readStartTicks } from './exec'
 import { isStale } from './lease'
-import { homeDir, primaryDataDir, runDir, usingFallbackDir } from './paths'
+import { homeDir, primaryDataDir, runDir, usingFallbackDir, pendingPath } from './paths'
 
 export const agents = [
   'codex',
@@ -84,8 +84,8 @@ const builtIn: Config = {
 
 const idPattern = /^[a-z][a-z0-9-]{0,31}$/
 const variable = /^[A-Z][A-Z0-9_]*$/
-const configPath = () => join(homeDir(), '.config/agent-ops/config.toml')
-const recordPath = () => join(primaryDataDir(), 'accounts.json')
+export const configPath = () => join(homeDir(), '.config/agent-ops/config.toml')
+export const recordPath = () => join(primaryDataDir(), 'accounts.json')
 const expand = (p: string) => (p.startsWith('~/') ? homeDir() + p.slice(1) : p)
 const defaults = new Map(Object.entries(builtIn.accounts))
 let config = builtIn
@@ -210,11 +210,21 @@ export function secret(name: string): string | undefined {
 
 const damagedAuth = 'has a damaged auth.json. Restore the file or sign in again with codex login.'
 
-function codexLogin(a: Binding) {
+export function codexLogin(a: Binding, legacy = config === builtIn) {
   const home = accountHome(a)!
+  let store
+  if (!legacy) {
+    try {
+      const settings = Bun.TOML.parse(readFileSync(join(home, 'config.toml'), 'utf8'))
+      store = object(settings) && settings.cli_auth_credentials_store
+      if (store === 'keyring') return 'unknown'
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') store = 'auto'
+    }
+  }
   try {
     const auth = JSON.parse(readFileSync(join(home, 'auth.json'), 'utf8'))
-    if (!object(auth)) return config === builtIn ? 'subscription' : 'damaged'
+    if (!object(auth)) return legacy ? 'subscription' : 'damaged'
     // Codex follows auth_mode. A key can stay in the file after a ChatGPT sign-in.
     const mode = auth.auth_mode ?? (auth.OPENAI_API_KEY ? 'apikey' : 'chatgpt')
     if (mode === 'apikey') return 'apikey'
@@ -223,14 +233,7 @@ function codexLogin(a: Binding) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return 'damaged'
   }
   // Legacy routing assumed a missing file was a subscription. Adoption grants only known API keys.
-  if (config === builtIn) return 'subscription'
-  try {
-    const settings = Bun.TOML.parse(readFileSync(join(home, 'config.toml'), 'utf8'))
-    const store = object(settings) && settings.cli_auth_credentials_store
-    return store === 'keyring' || store === 'auto' ? 'unknown' : 'subscription'
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'subscription' : 'unknown'
-  }
+  return store === 'auto' ? 'unknown' : 'subscription'
 }
 
 export function needsPaid(a: Account, model?: string): boolean {
@@ -278,7 +281,7 @@ function readFile(path: string): string | undefined {
 function object(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v)
 }
-function readRecord(): Map<string, RecordEntry> {
+export function readRecord(): Map<string, RecordEntry> {
   const text = readFile(recordPath())
   if (text === undefined) return new Map()
   try {
@@ -481,7 +484,18 @@ function encodeRecord(bindings: Map<string, RecordEntry>): string {
   return JSON.stringify(Object.fromEntries(bindings), null, 2) + '\n'
 }
 
-function locked<T>(work: () => T): T {
+function clearAbandonedSecrets() {
+  for (const path of new Set([join(dirname(configPath()), 'secrets.env'), secretsFile()])) {
+    if (!existsSync(dirname(path))) continue
+    for (const file of readdirSync(dirname(path), { withFileTypes: true })) {
+      if (!file.isFile() || !file.name.startsWith(basename(path) + '.')) continue
+      const pid = Number(/^([1-9]\d{0,9})\.tmp$/.exec(file.name.slice(basename(path).length + 1))?.[1])
+      if (pid <= 0x7fffffff && isStale({ pid, startTicks: 0 })) unlinkSync(join(dirname(path), file.name))
+    }
+  }
+}
+
+export function locked<T>(work: () => T): T {
   if (usingFallbackDir()) throw new AccountError('Cannot write accounts.json. Restore the data folder.')
   mkdirSync(runDir(), { recursive: true, mode: 0o700 })
   const lock = join(runDir(), 'accounts.lock')
@@ -507,6 +521,7 @@ function locked<T>(work: () => T): T {
     throw new BusyError('Accounts are locked. Retry after the other change finishes.')
   }
   try {
+    clearAbandonedSecrets()
     return work()
   } finally {
     unlinkSync(lock)
@@ -525,21 +540,19 @@ export function loadAccounts(): void {
     }
 }
 
-function readAccounts(): void {
+export function readAccounts(readOnly = false): void {
   // On errors only history is available, from the record and legacy bindings.
   config = { version: 1, accounts: {} }
   record = readRecord()
   const text = readFile(configPath())
   if (text === undefined) {
     if (existsSync(recordPath()))
-      throw new AccountError(
-        `${configPath()}: missing config. Restore it, or use fanout account add for a new installation.`
-      )
+      throw new AccountError(`${configPath()}: missing config. Restore it or run fanout setup.`)
     config = builtIn
     return
   }
   const checked = check(text, record)
-  if (!existsSync(recordPath()) || encodeRecord(record) !== encodeRecord(checked.bindings)) {
+  if (!readOnly && (!existsSync(recordPath()) || encodeRecord(record) !== encodeRecord(checked.bindings))) {
     locked(() => {
       if (text !== readFile(configPath()) || encodeRecord(record) !== encodeRecord(readRecord()))
         throw new BusyError('Accounts changed. Retry.')
@@ -602,6 +615,34 @@ function edited(text: string, cmd: string, args: string[], current: Config): str
   return lines.join('\n')
 }
 
+// Setup previews edits without binding IDs or touching the data folder.
+export function accountFiles(changes: string[][], fresh = false) {
+  const before = readFile(configPath())
+  const previous = readRecord()
+  if (!fresh && before === undefined && previous.size)
+    throw new AccountError(`${configPath()}: restore the missing config or run fanout setup`)
+  let text = before ?? (fresh || existsSync(recordPath()) ? 'version = 1\n' : adoptText())
+  let current = check(text, previous)
+  const adopted = before === undefined && !previous.size && current.config.model_tests
+  for (const [cmd, ...args] of changes) {
+    if (cmd === 'adopt') {
+      if (before !== undefined || existsSync(recordPath()))
+        throw new AccountError(
+          'Cannot adopt over an existing config or record. Restore the config or use fanout account add.'
+        )
+      continue
+    }
+    text = edited(text, cmd, args, current.config)
+    current = check(text, current.bindings)
+  }
+  return { text, bindings: encodeRecord(current.bindings), count: Object.keys(current.config.accounts).length, adopted }
+}
+
+export function checkJobs() {
+  if (readdirSync(runDir()).some((f) => f.endsWith('.lease')))
+    throw new AccountError('A job is running. Wait for it to finish.')
+}
+
 export async function accountCommand([cmd, ...args]: string[]): Promise<number> {
   if (cmd === 'list' && !args.length) {
     loadAccounts()
@@ -621,26 +662,14 @@ export async function accountCommand([cmd, ...args]: string[]): Promise<number> 
   if (existsSync(configPath())) loadAccounts()
   await reapStaleLeases()
   return locked(() => {
-    if (readdirSync(runDir()).some((f) => f.endsWith('.lease')))
-      throw new AccountError('A job is running. Wait for it to finish.')
-    const before = readFile(configPath())
-    const previous = readRecord()
-    if (cmd === 'adopt' && (before !== undefined || existsSync(recordPath())))
-      throw new AccountError(
-        'Cannot adopt over an existing config or record. Restore the config or use fanout account add.'
-      )
-    if (before === undefined && previous.size)
-      throw new AccountError(`${configPath()}: restore the missing config before changing accounts`)
-    const text = before ?? (existsSync(recordPath()) ? 'version = 1\n' : adoptText())
-    const current = check(text, previous)
-    const next = cmd === 'adopt' ? text : edited(text, cmd, args, current.config)
-    const checked = check(next, current.bindings)
+    checkJobs()
+    if (existsSync(pendingPath())) throw new AccountError('A setup is not finished. Run fanout setup first.')
+    const next = accountFiles([[cmd, ...args]])
     mkdirSync(dirname(configPath()), { recursive: true, mode: 0o700 })
-    writeDurable(configPath(), next)
-    writeDurable(recordPath(), encodeRecord(checked.bindings))
-    console.log(`Wrote accounts.json and config.toml (${Object.keys(checked.config.accounts).length} accounts)`)
-    if (before === undefined && !previous.size && current.config.model_tests)
-      console.log('Adopted built-in logins, paid permissions, secrets path and daily model tests.')
+    writeDurable(configPath(), next.text)
+    writeDurable(recordPath(), next.bindings)
+    console.log(`Wrote accounts.json and config.toml (${next.count} accounts)`)
+    if (next.adopted) console.log('Adopted built-in logins, paid permissions, secrets path and daily model tests.')
     return 0
   })
 }

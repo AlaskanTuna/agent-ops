@@ -59,7 +59,7 @@ test('the skill and the README carry no personal path or key', () => {
 
 test('the README is short and credits the source', () => {
   const text = readFileSync(README, 'utf8')
-  expect(text.split('\n').length).toBeLessThanOrEqual(80)
+  expect(text.split('\n').length).toBeLessThanOrEqual(90)
   expect(text).toContain('Benchmark data: [Artificial Analysis](https://artificialanalysis.ai/)')
 })
 

@@ -148,15 +148,13 @@ async function listHarness(harness: string): Promise<Listed> {
   }
 }
 
-export async function runDiscover(): Promise<string> {
+export async function runDiscover(only?: string[]): Promise<string> {
   const { rows } = loadCatalog()
-  const harnesses = probeIds(rows)
-    .filter(configured)
-    .filter((h) => {
-      const reason = spendingRefusal(h)
-      if (reason) console.error(`REFUSED ${h} ${reason}`)
-      return !reason
-    })
+  const harnesses = (only ?? probeIds(rows)).filter(configured).filter((h) => {
+    const reason = spendingRefusal(h)
+    if (reason) console.error(`REFUSED ${h} ${reason}`)
+    return !reason
+  })
   const catalogKeys = new Set(rows.map((r) => `${r.harness}/${r.model}`))
   const listed = await Promise.all(harnesses.map((h) => listHarness(h)))
   const failed = listed.filter((l) => l.failed !== undefined)
@@ -178,7 +176,9 @@ export async function runDiscover(): Promise<string> {
   let leveled = 0
   // Rows learned before an ignore rule existed go too, or they stay routable.
   const all = readAutoRows()
-  const auto = all.filter((r) => !ignore.some((re) => re.test(`${agentOf(r.harness)}/${r.model}`)))
+  const auto = all.filter(
+    (r) => (only && !only.includes(r.harness)) || !ignore.some((re) => re.test(`${agentOf(r.harness)}/${r.model}`))
+  )
   const pruned = all.length - auto.length
   const autoByKey = new Map(auto.map((r) => [`${r.harness}/${r.model}`, r]))
   const newKeys = new Set<string>()

@@ -124,7 +124,7 @@ The diagram is drawn with [Archify](https://github.com/tt-a1i/archify) from [arc
 | OpenCode    | OpenCode Zen and Go             | Free models and subscription |
 | OMP         | Anthropic or OpenAI             | API credit                   |
 
-You need only one of them. Fanout skips a worker that is not installed or signed in, and `fanout doctor` shows why. The [fanout guide](/fanout/README.md#worker-credentials) covers sign-in and keys.
+You need only one of them. Fanout skips a worker that is not installed or signed in, and `fanout doctor` shows why. One agent can have several accounts. The [fanout guide](/fanout/README.md#accounts) covers sign-in, accounts and keys.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
@@ -164,13 +164,13 @@ Bun, Python and DuckDB are not needed to use fanout.
    sh install.sh
    ```
 
-1. Link the skill, so your agents know how to use fanout. Claude Code reads the first folder. Other agents read the second.
+1. Set up your agents. The installer offers to start this for you.
 
    ```sh
-   mkdir -p ~/.claude/skills ~/.agents/skills
-   ln -s ~/.local/lib/agent-ops/app/skill ~/.claude/skills/fanout
-   ln -s ~/.local/lib/agent-ops/app/skill ~/.agents/skills/fanout
+   fanout setup
    ```
+
+   It finds your coding agents, asks which accounts can take work and lists every file it will change. Nothing is written until you accept that list. Then it can run one small test job. Paid APIs stay off unless you add one yourself.
 
 1. Check which workers are ready.
 
@@ -186,7 +186,7 @@ Bun, Python and DuckDB are not needed to use fanout.
    fanout update --rollback
    ```
 
-See the [fanout guide](/fanout/README.md#install) for the optional Claude Code hooks, and for building from source.
+Run `fanout setup` again to add or remove an account. An agent can run `fanout setup --json` to preview and `fanout setup --yes` to apply the safe defaults. See the [fanout guide](/fanout/README.md#accounts) for the accounts file, and for building from source.
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 

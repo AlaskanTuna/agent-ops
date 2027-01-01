@@ -45,6 +45,7 @@ function git(top: string, args: string[], extraEnv?: Record<string, string>): { 
 }
 
 function toplevel(dir: string): string | undefined {
+  if (!Bun.which('git')) return
   const p = Bun.spawnSync(['git', '-C', dir, 'rev-parse', '--show-toplevel'], {
     stdout: 'pipe',
     stderr: 'ignore'

@@ -1,4 +1,4 @@
-import { agentOf } from './accounts'
+import { agentOf, modelTests } from './accounts'
 import {
   statSync,
   existsSync,
@@ -497,7 +497,8 @@ export function trialStanding(row: CatalogRow, learned: LearnedState, now: numbe
   if ((judged?.accepted ?? 0) >= GRADUATE_JUDGED) return 'promoted'
   const sm = learned.smoke.get(key)
   if (sm?.result === 'pass') return 'trial-last'
-  if (row.billing === 'paid') return 'trial-last'
+  if (sm?.result === 'fail' && row.billing === 'free' && now - sm.ts < SMOKE_RETRY_MS) return 'hidden'
+  if (row.billing === 'paid' || (row.billing === 'free' && !modelTests())) return 'trial-last'
   return 'hidden'
 }
 

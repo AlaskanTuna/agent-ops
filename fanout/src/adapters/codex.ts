@@ -98,7 +98,12 @@ export class CodexAdapter implements Adapter {
   }
 
   async listModels(): Promise<ModelInfo[]> {
-    const p = Bun.spawnSync(['codex', 'debug', 'models'], { stdout: 'pipe', stderr: 'ignore', env: this.spawnEnv() })
+    const p = Bun.spawnSync(['codex', 'debug', 'models'], {
+      stdout: 'pipe',
+      stderr: 'ignore',
+      env: this.spawnEnv(),
+      timeout: 5000
+    })
     if (p.exitCode !== 0) return []
     try {
       const parsed = JSON.parse(p.stdout.toString()) as {

@@ -79,7 +79,7 @@ test('an unwritable data directory still runs the worker', async () => {
   const uid = typeof process.getuid === 'function' ? process.getuid() : 'x'
   const fallback = join(process.env.TMPDIR ?? tmpdir(), `fanout-${uid}`)
   rmSync(fallback, { recursive: true, force: true })
-  const r = await sb.fanout(RUN(sb), { env: { FANOUT_HOME: '/proc/fanout-nope' } })
+  const r = await sb.fanout(RUN(sb), { env: { FANOUT_HOME: '/proc/self' } })
   expect(r.code).toBe(0)
   expect(r.stderr.match(/WARN ledger unwritable; events not recorded/g) ?? []).toHaveLength(1)
   expect(r.stdout.split('\n')[0]).toMatch(/^FANOUT job=\w{26} harness=fake model=f1-a outcome=ok attempt=1$/)
