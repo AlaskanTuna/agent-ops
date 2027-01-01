@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { writeDurable } from '../durable'
-import { fileLimit, totalLimit } from './items'
+import { fileLimit, manifestLimit, totalLimit } from './items'
 import { SyncError, type Mode } from './types'
 
 const github = 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
@@ -124,8 +124,10 @@ export class Repo {
     return this.git(['rev-parse', 'FETCH_HEAD']).trim()
   }
 
-  history(head: string): string[] {
-    return this.git(['rev-list', '--first-parent', head, '--', 'setup.json']).trim().split('\n').filter(Boolean)
+  pin(name: 'current' | 'previous' | 'pending', commit?: string) {
+    const ref = 'refs/agent-ops/' + name
+    if (commit && !/^[a-f0-9]{40}$/.test(commit)) throw fail('local revision')
+    this.git(['update-ref', ...(commit ? [ref, commit] : ['-d', ref])])
   }
   has(head: string, name: string) {
     return !!this.git(['ls-tree', '-z', head, '--', name])
@@ -137,11 +139,12 @@ export class Repo {
     const refs = names.map((n) => head + ':' + n + '\n').join('')
     const headers = this.git(['cat-file', '--batch-check'], refs).trimEnd().split('\n')
     let total = 0
-    const ids = headers.map((line) => {
+    const ids = headers.map((line, i) => {
       const match = /^([a-f0-9]+) blob (\d+)$/.exec(line)
       if (!match) throw fail('read missing blob')
       const size = Number(match[2])
       total += size
+      if (names[i] === 'setup.json' && size > manifestLimit) throw fail('setup.json exceeds 5 MB')
       if (size > limit || total > totalLimit) throw fail('blob size limit')
       return match[1]
     })

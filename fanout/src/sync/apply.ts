@@ -108,7 +108,7 @@ function backup(from: string, to: string) {
 
 // Linux RENAME_NOREPLACE closes the gap between checking a name and installing it.
 const libc = dlopen('libc.so.6', { renameat2: { args: ['i32', 'cstring', 'i32', 'cstring', 'u32'], returns: 'i32' } })
-function move(from: string, to: string) {
+export function move(from: string, to: string) {
   if (libc.symbols.renameat2(-100, Buffer.from(from + '\0'), -100, Buffer.from(to + '\0'), 1) !== 0) {
     if (stat(to)) return false
     throw failure('Cannot move sync item')

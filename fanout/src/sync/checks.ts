@@ -1,11 +1,21 @@
 import { readFileSync } from 'node:fs'
-import { dirname, join, normalize } from 'node:path'
+import { basename, dirname, join, normalize } from 'node:path'
 import { scrubText } from '../scrub'
 import { SyncError, type Manifest } from './types'
 
 export interface Finding {
   rule: string
   file: string
+}
+
+export function loginFile(path: string) {
+  const name = basename(path).toLowerCase()
+  if (/^\.env(?:\.|$)/.test(name)) return !/\.(example|sample|template)$/.test(name)
+  return (
+    /\.(pem|key)$/.test(name) ||
+    /^id_(rsa|dsa|ecdsa|ed25519|ed448|xmss)(?:_sk)?$/.test(name) ||
+    ['auth.json', '.credentials.json', 'credentials.json', 'settings.local.json', '.netrc', '.npmrc'].includes(name)
+  )
 }
 
 function* links(text: string) {

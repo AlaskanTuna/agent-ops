@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
+import { loginFile } from './checks'
+import { unrender } from './render'
 import { parseCsv } from '../csv'
 import { homeDir, privateCatalogPath } from '../paths'
 import { SyncError, type Item, type Manifest, type ReadFiles, type SharedFile } from './types'
@@ -134,6 +136,7 @@ export function itemHash(item: Item): string {
   return manifestHash(Buffer.from(text))
 }
 
+export const manifestLimit = 5 * 1024 ** 2
 export const fileLimit = 20 * 1024 ** 2
 export const totalLimit = 400 * 1024 ** 2
 
@@ -187,6 +190,7 @@ export function restoreCatalog(current: string, previous: string) {
 
 export function scan(home = homeDir(), sourceCatalog: boolean | string = true) {
   const items: Manifest['items'] = {}
+  const logins: Record<string, string> = {}
   const omitted: Record<string, string> = {}
   const modified: Record<string, number> = {}
   const readers = new Map<string, () => Buffer>()
@@ -199,7 +203,14 @@ export function scan(home = homeDir(), sourceCatalog: boolean | string = true) {
   const privatePath = home === homeDir() ? privateCatalogPath() : join(home, '.config/agent-ops/catalog.csv')
   const catalog =
     typeof sourceCatalog === 'string' ? sourceCatalog : sourceCatalog ? privatePath : join(home, catalogId)
-  const wholeHome = new RegExp('(?<![\\w.-])' + home.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&') + '(?![\\w-]|\\.\\w)', 'g')
+  function notes() {
+    const path = join(home, '.config/agent-ops/local.md')
+    const info = lstatSync(path, { throwIfNoEntry: false })
+    if (!info) return Buffer.alloc(0)
+    if (!info.isFile() || info.size > fileLimit)
+      throw new SyncError('Cannot read local.md. Check the file and run fanout sync now.')
+    return readFileSync(inside(path))
+  }
   let total = 0,
     count = 0
   const requireSource = (ok: unknown, reason: string) => {
@@ -225,6 +236,10 @@ export function scan(home = homeDir(), sourceCatalog: boolean | string = true) {
     const base = kind === 'skill' ? inside(path) : root
     function add(file: string, name: string): SharedFile {
       const actual = inside(file, base)
+      if (kind === 'skill' && (loginFile(file) || loginFile(actual))) {
+        logins[id] = join(id, name)
+        throw new SyncError('login file')
+      }
       const stat = statSync(actual)
       requireSource(stat.isFile(), 'not a regular file')
       requireSource(stat.size <= fileLimit, 'file too large')
@@ -235,8 +250,8 @@ export function scan(home = homeDir(), sourceCatalog: boolean | string = true) {
         if (kind === 'skill' || !sourceCatalog) return bytes
         const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
         if (id === catalogId) return projectCatalog(text)
-        requireSource(!text.includes('@HOME@'), 'literal @HOME@')
-        return Buffer.from(text.replace(wholeHome, '@HOME@'))
+        const local = id === '.agents/AGENTS.md' || id === '.claude/CLAUDE.md' ? notes() : Buffer.alloc(0)
+        return unrender(id, bytes, home, local)
       }
       const data = load()
       total += data.length
@@ -342,5 +357,5 @@ export function scan(home = homeDir(), sourceCatalog: boolean | string = true) {
     }
     return result
   }
-  return { items, read, omitted, modified }
+  return { items, read, omitted, modified, notes, logins }
 }
