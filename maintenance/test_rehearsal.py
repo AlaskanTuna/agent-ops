@@ -107,6 +107,17 @@ def _download(url, archive, size):
                     self.assertEqual((release['state'], release['reason']), ('held', 'bad signature'))
             sign(policy/'release.json', 'agent-ops-release', key)
             snapshot(remote, policy)
+            if revision == 1:
+                run(agent, 'releases', 'off')
+                (state/'builds.json').write_text('{')
+                result = json.loads(run(agent, 'upkeep'))['dev1']
+                self.assertEqual(result['state'], 'current')
+                self.assertEqual((lib/'fanout/current').resolve().name, previous)
+                self.assertEqual((state/'builds.json').read_text(), '{')
+                self.assertEqual(json.loads((state/'upkeep.json').read_bytes())['build'], previous)
+                run(agent, 'recover-build')
+                (state/'builds.json').unlink()
+                run(agent, 'releases', 'on')
             result = json.loads(run(agent, 'upkeep'))['dev1']
             self.assertEqual(result['release']['state'], 'installed', result)
             self.assertEqual(agent.resolve(), lib/'maintenance'/build/'maintain.py')

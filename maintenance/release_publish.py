@@ -35,8 +35,8 @@ class Busy(Exception):
 
 
 @contextmanager
-def _lock(directory):
-    with (directory/'lock').open('a') as lock:
+def _lock(directory, name='lock'):
+    with (directory/name).open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -702,6 +702,9 @@ def _locked(home, cfg, state, now, reverting, accept, clock, hurry):
     busy = root/'busy.json'
     try:
         with _lock(root):
+            # A manual release may have started before the switch took the lock.
+            if (cfg/'releases-off').exists():
+                return dict(state='moved', notice='')
             _read(busy)
             busy.unlink(missing_ok=True)
             return Publisher(home, cfg, state, now, clock).run(reverting, accept, hurry)

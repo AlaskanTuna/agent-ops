@@ -459,6 +459,33 @@ class Docs(unittest.TestCase):
         m.save('health', dict(scan=self.now, attempt=self.now, next=self.now+3600))
         return agent, lib/'old/maintain.py'
 
+    def test_moved_skips_pending_recovery_even_when_paused(self):
+        agent, _ = self.pending_activation()
+        before = m.read('builds.json')
+        (m.CFG/'releases-off').touch()
+        for paused in (False, True):
+            m.save('pause', paused)
+            self.assertEqual(m.local('dev1', self.args)['state'], 'deferred')
+            self.assertEqual(agent.resolve().parent.name, 'new')
+            self.assertEqual(m.read('builds.json'), before)
+            self.repo.fetch.assert_not_called()
+
+    def test_moved_upkeep_leaves_probation_and_cleanup_alone(self):
+        (m.CFG/'releases-off').touch()
+        stray = m.STATE/'.download-old'
+        stray.mkdir()
+        builds = dict(probation=dict(build=m.SOURCE.name, previous='old', failures=2))
+        m.save('builds.json', builds)
+        result = m.local('dev1', self.args)
+        self.assertEqual(result['state'], 'applied')
+        self.assertEqual(result['docs']['state'], 'not adopted')
+        self.assertTrue(stray.exists())
+        self.assertEqual(m.read('upkeep.json')['time'], self.now)
+        self.args.command = 'recover-build'
+        self.assertEqual(m.local('dev1', self.args)['state'], 'moved')
+        self.assertEqual(m.read('builds.json'), builds)
+        self.repo.verified.assert_called_once_with('policy.json', 'agent-ops')
+
     def test_recovery_refreshes_units_even_when_manifest_is_rejected(self):
         agent, old = self.pending_activation()
         units = m.HOME/'.config/systemd/user'
@@ -660,3 +687,77 @@ class Docs(unittest.TestCase):
             m.local('dev1', self.args)
             self.assertEqual(self.repo.fetch.call_count, 2)
             sync.assert_not_called()
+
+
+class ReleaseSwitch(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.cfg = self.home/'.config/agent-ops/maintenance'
+        self.state = self.home/'.local/state/agent-ops/maintenance'
+        self.root = self.state.parent/'release'
+        self.unit = self.home/'custom/systemd/user/agent-ops-recover.service'
+        for directory in (self.cfg, self.state, self.root, self.unit.parent):
+            directory.mkdir(parents=True)
+        self.unit.write_bytes((m.SOURCE/'systemd'/self.unit.name).read_bytes())
+        (self.cfg/'device').write_text('dev1')
+        (self.cfg/'machine').write_text(socket.gethostname())
+        self.switch = self.cfg/'releases-off'
+
+    def cli(self, *args, ok=True):
+        result = subprocess.run(['/usr/bin/python3', '-IB', m.__file__, *args],
+                                env=dict(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home/'custom')),
+                                capture_output=True, text=True, timeout=5)
+        output = (result.stdout + result.stderr).strip()
+        self.assertEqual(result.returncode == 0, ok, output)
+        if not ok:
+            self.assertEqual(len(output.splitlines()), 1, output)
+        return output
+
+    def test_local_switch_and_status(self):
+        (self.state/'health').write_text('{"release":{"state":"held"}}')
+        self.cli('releases', 'off')
+        self.assertTrue(self.switch.is_file())
+        self.assertIn('releases: moved', self.cli('devices'))
+        self.assertIn('off', self.cli('release', 'status'))
+        self.assertIn('off', self.cli('releases', 'status'))
+        (self.cfg/'device').write_text('wsl2')
+        (self.cfg/'publisher').touch()
+        self.cli('release', 'status')
+        for command in ('release', 'releases'):
+            for action in ('now', 'revert', 'accept-main', 'off'):
+                self.assertIn('releases are off', self.cli(command, action, ok=False))
+        self.cli('releases', 'on')
+        self.assertFalse(self.switch.exists())
+        self.assertIn('on', self.cli('releases', 'status'))
+
+    def test_refuse_unsafe_switch(self):
+        builds = self.state/'builds.json'
+        candidate = self.root/'candidate.json'
+        for path, data in [
+            (builds, dict(pending=dict(maintenance='new', build='new', fanout=None, archive='new.tar.gz'))),
+            (builds, dict(restoring=1)), (builds, dict(probation=dict(build='new', previous='old'))),
+            (candidate, dict(status='soaking', phase='soak')),
+        ]:
+            path.write_text(json.dumps(data))
+            self.cli('releases', 'off', ok=False)
+            self.assertFalse(self.switch.exists())
+            path.unlink()
+        original = self.unit.read_text()
+        for edited in (original.replace('ConditionPathExists=!', '# ConditionPathExists=!'),
+                       original.replace('[Unit]', '[Service]'), None):
+            if edited is None:
+                self.unit.unlink()
+            else:
+                self.unit.write_text(edited)
+            self.assertIn(self.unit.name, self.cli('releases', 'off', ok=False))
+            self.assertFalse(self.switch.exists())
+
+    def test_both_directions_require_all_locks(self):
+        for action in ('off', 'on'):
+            if action == 'on':
+                self.switch.touch()
+            for path in (self.state/'releaser.lock', self.root/'lock', self.state/'lock'):
+                with path.open('a') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self.assertIn('busy', self.cli('releases', action, ok=False))
+                    self.assertEqual(self.switch.exists(), action == 'on')

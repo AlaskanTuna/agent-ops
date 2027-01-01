@@ -68,6 +68,22 @@ class PublishTests(unittest.TestCase):
         self.doc.write_text(data)
         os.utime(self.doc, (self.now, self.now))
 
+    def test_moved_publisher_still_publishes_docs_and_notices(self):
+        import maintain as m
+        import releaser
+
+        (self.cfg/'releases-off').touch()
+        root = self.home/'release'
+        root.mkdir()
+        (root/'candidate.json').write_text('{')
+        (root/'notice.json').write_text('{"release":"old","devices":["dev1: local edit"]}')
+        with patch.multiple(m, HOME=self.home, CFG=self.cfg, STATE=self.state), patch.object(
+                time, 'time', return_value=self.now + 1800):
+            releaser.tick()
+        self.assertEqual(self.read('files/agents/docs/a.md'), b'initial')
+        notice = json.loads((root/'notice.json').read_bytes())
+        self.assertEqual(notice, dict(release='', docs='', devices=['dev1: local edit']))
+
     def test_cases(self):
         secret = 'gh' + 'p_' + string.ascii_letters[::2] + string.digits
         for change, age, expected, reason in CASES:
