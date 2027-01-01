@@ -27,7 +27,8 @@ mkdirSync(lib, { recursive: true })
 await Bun.build({
   entrypoints: [join(import.meta.dir, '../src/cli.ts')],
   compile: {
-    target: `bun-linux-${arch}`,
+    // The default x64 build needs AVX2, which some older machines and VMs lack.
+    target: arch === 'x64' ? 'bun-linux-x64-baseline' : 'bun-linux-arm64',
     outfile: resolve(out, 'fanout'),
     autoloadDotenv: false,
     autoloadBunfig: false

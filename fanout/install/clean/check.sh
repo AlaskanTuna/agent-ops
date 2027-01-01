@@ -53,6 +53,7 @@ printf '{"type":"assistant","timestamp":"%s","sessionId":"s","message":{"id":"m%
   "$(date -u +%FT%TZ)" 1 "$(date -u +%FT%TZ)" 2 >"$HOME/.claude/projects/p/s.jsonl"
 out=$(fanout insights)
 grep -Eq '^ +sessions +1 ' <<<"$out" || fail insights "$out"
+[ "$(fanout insights)" = "$out" ] || fail 'insights from the saved index'
 
 fanout upkeep --only housekeeping >/dev/null || fail housekeeping
 has "$(fanout doctor || true)" 'PASS duckdb: library' doctor

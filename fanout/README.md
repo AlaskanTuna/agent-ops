@@ -22,16 +22,7 @@ bash fanout/install/build.sh
 bash ~/.local/lib/agent-ops/fanout/BUILD_ID/install.sh
 ```
 
-To build the single download instead, which needs neither Bun nor DuckDB on the machine that runs it:
-
-```sh
-bun fanout/install/compile.ts --out <dir>   # the program, lib/, hooks, skill and units
-bash fanout/install/clean/run.sh            # build it and use it in a clean Ubuntu container
-```
-
-Nothing installs this download yet. Devices still use the bundle above.
-
-The installer links the built copy onto `PATH`, adds the skill links, and wires a daily upkeep timer. Roll back by running an older build's `install.sh`.
+The single download needs neither Bun nor DuckDB. `bun fanout/install/compile.ts --out <dir>` builds it, and `fanout/install/clean/run.sh` tests it in a container. Devices do not use it yet. For the bundle above, the installer links the built copy onto `PATH`, adds the skill links, and wires a daily upkeep timer. Roll back by running an older build's `install.sh`.
 
 ## Commands
 
@@ -41,7 +32,7 @@ The installer links the built copy onto `PATH`, adds the skill links, and wires 
 - `fanout status [--brief]`, `fanout ack <job>`, `fanout verdict <job> accepted|rejected`.
 - `fanout report [--since 30d]` — DuckDB analytics over the ledger.
 - `fanout usage [--watch [minutes]] [--json]` — inspect [account quotas and API spend](#account-quotas-and-api-spend). Watch mode defaults to ten minutes.
-- `fanout insights [--since 7d]`: how much context Claude Code sessions read, this period against the one before, plus success, cache hits and cost per worker harness. The single download keeps an index of these counts in `<data dir>/index`, so a repeat run reads only the transcripts that changed. It stores no message text. Delete it at any time.
+- `fanout insights [--since 7d]`: how much context Claude Code sessions read, this period against the one before, plus success, cache hits and cost per worker harness. The single download keeps an index of these counts in `<data dir>/index`, so a repeat run reads only the transcripts that changed. It stores no message text.
 - `fanout doctor`, `fanout upkeep`, `fanout benchmarks import <file>`.
 
 ## Data layout

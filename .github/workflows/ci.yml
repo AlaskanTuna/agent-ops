@@ -82,6 +82,7 @@ jobs:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile
       - run: bash fanout/install/clean/run.sh
+      - run: bun test fanout/tests/compiled.test.ts -t probe
   # One name for the branch rule, whatever jobs are added above.
   ci:
     if: always()

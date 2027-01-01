@@ -8,6 +8,8 @@ export interface Index {
   dir: string
   glob: string
 }
+export const DAMAGED =
+  /not a valid DuckDB|could not read enough bytes|checksum|corrupt|version number|schema_version.*does not exist/i
 export const BUSY = 'insights: the index is busy; try again'
 const quote = (path: string) => "'" + path.replaceAll("'", "''") + "'"
 export function transcripts(paths: string[]) {
@@ -37,19 +39,18 @@ export async function openIndex(dir: string, open: (path: string) => Promise<Duc
         await Bun.sleep(100)
         continue
       }
-      if (
-        !/not a valid DuckDB|could not read enough bytes|checksum mismatch|database corruption|schema_version.*does not exist/i.test(
-          message
-        )
-      ) {
+      if (!DAMAGED.test(message)) {
         db?.closeSync()
         throw err
       }
     }
     db?.closeSync()
-    rmSync(path + '.wal', { force: true })
-    rmSync(path, { force: true })
+    removeIndex(dir)
   }
+}
+
+export function removeIndex(dir: string) {
+  for (const name of ['insights.duckdb.wal', 'insights.duckdb']) rmSync(join(dir, name), { force: true })
 }
 
 async function refresh(c: DuckDBConnection, glob: string, retry: boolean) {

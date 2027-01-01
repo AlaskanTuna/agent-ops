@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   statSync,
@@ -150,6 +151,45 @@ test('insights rebuilds a damaged or outdated index', async () => {
   }
   expect(await run()).toEqual(original)
 })
+
+test('insights rebuilds an index whose stored rows are damaged', async () => {
+  const { index, run } = fixture()
+  const original = await run()
+  expect(original.code, original.stderr).toBe(0)
+  // Both tables store the path. DuckDB notices this damage only when it reads the block.
+  for (const find of ['indexOf', 'lastIndexOf'] as const) {
+    const bytes = readFileSync(index)
+    const at = bytes[find]('.jsonl')
+    expect(at).toBeGreaterThan(0)
+    bytes.fill(0x5a, at, at + 6)
+    writeFileSync(index, bytes)
+    expect(await run()).toEqual(original)
+  }
+})
+
+test('a query leaves no temporary folder when it is stopped, and needs one to run', async () => {
+  const tmp = mkdtempSync(join(root, 'tmp-'))
+  const old = join(tmp, 'fanout-query-old')
+  mkdirSync(old)
+  utimesSync(old, 1700000000, 1700000000)
+  const query = (TMPDIR: string, sql: string) =>
+    Bun.spawn([process.execPath, cli, '__query'], {
+      env: { PATH: process.env.PATH!, HOME: tmp, FANOUT_HOME: tmp, TMPDIR },
+      stdin: Buffer.from(JSON.stringify({ sql })),
+      stdout: 'ignore',
+      stderr: 'pipe'
+    })
+  const slow = query(tmp, 'SELECT sum(a.range * b.range) FROM range(10000000) a, range(10000000) b')
+  const folders = () => readdirSync(tmp).filter((name) => name.startsWith('fanout-query-'))
+  while (folders().length !== 1 || existsSync(old)) await Bun.sleep(20)
+  slow.kill('SIGTERM')
+  expect(await slow.exited).not.toBe(0)
+  expect(folders()).toEqual([])
+  const failed = query(join(tmp, 'missing'), 'SELECT 1')
+  expect(await failed.exited).toBe(1)
+  expect(await new Response(failed.stderr).text()).toContain('ENOENT')
+  expect(existsSync(join(tmp, 'events'))).toBe(false)
+}, 10000)
 
 test('concurrent builds finish and a held index reports busy after five seconds', async () => {
   const { index, run } = fixture()
