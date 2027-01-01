@@ -49,6 +49,7 @@ One TypeScript program in one download per platform: the compiled program, with 
 | Runtime                       | Bun 1.4, pinned, built with `bun build --compile`               | No Bun or Python needed. Loading `.env` and `bunfig.toml` from the current folder is turned off |
 | Platforms                     | Linux and WSL2, x64 and arm64                                   | macOS later                                                                                     |
 | Commands                      | The existing parser                                             | No framework needed                                                                             |
+| Guided setup                  | `@clack/prompts`                                                | The look of the Skills CLI. See [onboarding](2027-01-01-onboarding-design.md)                   |
 | Checking config and manifests | Zod                                                             | These files cross a trust boundary                                                              |
 | Editing user config           | `@decimalturn/toml-patch`, `yaml`, `jsonc-parser`               | Change one key and keep the user's comments                                                     |
 | Job records                   | JSONL files, append only                                        | Already in use. The source of truth                                                             |
