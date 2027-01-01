@@ -35,8 +35,9 @@ async function run(cmd: string[], env: Record<string, string>) {
 }
 
 test('a build without a release key ignores runtime overrides', async () => {
-  const result = await run([binary, 'update'], {
+  const result = await run([process.execPath, cli, 'update'], {
     HOME: dir,
+    PATH: process.env.PATH!,
     RELEASE_KEY: 'fake',
     RELEASE_BASE: 'https://127.0.0.1:1'
   })

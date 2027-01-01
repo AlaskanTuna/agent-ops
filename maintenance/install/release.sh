@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-if [[ -e ${XDG_CONFIG_HOME:-$HOME/.config}/agent-ops/maintenance/releases-off ]]; then
+if [[ -e $HOME/.config/agent-ops/maintenance/releases-off ]]; then
   echo 'releases are off on this device; run agent-ops releases on first' >&2
   exit 1
 fi

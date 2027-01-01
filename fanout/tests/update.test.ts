@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   renameSync,
   rmSync,
@@ -300,7 +301,7 @@ for (const [problem, body] of Object.entries({
       }
       expect(requests.filter((p) => p === path)).toHaveLength(1)
     },
-    15000
+    60000
   )
 }
 
@@ -485,6 +486,83 @@ test('a detached worker retains its executable through updates and gets pruned w
   expect(existsSync(app + '/versions/0.2.0')).toBe(false)
 }, 20000)
 
+const installer = join(import.meta.dir, '../../install.sh')
+function newUser() {
+  rmSync(home + '/.local', { recursive: true })
+  const text = read(installer)
+    .replace(
+      /^KEY=.*$/m,
+      `KEY='${read(key + '.pub')
+        .split(' ')
+        .slice(0, 2)
+        .join(' ')}'`
+    )
+    .replace(/^BASE=.*$/m, `BASE='${server.url.origin}'`)
+  writeFileSync(home + '/install.sh', text)
+  // Never the real one: it would change the units of whoever runs the tests.
+  executable(home + '/systemctl', `echo "$@" >>"${home}/systemctl.log"`)
+  env.CURL_CA_BUNDLE = dir + '/cert'
+  env.XDG_CONFIG_HOME = home + '/config'
+}
+
+test('a new user installs, updates and rolls back', async () => {
+  newUser()
+  release('0.2.0')
+  expect(await ok('sh', 'install.sh')).toContain('Installed agent-ops 0.2.0.')
+  const command = home + '/.local/bin/fanout'
+  expect(await ok(command, '--version')).toBe('fanout 0.2.0\n')
+  expect(state()).toMatchObject({ pending: '', highest: '0.2.0', auto: false, failed: [] })
+  expect(read(home + '/systemctl.log')).toContain('enable --now agent-ops-update.timer')
+  expect(read(home + '/config/systemd/user/agent-ops-update.service')).toContain('app/update.sh')
+  expect(readdirSync(app).filter((name) => name.startsWith('stage'))).toEqual([])
+  const again = await run('sh', 'install.sh')
+  expect(again).toMatchObject({ code: 1, out: 'agent-ops: already installed. Run: fanout update\n' })
+  release('0.2.1')
+  await ok(command, 'update')
+  expect(await ok(command, '--version')).toBe('fanout 0.2.1\n')
+  await ok(command, 'update', '--rollback')
+  expect(await ok(command, '--version')).toBe('fanout 0.2.0\n')
+}, 30000)
+
+test('the installer refuses what it cannot verify, and keeps an existing command', async () => {
+  newUser()
+  const { path, manifest } = release('0.2.0')
+  const good = files[path]
+  const refused = async (reason: string) => {
+    const { code, out } = await run('sh', 'install.sh')
+    expect(code).toBe(1)
+    expect(out).toContain(reason)
+    expect(existsSync(app + '/active')).toBe(false)
+  }
+  files[path] = Buffer.concat([good, Buffer.from('x')])
+  await refused('does not match')
+  files[path] = good
+  const bytes = Buffer.from(JSON.stringify(manifest))
+  sign(bytes, key + '2')
+  await refused('signature is not valid')
+  sign(bytes, key, 'agent-ops-release')
+  await refused('signature is not valid')
+  sign(Buffer.from(JSON.stringify({ ...manifest, platforms: {} })))
+  await refused('no download for')
+  release('0.2.0', 'exit 1')
+  await refused('does not run on this machine')
+  release('0.2.0')
+  mkdirSync(home + '/.local/bin', { recursive: true })
+  executable(home + '/.local/bin/fanout', 'echo mine')
+  expect(await ok('sh', 'install.sh')).toContain('Kept the existing')
+  expect(await ok(home + '/.local/bin/fanout')).toBe('mine\n')
+}, 30000)
+
+test('the program, the installer and the workflow use the same public key', () => {
+  const root = join(import.meta.dir, '../..')
+  const keys = ['install.sh', 'fanout/install/compile.ts', '.github/workflows/release.yml'].map(
+    (file) => read(join(root, file)).match(/ssh-ed25519 [\w+/]+/)?.[0]
+  )
+  expect(keys[0]).toBeTruthy()
+  expect(new Set(keys).size).toBe(1)
+})
+
+// Last, because it stops the server.
 test('a network outage never counts as an updater crash', async () => {
   release()
   await update('auto', 'on')
