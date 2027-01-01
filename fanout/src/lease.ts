@@ -12,6 +12,7 @@ export interface LeaseData {
   startTicks: number
   pgid: number
   workerTicks: number
+  agent?: string
   harness: string
   model: string
   started: string
@@ -22,6 +23,17 @@ export interface Lease {
   data: LeaseData
   update(patch: Partial<LeaseData>): void
   release(): void
+}
+
+/** A reused PID no longer owns the lease or lock, even though the process is live. */
+export function isStale({ pid, startTicks }: Pick<LeaseData, 'pid' | 'startTicks'>): boolean {
+  if (!Number.isFinite(pid) || pid <= 0) return true
+  try {
+    process.kill(pid, 0)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'EPERM') return true
+  }
+  return startTicks > 0 && readStartTicks(pid) !== startTicks
 }
 
 export function leasePath(root: string): string {

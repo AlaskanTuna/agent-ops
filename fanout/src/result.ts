@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { formatUsd, type CostLine } from './cost'
-import { loadCatalog } from './catalog'
+import { historicalRow } from './catalog'
 import { LEDGER_WINDOW_MS, nowMs } from './clock'
 import { byAttempt, readEvents, type FanoutEvent } from './events'
 import { dataDir } from './paths'
@@ -211,14 +211,13 @@ function renderLedgerBlock(root: string, extra?: RenderExtra): string | undefine
     )
   }
   lines.push(...fallbacks, ...retries)
-  const catalog = loadCatalog().rows
   for (const s of starts) {
     if (s.billing !== 'paid' && s.billing !== 'per_call') continue
     const end = ends.get(String(s.job))
     const measured = end?.cost_source === 'computed' || end?.cost_source === 'reported'
     const detail = String(end?.detail ?? '')
     const workerLog = detail === 'orphaned lease' || detail.startsWith('interrupted by')
-    const row = catalog.find((r) => r.harness === String(s.harness) && r.model === String(s.model))
+    const row = historicalRow(String(s.harness), String(s.model), typeof s.agent === 'string' ? s.agent : undefined)
     const line: CostLine =
       s.billing === 'paid'
         ? {

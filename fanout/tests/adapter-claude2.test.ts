@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { sandbox } from './helpers/sandbox'
-import { Claude2Adapter } from '../src/adapters/claude2'
+import { ClaudeAdapter } from '../src/adapters/claude'
 import { adapterFor } from '../src/adapters/index'
 
 const FIX = (n: string) => resolve(import.meta.dir, 'fixtures/claude2', n)
@@ -52,7 +52,7 @@ const RUN = (sb: Sb) => [
 ]
 
 test('claude2 is registered', () => {
-  expect(adapterFor('claude2')).toBeInstanceOf(Claude2Adapter)
+  expect(adapterFor('claude2')).toBeInstanceOf(ClaudeAdapter)
 })
 
 test('the worker runs on the OAuth token in its own empty config dir, with no proxy', async () => {
@@ -107,7 +107,7 @@ test('no token on file skips claude2 and preflight reports auth_error', async ()
 }, 30000)
 
 test('a usage limit cools the whole account, even when it arrives as HTTP 429', () => {
-  const a = new Claude2Adapter()
+  const a = adapterFor('claude2')
   const c = a.classify(
     { exit: 1, stdout: readFileSync(FIX('usage-limit.txt'), 'utf8'), stderr: '', timedOut: false },
     Date.parse('2026-12-01T01:00:00Z')
@@ -116,7 +116,7 @@ test('a usage limit cools the whole account, even when it arrives as HTTP 429', 
 })
 
 test('a plain 429 stays a rate limit, and a clean result that mentions a limit stays ok', () => {
-  const a = new Claude2Adapter()
+  const a = adapterFor('claude2')
   const now = Date.parse('2026-12-01T01:00:00Z')
   const plain = '{"type":"result","is_error":true,"api_error_status":429,"result":"overloaded"}'
   expect(a.classify({ exit: 1, stdout: plain, stderr: '', timedOut: false }, now).outcome).toBe('rate_limited')

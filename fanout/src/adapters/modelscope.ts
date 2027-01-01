@@ -1,3 +1,4 @@
+import { builtinAccount, workerFolder, type Account } from '../accounts'
 import { selfArgv } from '../self'
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, statSync } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -7,7 +8,7 @@ import { SkipCandidate } from './types'
 import { ClaudeCliAdapter, type ClaudeCliConfig } from './claude-cli'
 import { normalizeProviders, proxyDir, tcpUp } from './proxy'
 import { homeDir } from '../paths'
-import { loadCatalog } from '../catalog'
+import { historicalRow, loadCatalog } from '../catalog'
 import type { Rule } from '../classify'
 
 import modelscopeJson from '../../patterns/modelscope.json'
@@ -25,19 +26,22 @@ function modelscopeRules(): Rule[] {
   }
 }
 
-const modelscopeConfig: ClaudeCliConfig = {
-  name: 'modelscope',
-  baseUrl: () => `http://127.0.0.1:${readModelScopeConfig().port}`,
-  token: () => {
-    try {
-      return readModelScopeConfig().token
-    } catch {
-      return undefined
-    }
-  },
-  missingKeyNote: 'proxy config unreadable; check FANOUT_PROXY_DIR or ~/.cli-proxy-api/config.yaml',
-  defaults: { timeoutS: 600, maxTurns: 8 },
-  billing: 'per_call'
+function modelscopeConfig(a: Account): ClaudeCliConfig {
+  return {
+    name: a.id,
+    configDir: workerFolder(a),
+    baseUrl: () => `http://127.0.0.1:${readModelScopeConfig(a).port}`,
+    token: () => {
+      try {
+        return readModelScopeConfig(a).token
+      } catch {
+        return undefined
+      }
+    },
+    missingKeyNote: 'proxy config unreadable; check FANOUT_PROXY_DIR or ~/.cli-proxy-api/config.yaml',
+    defaults: { timeoutS: 600, maxTurns: 8 },
+    billing: 'per_call'
+  }
 }
 
 interface ModelScopeEntry {
@@ -58,10 +62,10 @@ function invalid(): Error {
 // The ModelScope routing config keeps one api key per provider, so the shared
 // proxy reader (top-level api-keys) cannot parse it. Every failure reports a
 // fixed string: the config content is never echoed.
-export function readModelScopeConfig(): ModelScopeConfig {
+export function readModelScopeConfig(a?: Account): ModelScopeConfig {
   let raw: unknown
   try {
-    raw = Bun.YAML.parse(readFileSync(join(proxyDir(), 'config.yaml'), 'utf8'))
+    raw = Bun.YAML.parse(readFileSync(join(proxyDir(a), 'config.yaml'), 'utf8'))
   } catch {
     throw invalid()
   }
@@ -174,10 +178,10 @@ function proxyWaitMs(): number {
 // wait up to 6 s. Never throws and never reports the token. The shared helper
 // cannot be used: it reads the shared config format, not the per-provider
 // keys of the ModelScope routing config.
-function ensureModelScopeProxy(cfg: ModelScopeConfig): boolean {
+function ensureModelScopeProxy(cfg: ModelScopeConfig, a: Account): boolean {
   if (tcpUp(cfg.port, 300)) return true
   const bin = process.env.CLIPROXY_BIN ?? join(homeDir(), '.local', 'opt', 'cliproxyapi', 'cli-proxy-api')
-  const dir = proxyDir()
+  const dir = proxyDir(a)
   try {
     const log = openSync(join(dir, 'proxy.log'), 'a')
     try {
@@ -231,9 +235,9 @@ function lastJsonLine(stdout: string): Record<string, unknown> | undefined {
   return undefined
 }
 
-function catalogPriceCall(model: string): number | undefined {
+function catalogPriceCall(model: string, harness: string): number | undefined {
   try {
-    const row = loadCatalog().rows.find((r) => r.harness === 'modelscope' && r.model === model)
+    const row = historicalRow(harness, model)
     return typeof row?.priceCall === 'number' ? row.priceCall : undefined
   } catch {
     return undefined
@@ -243,24 +247,24 @@ function catalogPriceCall(model: string): number | undefined {
 export class ModelScopeAdapter extends ClaudeCliAdapter {
   readonly proxyBacked = true
 
-  constructor() {
-    super(modelscopeConfig, modelscopeRules())
+  constructor(private account = builtinAccount('modelscope')) {
+    super(modelscopeConfig(account), modelscopeRules())
   }
 
   override build(i: BuildInput): BuiltCommand {
     let cfg: ModelScopeConfig
     try {
-      cfg = readModelScopeConfig()
+      cfg = readModelScopeConfig(this.account)
     } catch {
       throw new SkipCandidate('invalid ModelScope routing config', 'auth_error')
     }
-    if (!ensureModelScopeProxy(cfg)) throw new SkipCandidate('modelscope: proxy not reachable')
+    if (!ensureModelScopeProxy(cfg, this.account)) throw new SkipCandidate('modelscope: proxy not reachable')
     const route = resolveRoute(cfg, liveIdsSync(cfg), i.model)
     const briefText = readFileSync(i.briefPath, 'utf8')
     // An empty dir: no plugins or hooks ride along. The mode keeps the
     // endpoint override and the token out of other users' reach.
     const home = process.env.HOME ?? process.env.FANOUT_HOME ?? '/tmp'
-    const configDir = join(home, '.modelscope-fanout')
+    const configDir = join(home, workerFolder(this.account))
     try {
       mkdirSync(configDir, { recursive: true, mode: 0o700 })
       chmodSync(configDir, 0o700)
@@ -334,7 +338,7 @@ export class ModelScopeAdapter extends ClaudeCliAdapter {
     // a private chunk anywhere unverified.
     let cfg: ModelScopeConfig | undefined
     try {
-      cfg = readModelScopeConfig()
+      cfg = readModelScopeConfig(this.account)
     } catch {
       cfg = undefined
     }
@@ -343,7 +347,7 @@ export class ModelScopeAdapter extends ClaudeCliAdapter {
       if (hit !== undefined) return hit.name
     }
     try {
-      const row = loadCatalog().rows.find((r) => r.harness === 'modelscope' && r.model === model)
+      const row = loadCatalog().rows.find((r) => r.harness === this.name && r.model === model)
       if (row !== undefined) return row.model
     } catch {
       // an unreadable catalog leaves the model unknown
@@ -354,7 +358,7 @@ export class ModelScopeAdapter extends ClaudeCliAdapter {
   override async listModels(): Promise<ModelInfo[]> {
     let cfg: ModelScopeConfig
     try {
-      cfg = readModelScopeConfig()
+      cfg = readModelScopeConfig(this.account)
     } catch {
       return []
     }
@@ -366,7 +370,7 @@ export class ModelScopeAdapter extends ClaudeCliAdapter {
         model,
         efforts: [],
         billing: 'per_call' as const,
-        priceCall: catalogPriceCall(model) ?? 2,
+        priceCall: catalogPriceCall(model, this.name) ?? 2,
         dataClass: 'any' as const
       }))
   }
@@ -375,12 +379,12 @@ export class ModelScopeAdapter extends ClaudeCliAdapter {
     if (!Bun.which('claude')) return { ok: false, outcome: 'model_unavailable', detail: 'claude not found on PATH' }
     let cfg: ModelScopeConfig
     try {
-      cfg = readModelScopeConfig()
+      cfg = readModelScopeConfig(this.account)
     } catch {
       return { ok: false, outcome: 'auth_error', detail: 'invalid ModelScope routing config' }
     }
     if (o?.quick) return { ok: true }
-    if (!ensureModelScopeProxy(cfg))
+    if (!ensureModelScopeProxy(cfg, this.account))
       return { ok: false, outcome: 'model_unavailable', detail: 'modelscope: proxy not reachable' }
     const live = await fetchLiveIds(cfg.port, cfg.token)
     if (live === undefined || ![...live].some((id) => cfg.models.some((m) => (m.alias ?? m.name) === id))) {
@@ -401,7 +405,7 @@ export class ModelScopeAdapter extends ClaudeCliAdapter {
   }): Promise<{ calls: number } | 'unmeasured'> {
     void w.route
     if (w.overlapped) return 'unmeasured'
-    const log = join(proxyDir(), 'proxy.log')
+    const log = join(proxyDir(this.account), 'proxy.log')
     let mtime: number
     try {
       mtime = statSync(log).mtimeMs

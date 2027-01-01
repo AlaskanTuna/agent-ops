@@ -2,11 +2,11 @@ import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSy
 import { join } from 'node:path'
 import { adapterFor } from './adapters'
 import { billableCostAsync, type Estimate } from './cost'
-import { loadCatalog } from './catalog'
+import { historicalRow } from './catalog'
 import { LEDGER_WINDOW_MS, nowIso, nowMs } from './clock'
 import { appendEvent, byAttempt, readEvents } from './events'
 import { killGroup, readStartTicks } from './exec'
-import { type LeaseData } from './lease'
+import { isStale, type LeaseData } from './lease'
 import { dataDir, runDir } from './paths'
 import { renderBlock } from './result'
 import { notifyOnce } from './notify'
@@ -15,17 +15,6 @@ import { newId } from './ulid'
 export interface ReapedChain {
   root: string
   job: string
-}
-
-function pidAlive(pid: number): boolean {
-  if (!Number.isFinite(pid) || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (err) {
-    // EPERM means the process exists but belongs to another user: treat as alive.
-    return (err as NodeJS.ErrnoException)?.code === 'EPERM'
-  }
 }
 
 // A live chain rewrites its lease every 15 seconds, so an unreadable lease
@@ -47,14 +36,8 @@ function readLease(path: string): { data?: LeaseData; dead: boolean } {
   }
 }
 
-function isStale(data: LeaseData): boolean {
-  if (!pidAlive(data.pid)) return true
-  if (data.startTicks > 0) return readStartTicks(data.pid) !== data.startTicks
-  return false
-}
-
 /** Close the chain's open job as an orphaned worker_error with cost from the worker log. */
-async function closeOrphan(root: string): Promise<string | undefined> {
+async function closeOrphan(root: string, lease?: LeaseData): Promise<string | undefined> {
   const now = nowMs()
   const events = readEvents(now - LEDGER_WINDOW_MS)
   const starts = events.filter((e) => e.event === 'job_start' && String(e.root ?? e.job) === root).sort(byAttempt)
@@ -64,7 +47,8 @@ async function closeOrphan(root: string): Promise<string | undefined> {
   if (events.some((e) => e.event === 'job_end' && e.job === lastJob)) return undefined
   const harness = String(last.harness)
   const model = String(last.model)
-  const adapter = adapterFor(harness)
+  const agent = last.agent ?? (lease?.harness === harness ? lease.agent : undefined)
+  const adapter = adapterFor(harness, agent)
   let usage
   try {
     usage = adapter.usage(readFileSync(join(dataDir(), 'logs', `${lastJob}.log`), 'utf8'))
@@ -72,7 +56,9 @@ async function closeOrphan(root: string): Promise<string | undefined> {
     usage = undefined
   }
   const startMs = Date.parse(String(last.ts))
-  const row = loadCatalog().rows.find((r) => r.harness === harness && r.model === model)
+  const found = historicalRow(harness, model, typeof agent === 'string' ? agent : undefined)
+  // The job's own record wins: its account may be gone or changed by now.
+  const row = found && { ...found, billing: (last.billing as typeof found.billing) ?? found.billing }
   const billable = !row || row.billing === 'paid' || row.billing === 'per_call'
   let fields: Record<string, unknown> = billable ? { cost_source: 'unknown' } : {}
   if (row && billable && Number.isFinite(startMs)) {
@@ -95,7 +81,7 @@ async function closeOrphan(root: string): Promise<string | undefined> {
       now,
       root,
       adapter,
-      (h) => adapterFor(h).proxyBacked === true
+      (h, agent) => adapterFor(h, agent).proxyBacked === true
     )
     fields = cost.fields
   }
@@ -107,6 +93,7 @@ async function closeOrphan(root: string): Promise<string | undefined> {
     job: lastJob,
     root,
     harness,
+    agent,
     model,
     outcome: 'worker_error',
     detail: 'orphaned lease',
@@ -176,7 +163,7 @@ export async function reapStaleLeases(): Promise<ReapedChain[]> {
         // the guarded kill never breaks a reap
       }
     }
-    const job = await closeOrphan(root)
+    const job = await closeOrphan(root, data)
     try {
       unlinkSync(join(runDir(), f))
     } catch {

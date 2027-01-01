@@ -1,3 +1,4 @@
+import { accountCommand, AccountError, loadAccounts } from './accounts'
 import { probeModels, probeTcp } from './commands/probe'
 import { SkipCandidate } from './adapters/types'
 import { dataDir } from './paths'
@@ -37,6 +38,7 @@ function usage(): string {
 async function main(): Promise<number> {
   const argv = process.argv.slice(2)
   if (argv[0] === '__query') return (await import('./duckdb')).runQuery()
+  if (argv[0]?.startsWith('__probe-')) loadAccounts()
   if (argv[0] === '__probe-tcp') return probeTcp(Number(argv[1]), Number(argv[2]))
   if (argv[0] === '__probe-models') return probeModels()
   if (argv[0] === 'self-check') {
@@ -56,6 +58,7 @@ async function main(): Promise<number> {
       return 1
     }
   }
+  registerCommand('account', accountCommand)
   registerCommand('update', async (args) => (await import('./update')).update(args))
   await loadCommands()
   if (argv.length === 0) {
@@ -66,7 +69,8 @@ async function main(): Promise<number> {
   // claude-fanout was renamed openrouter-fanout (2026-11-19): it runs OpenRouter
   // models through CLIProxyAPI, not Claude. The old name keeps working.
   let renamed = false
-  const rest = given.map((a) => {
+  const rest = given.map((a, i) => {
+    if (!['pick', 'run'].includes(name) || !['--model', '--expect', '--harness'].includes(given[i - 1])) return a
     if (a === 'claude-fanout') {
       renamed = true
       return 'openrouter-fanout'
@@ -87,7 +91,23 @@ async function main(): Promise<number> {
     console.error(usage())
     return 2
   }
-  if (name !== 'upkeep' && name !== 'update') await maybeLazyUpkeep()
+  if (name !== 'account' && name !== 'update') {
+    try {
+      loadAccounts()
+    } catch (err) {
+      await maybeLazyUpkeep(true)
+      if (name === 'hook') return 0
+      if (
+        err instanceof AccountError &&
+        ['report', 'status', 'incident', 'wait', 'ack', 'verdict', 'insights'].includes(name)
+      ) {
+        console.error('REFUSED ' + err.message)
+        return cmd(rest)
+      }
+      throw err
+    }
+    if (name !== 'upkeep') await maybeLazyUpkeep()
+  }
   return await cmd(rest)
 }
 
@@ -97,6 +117,10 @@ async function main(): Promise<number> {
 main().then(
   (code) => process.exit(code),
   async (err) => {
+    if (err instanceof AccountError) {
+      console.error('REFUSED ' + err.message)
+      process.exit(2)
+    }
     if (err instanceof SkipCandidate) {
       console.error(err.message)
       process.exit(1)

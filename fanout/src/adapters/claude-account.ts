@@ -1,6 +1,4 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { homeDir } from '../paths'
+import { secret } from '../accounts'
 import type { Classified, RunOutput } from './types'
 import { ClaudeCliAdapter } from './claude-cli'
 import { classify as baseClassify, type Rule } from '../classify'
@@ -17,30 +15,6 @@ export interface ClaudeAccount {
   patterns: { rules: Rule[] }
 }
 
-// The token travels in the process, never through a shell: read the environment
-// first, else parse (not source) the FANOUT_SECRETS file.
-function readToken(name: string): string | undefined {
-  const fromEnv = process.env[name]
-  if (fromEnv !== undefined && fromEnv !== '') return fromEnv
-  const file = process.env.FANOUT_SECRETS ?? join(homeDir(), '.config', 'tolong', 'secrets.env')
-  let text: string
-  try {
-    text = readFileSync(file, 'utf8')
-  } catch {
-    return undefined
-  }
-  for (const line of text.split('\n')) {
-    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line)
-    if (!m || m[1] !== name) continue
-    let v = m[2]
-    if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
-      v = v.slice(1, -1)
-    }
-    if (v !== '') return v
-  }
-  return undefined
-}
-
 /**
  * A Claude subscription account: `claude -p` through a long-lived
  * `claude setup-token` token. Each account has its own name, so its cooldown
@@ -52,7 +26,7 @@ export class ClaudeAccountAdapter extends ClaudeCliAdapter {
       {
         name: account.name,
         baseUrl: () => '',
-        token: () => readToken(account.tokenVar),
+        token: () => secret(account.tokenVar),
         missingKeyNote: `no ${account.tokenVar} on file; the user runs \`${account.setupCommand}\` and adds it in their own terminal, never in the chat`,
         defaults: { timeoutS: 1500, maxTurns: 120 },
         billing: 'subscription',
@@ -68,7 +42,7 @@ export class ClaudeAccountAdapter extends ClaudeCliAdapter {
     // not a per-model rate limit, so the usage-limit rule is checked first.
     if (!r.timedOut && r.exit !== 0) {
       const c = baseClassify(this, r, nowMs)
-      if (c.pattern === `${this.name}-usage-limit`) return c
+      if (c.outcome === 'quota_exhausted' && c.scope === 'account') return c
     }
     return super.classify(r, nowMs)
   }

@@ -4,7 +4,15 @@ import { briefProblem } from '../brief'
 import { adapterFor } from '../adapters/index'
 import { chunkClass, rowClass } from '../dataclass'
 import { estimate, formatUsd } from '../cost'
-import { applyEffort, candidates, namedRefusal, refusalReason, resolveModel, type PickInput } from '../pick'
+import {
+  applyEffort,
+  candidates,
+  noCandidates,
+  namedRefusal,
+  refusalReason,
+  resolveModel,
+  type PickInput
+} from '../pick'
 import { reapStaleLeases } from '../reaper'
 import { fullHarness, fullModelSpec } from '../harness-alias'
 import { registerCommand } from '../cli'
@@ -130,7 +138,7 @@ export async function runPick(rawArgs: string[]): Promise<number> {
         return 3
       }
     }
-    console.log('REFUSED no eligible candidate')
+    console.log(noCandidates(rows))
     return 3
   }
   if (pin && list.length > 1) list.splice(1)

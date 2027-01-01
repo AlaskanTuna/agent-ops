@@ -1,18 +1,12 @@
+import { agentOf, account } from './accounts'
 import { headroom, type Account, type Meter } from './usage'
 import { resetTime } from './usage-forecast'
 
 // The text of `fanout usage` (also `quota`): one row per account, the one to use first on top.
 
 const NAMES: Record<string, string> = {
-  claude: 'Claude',
-  claude2: 'Claude 2',
-  codex: 'Codex',
-  codex2: 'Codex 2',
-  agy: 'AGY',
   openrouter: 'OpenRouter',
   agentrun: 'AgentRun',
-  meta: 'Meta',
-  river: 'River',
   'anthropic-api': 'Anthropic API',
   'openai-api': 'OpenAI API'
 }
@@ -53,7 +47,7 @@ export function renderBoard(accounts: Account[], now: number, colour = false): s
   const paint = (code: string, s: string): string => (colour && s.trim() !== '' ? `\x1b[${code}m${s}\x1b[0m` : s)
   const dim = (s: string): string => paint('2', s)
   const bold = (s: string): string => paint('1', s)
-  const name = (a: Account): string => NAMES[a.id] ?? a.id
+  const name = (a: Account): string => a.name ?? account(a.id)?.name ?? NAMES[a.id] ?? a.id
   const out: string[] = ['']
   const push = (...cells: string[]): void => {
     out.push(`  ${cells.join('')}`.trimEnd())
@@ -107,7 +101,7 @@ export function renderBoard(accounts: Account[], now: number, colour = false): s
         const part = /^(week|5h) (.+)$/.exec(m.label)
         if (!part && m !== h5 && m !== week) push(dim(`  ${m.label}`.padEnd(NAME_W)), meter(m, TEAL))
         const plan = part?.[1] === '5h' ? h5 : week
-        if (!part || (!a.id.startsWith('claude') && m.leftPct >= (plan?.leftPct ?? 101))) continue
+        if (!part || ((a.agent ?? agentOf(a.id)) !== 'claude' && m.leftPct >= (plan?.leftPct ?? 101))) continue
         const cells =
           part[1] === '5h' ? [meter(m, PINK, false), ''.padEnd(COL_W)] : [''.padEnd(COL_W), meter(m, TEAL, false)]
         push(dim(`  ${part[2]}`.padEnd(NAME_W)), ...cells, runsOut([m]))

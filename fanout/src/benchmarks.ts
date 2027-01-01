@@ -1,3 +1,4 @@
+import { agentOf } from './accounts'
 import seedJson from '../catalog/benchmarks.seed.json'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -114,6 +115,11 @@ export function readBenchmarks(): BenchmarkMap {
     }
   } catch {
     // a corrupt learned file means no learned layer
+  }
+  for (const [key, metrics] of Object.entries(out)) {
+    const slash = key.indexOf('/')
+    const primary = agentOf(key.slice(0, slash)) + key.slice(slash)
+    if (!out[primary]) out[primary] = metrics
   }
   return out
 }

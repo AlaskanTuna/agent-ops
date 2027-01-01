@@ -2,7 +2,8 @@ import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 // @ts-expect-error bun text import: inlined at bundle time, no type declarations
 import reportSql from '../../sql/report.sql' with { type: 'text' }
-import { loadCatalog } from '../catalog'
+import { agentOf } from '../accounts'
+import { historicalRow } from '../catalog'
 import { nowMs } from '../clock'
 import { DUCKDB_MISSING, duckdbJson } from '../duckdb'
 import { dataDir } from '../paths'
@@ -156,8 +157,10 @@ export async function runReport(rawArgs: string[]): Promise<number> {
 // Ledgers written before paid costs landed in job_end carry tokens but no
 // cost_usd. Price those from the catalog so old runs still report a cost.
 function backfillCost(r: AggRow & { tokens_in: number; tokens_cached: number; tokens_out: number }): number {
+  // OMP cache writes cannot be priced from aggregate token counts.
+  if (agentOf(r.harness) === 'omp') return r.cost_usd
   if (r.tokens_in + r.tokens_cached + r.tokens_out === 0) return r.cost_usd
-  const found = loadCatalog().rows.find((c) => c.harness === r.harness && c.model === r.model)
+  const found = historicalRow(r.harness, r.model)
   if (!found || found.billing !== 'paid') return r.cost_usd > 0 ? r.cost_usd : NaN
   return (
     (Number.isFinite(r.cost_usd) ? r.cost_usd : 0) +

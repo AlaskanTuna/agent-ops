@@ -21,7 +21,7 @@ function olderThan(value: unknown, ageMs: number, now: number): boolean {
  * Never throws and never waits. Test seam: FANOUT_LAZY_LOG appends instead
  * of spawning.
  */
-export async function maybeLazyUpkeep(): Promise<void> {
+export async function maybeLazyUpkeep(updateOnly = false): Promise<void> {
   try {
     if (process.env.FANOUT_NO_LAZY === '1') return
     const app = appDir()
@@ -31,7 +31,7 @@ export async function maybeLazyUpkeep(): Promise<void> {
       if (age < 0 || age >= DAY_MS)
         spawn('sh', [app + '/update.sh', 'daily'], { detached: true, stdio: 'ignore' }).unref()
     }
-    if (usingFallbackDir()) return
+    if (updateOnly || usingFallbackDir()) return
     void dataDir()
     const st = readStatusJson()
     const now = nowMs()

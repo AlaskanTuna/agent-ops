@@ -162,7 +162,8 @@ async function locked(mode: string, fd: number) {
   check(compare(version, current) >= 0 && compare(version, state.highest) >= 0, 'Older release refused.')
   check(version !== state.highest || state.hash === digest, 'Release changed.')
   // A person may try again: the cause can be this machine, such as a power cut.
-  check(mode !== '--auto' || !state.failed.includes(version), 'This version failed before.')
+  if (mode === '--auto' && state.failed.includes(version))
+    return `Skipped ${version}: this machine went back from it. To try it again: fanout update`
   if (version === current || mode === '--check') {
     if (state.highest !== version) save({ ...state, highest: version, hash: digest })
     return version === current ? 'Already up to date.' : `Version ${version} is available.`

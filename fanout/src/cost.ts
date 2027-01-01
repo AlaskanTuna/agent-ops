@@ -1,3 +1,4 @@
+import { agentOf } from './accounts'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Adapter, type Usage } from './adapters/types'
@@ -44,7 +45,7 @@ const MIN_SAMPLES = 5
 const HISTORY_QUANTILE = 0.75
 
 export function effortMultiplier(row: CatalogRow, effort: string | undefined): number {
-  return (EFFORT_MULTIPLIER_BY_HARNESS[row.harness] ?? EFFORT_MULTIPLIER)[effort ?? ''] ?? 1
+  return (EFFORT_MULTIPLIER_BY_HARNESS[agentOf(row.harness)] ?? EFFORT_MULTIPLIER)[effort ?? ''] ?? 1
 }
 
 export interface HistorySample {
@@ -209,7 +210,7 @@ function paidLine(row: CatalogRow, est: Estimate | undefined, usage: Usage | und
     return { fields: { cost_usd: usd, cost_source: 'reported' }, line: { ...base, actualUsd: usd, measured: true } }
   }
   // OMP cache writes have a separate rate that the catalog cannot reconstruct.
-  if (row.harness === 'omp') return { fields: { cost_source: 'unknown' }, line: base }
+  if (agentOf(row.harness) === 'omp') return { fields: { cost_source: 'unknown' }, line: base }
   const usd = paidCostUsd(usage, row)
   return { fields: { cost_usd: usd, cost_source: 'computed' }, line: { ...base, actualUsd: usd, measured: true } }
 }
@@ -242,7 +243,7 @@ export async function billableCostAsync(
   endMs: number,
   root: string,
   adapter: Adapter,
-  isProxyBacked: (harness: string) => boolean
+  isProxyBacked: (harness: string, agent?: unknown) => boolean
 ): Promise<AttemptCost> {
   if (row.billing !== 'per_call') return paidLine(row, est, usage, 'computed from tokens')
   const base: CostLine = {
@@ -286,17 +287,18 @@ export function isOverlapped(
   startMs: number,
   endMs: number,
   root: string,
-  isProxyBacked: (harness: string) => boolean
+  isProxyBacked: (harness: string, agent?: unknown) => boolean
 ): boolean {
   try {
     for (const f of readdirSync(runDir())) {
       if (!f.endsWith('.lease') || f.slice(0, -'.lease'.length) === root) continue
       try {
         const data = JSON.parse(readFileSync(join(runDir(), f), 'utf8')) as {
+          agent?: unknown
           harness?: unknown
           started?: unknown
         }
-        if (typeof data.harness !== 'string' || !isProxyBacked(data.harness)) continue
+        if (typeof data.harness !== 'string' || !isProxyBacked(data.harness, data.agent)) continue
         const started = Date.parse(String(data.started))
         if (Number.isNaN(started) || started <= endMs) return true
       } catch {
@@ -306,7 +308,7 @@ export function isOverlapped(
   } catch {
     // missing run dir means no overlap
   }
-  const windows = new Map<string, { harness: string; start: number; end: number }>()
+  const windows = new Map<string, { harness: string; agent?: unknown; start: number; end: number }>()
   for (const e of readEvents(startMs - LEDGER_WINDOW_MS)) {
     if (e.root !== undefined && e.root !== root) {
       const key = String(e.root)
@@ -314,7 +316,7 @@ export function isOverlapped(
       if (Number.isNaN(ts)) continue
       if (e.event === 'job_start' && typeof e.harness === 'string') {
         const w = windows.get(key)
-        if (!w || ts < w.start) windows.set(key, { harness: e.harness, start: ts, end: w?.end ?? NaN })
+        if (!w || ts < w.start) windows.set(key, { harness: e.harness, agent: e.agent, start: ts, end: w?.end ?? NaN })
       } else if (e.event === 'job_end') {
         const w = windows.get(key)
         if (w && (Number.isNaN(w.end) || ts > w.end)) w.end = ts
@@ -322,7 +324,7 @@ export function isOverlapped(
     }
   }
   for (const w of windows.values()) {
-    if (!isProxyBacked(w.harness)) continue
+    if (!isProxyBacked(w.harness, w.agent)) continue
     const end = Number.isNaN(w.end) ? Date.now() : w.end
     if (w.start <= endMs && end >= startMs) return true
   }

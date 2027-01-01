@@ -1,3 +1,4 @@
+import { builtinAccount, loginEnv } from '../accounts'
 import { readFileSync } from 'node:fs'
 import type {
   Adapter,
@@ -19,8 +20,13 @@ import opencodeJson from '../../patterns/opencode.json'
 const BRIEF_LIMIT_BYTES = 120000
 
 export class OpenCodeAdapter implements Adapter {
-  readonly name = 'opencode'
-  readonly envAllow = ['OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR']
+  readonly name: string
+  constructor(private account = builtinAccount('opencode')) {
+    this.name = account.id
+  }
+  get envAllow() {
+    return this.account.home ? [] : ['OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR']
+  }
   readonly rules: Rule[] = (opencodeJson as { rules: Rule[] }).rules
 
   build(i: BuildInput): BuiltCommand {
@@ -35,7 +41,11 @@ export class OpenCodeAdapter implements Adapter {
     return {
       argv,
       cwd: i.cwd,
-      env: { OPENCODE_CONFIG_CONTENT: '{"small_model":"opencode/space-bunny-free"}' },
+      env: {
+        ...loginEnv(this.account),
+        // A subagent can have its own paid model in the user's config.
+        OPENCODE_CONFIG_CONTENT: '{"small_model":"opencode/space-bunny-free","permission":{"task":"deny"}}'
+      },
       // An open stdin makes `opencode run` wait forever: close it at once.
       stdinText: '',
       secrets: []
@@ -51,7 +61,11 @@ export class OpenCodeAdapter implements Adapter {
   }
 
   async listModels(): Promise<ModelInfo[]> {
-    const p = Bun.spawnSync(['opencode', 'models'], { stdout: 'pipe', stderr: 'ignore' })
+    const p = Bun.spawnSync(['opencode', 'models'], {
+      stdout: 'pipe',
+      stderr: 'ignore',
+      env: { ...process.env, ...loginEnv(this.account) }
+    })
     if (p.exitCode !== 0) return []
     const out: ModelInfo[] = []
     for (const token of p.stdout.toString().split(/\s+/)) {
@@ -72,7 +86,11 @@ export class OpenCodeAdapter implements Adapter {
   async preflight(o?: { quick?: boolean }): Promise<Preflight> {
     if (!Bun.which('opencode')) return { ok: false, outcome: 'model_unavailable', detail: 'opencode not found on PATH' }
     if (o?.quick) return { ok: true }
-    const p = Bun.spawnSync(['opencode', 'models'], { stdout: 'ignore', stderr: 'ignore' })
+    const p = Bun.spawnSync(['opencode', 'models'], {
+      stdout: 'ignore',
+      stderr: 'ignore',
+      env: { ...process.env, ...loginEnv(this.account) }
+    })
     if (p.exitCode === 0) return { ok: true }
     return { ok: false, outcome: 'model_unavailable', detail: 'opencode models did not exit 0' }
   }

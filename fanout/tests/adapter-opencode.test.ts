@@ -77,7 +77,9 @@ test('the build array carries the brief, closes stdin and pins the free session 
   expect(built.argv).toEqual(['opencode', 'run', '--model', 'opencode/space-bunny-free', '--dir', '/tmp/wt', text])
   expect(built.argv).not.toContain('--variant')
   expect(built.stdinText).toBe('')
-  expect(built.env.OPENCODE_CONFIG_CONTENT).toBe('{"small_model":"opencode/space-bunny-free"}')
+  expect(built.env.OPENCODE_CONFIG_CONTENT).toBe(
+    '{"small_model":"opencode/space-bunny-free","permission":{"task":"deny"}}'
+  )
   expect(a.envAllow).toEqual(['OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR'])
   const withEffort = a.build({
     model: 'opencode/space-bunny-free',

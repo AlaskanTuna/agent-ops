@@ -1,7 +1,7 @@
 import { test, expect } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { CodexAdapter, Codex2Adapter } from '../src/adapters/codex'
+import { CodexAdapter } from '../src/adapters/codex'
 import { adapterFor } from '../src/adapters/index'
 import { sandbox } from './helpers/sandbox'
 
@@ -82,7 +82,7 @@ test('codex2 builds the codex argv with CODEX_HOME forced to ~/.codex-2', () => 
   const home = process.env.HOME
   process.env.HOME = '/tmp/some-home'
   try {
-    const a = new Codex2Adapter()
+    const a = adapterFor('codex2') as CodexAdapter
     const input = {
       model: 'gpt-6-luna',
       effort: 'medium',

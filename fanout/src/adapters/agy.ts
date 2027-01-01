@@ -1,3 +1,4 @@
+import { builtinAccount, loginEnv } from '../accounts'
 import { readFileSync } from 'node:fs'
 import type { Adapter, BuildInput, BuiltCommand, Classified, ModelInfo, Preflight, RunOutput, Usage } from './types'
 import { SkipCandidate } from './types'
@@ -10,7 +11,10 @@ import agyJson from '../../patterns/agy.json'
 const BRIEF_LIMIT_BYTES = 120000
 
 export class AgyAdapter implements Adapter {
-  readonly name = 'agy'
+  readonly name: string
+  constructor(private account = builtinAccount('agy')) {
+    this.name = account.id
+  }
   readonly rules: Rule[] = (agyJson as { rules: Rule[] }).rules
 
   build(i: BuildInput): BuiltCommand {
@@ -27,7 +31,7 @@ export class AgyAdapter implements Adapter {
       '--print-timeout',
       `${i.timeoutS}s`
     )
-    return { argv, cwd: i.cwd, env: {}, secrets: [] }
+    return { argv, cwd: i.cwd, env: loginEnv(this.account), secrets: [] }
   }
 
   classify(r: RunOutput, nowMs: number): Classified {
@@ -39,7 +43,11 @@ export class AgyAdapter implements Adapter {
   }
 
   async listModels(): Promise<ModelInfo[]> {
-    const p = Bun.spawnSync(['agy', 'models'], { stdout: 'pipe', stderr: 'ignore', env: agyEnv() })
+    const p = Bun.spawnSync(['agy', 'models'], {
+      stdout: 'pipe',
+      stderr: 'ignore',
+      env: { ...agyEnv(), ...loginEnv(this.account) }
+    })
     if (p.exitCode !== 0) return []
     const groups = new Map<string, string[]>()
     for (const token of p.stdout.toString().split(/\s+/)) {
@@ -63,7 +71,11 @@ export class AgyAdapter implements Adapter {
   async preflight(o?: { quick?: boolean }): Promise<Preflight> {
     if (!Bun.which('agy')) return { ok: false, outcome: 'model_unavailable', detail: 'agy not found on PATH' }
     if (o?.quick) return { ok: true }
-    const p = Bun.spawnSync(['agy', 'models'], { stdout: 'ignore', stderr: 'ignore', env: agyEnv() })
+    const p = Bun.spawnSync(['agy', 'models'], {
+      stdout: 'ignore',
+      stderr: 'ignore',
+      env: { ...agyEnv(), ...loginEnv(this.account) }
+    })
     if (p.exitCode === 0) return { ok: true }
     return { ok: false, outcome: 'model_unavailable', detail: 'agy models did not exit 0' }
   }

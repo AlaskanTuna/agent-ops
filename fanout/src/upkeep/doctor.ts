@@ -3,7 +3,7 @@ import { TOAST_SCRIPT } from '../notify'
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { adapterFor } from '../adapters/index'
-import { harnessConfigured, siblingHarnesses, siblingHome } from '../adapters/siblings'
+import { account, accountHome, configured, probeIds, spendingRefusal, secret, secretsFile } from '../accounts'
 import { dataDir, homeDir } from '../paths'
 import { loadCatalog } from '../catalog'
 import { LEDGER_WINDOW_MS, nowIso, nowMs } from '../clock'
@@ -70,16 +70,20 @@ function coolAccountOnce(harness: string, outcome: string): void {
 async function checkAdapters(): Promise<Check[]> {
   const { rows, fatal } = loadCatalog()
   if (fatal) return [{ name: 'adapter', level: 'FAIL', detail: fatal }]
-  // Sibling harnesses (codex2) always get a line: SKIP when their account home is missing.
-  const harnesses = [...new Set([...rows.map((r) => r.harness), ...siblingHarnesses()])].sort()
+  const harnesses = probeIds(rows)
   const out: Check[] = []
   for (const h of harnesses) {
-    if (!harnessConfigured(h)) {
+    if (!configured(h)) {
       out.push({
         name: `adapter-${h}`,
         level: 'SKIP',
-        detail: `${short(siblingHome(h) ?? '')} not found, not set up here`
+        detail: `${short(accountHome(account(h)!) ?? '')} not found, not set up here`
       })
+      continue
+    }
+    const reason = spendingRefusal(h)
+    if (reason) {
+      out.push({ name: `adapter-${h}`, level: 'SKIP', detail: reason })
       continue
     }
     let preflight: Awaited<ReturnType<ReturnType<typeof adapterFor>['preflight']>>
@@ -187,30 +191,9 @@ function checkNotify(): Check {
   return { name: 'notify', level: 'WARN', detail: 'no notifier found' }
 }
 
-function readSecretsFile(file: string): Map<string, string> {
-  const out = new Map<string, string>()
-  let text: string
-  try {
-    text = readFileSync(file, 'utf8')
-  } catch {
-    return out
-  }
-  for (const line of text.split('\n')) {
-    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line)
-    if (!m) continue
-    let v = m[2]
-    if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
-      v = v.slice(1, -1)
-    }
-    out.set(m[1], v)
-  }
-  return out
-}
-
 function checkAaKey(): Check {
-  const file = process.env.FANOUT_SECRETS ?? join(home(), '.config', 'tolong', 'secrets.env')
-  const keys = readSecretsFile(file)
-  const value = keys.get('AA_API_KEY')
+  const file = secretsFile()
+  const value = secret('AA_API_KEY')
   if (value !== undefined && value !== '') return { name: 'aa-key', level: 'PASS', detail: 'AA_API_KEY is set' }
   return { name: 'aa-key', level: 'WARN', detail: `AA_API_KEY is not set in ${short(file)}` }
 }

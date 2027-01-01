@@ -1,7 +1,16 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { harnessConfigured, siblingHome } from './adapters/siblings'
+import {
+  accounts,
+  legacyOrder,
+  loginHint,
+  accountHome,
+  agentOf,
+  loginEnv,
+  spendingRefusal,
+  type Account as Login
+} from './accounts'
 import { providerKey } from './adapters/proxy'
 import { nowIso, nowMs } from './clock'
 import { writeDurable } from './durable'
@@ -22,6 +31,8 @@ export interface Meter {
 }
 
 export interface Account {
+  agent?: string
+  name?: string
   id: string
   kind: 'subscription' | 'api'
   /** Set when the account cannot be used or read; says what to do. */
@@ -150,9 +161,11 @@ async function claudeAccount(id: string, configDir?: string): Promise<Account> {
   )
   if (r === undefined) return { ...a, problem: 'claude is not on PATH' }
   a.meters = parseClaudeUsage(r.out)
-  if (a.meters.length === 0) a.problem = `signed out; run: ${id} auth login`
+  if (a.meters.length === 0)
+    a.problem = `signed out; run: ${loginHint('CLAUDE_CONFIG_DIR', configDir, 'claude auth login')}`
   const ends = /sign-in ends between (\S+) and (\S+)/.exec(r.out)
-  if (ends) a.note = `sign-in ends from ${ends[1]}; run: ${id} auth login`
+  if (ends)
+    a.note = `sign-in ends from ${ends[1]}; run: ${loginHint('CLAUDE_CONFIG_DIR', configDir, 'claude auth login')}`
   return a
 }
 
@@ -170,12 +183,12 @@ export function parseAgyUsage(text: string): Meter[] {
   return out
 }
 
-async function agyAccount(): Promise<Account> {
-  const a: Account = { id: 'agy', kind: 'subscription', meters: [] }
-  const r = await cli(['agy', 'usage'])
+async function agyAccount(login: Login): Promise<Account> {
+  const a: Account = { id: login.id, kind: 'subscription', meters: [] }
+  const r = await cli(['agy', 'usage'], loginEnv(login))
   if (r === undefined) return { ...a, problem: 'agy is not on PATH' }
   a.meters = parseAgyUsage(r.out)
-  if (a.meters.length === 0) a.problem = 'no quota shown; run: agy login'
+  if (a.meters.length === 0) a.problem = `no quota shown; run: ${loginHint('HOME', accountHome(login), 'agy login')}`
   return a
 }
 
@@ -254,7 +267,7 @@ async function codexAccount(id: string, home?: string): Promise<Account> {
   } finally {
     p.kill()
   }
-  if (a.meters.length === 0) a.problem = `no quota shown; run: ${home === undefined ? 'codex' : id} login`
+  if (a.meters.length === 0) a.problem = `no quota shown; run: ${loginHint('CODEX_HOME', home, 'codex login')}`
   return a
 }
 
@@ -264,7 +277,8 @@ export function ledgerSpend(harness: string, sinceMs: number, account?: string):
   let measured = false
   let missing = false
   for (const e of readEvents(sinceMs)) {
-    if (harness === 'omp' && account && (account === 'openai-api') !== String(e.model).startsWith('gpt-')) continue
+    if (agentOf(harness) === 'omp' && account && account.endsWith('openai-api') !== String(e.model).startsWith('gpt-'))
+      continue
     if (e.event !== 'job_end' || e.harness !== harness) continue
     if (typeof e.cost_usd === 'number') {
       usd += e.cost_usd
@@ -311,9 +325,14 @@ function dataOf(body: unknown): Record<string, unknown> {
   return d !== null && typeof d === 'object' ? (d as Record<string, unknown>) : {}
 }
 
-async function openRouterAccount(): Promise<Account> {
-  const a: Account = { id: 'openrouter', kind: 'api', meters: [], source: 'provider' }
-  const key = providerKey('openrouter')
+async function openRouterAccount(login: Login): Promise<Account> {
+  const a: Account = {
+    id: login.id === 'openrouter-fanout' ? 'openrouter' : login.id,
+    kind: 'api',
+    meters: [],
+    source: 'provider'
+  }
+  const key = providerKey('openrouter', login)
   if (key === undefined) return { ...a, problem: 'no key in the proxy config' }
   const base = process.env.FANOUT_OPENROUTER_API ?? 'https://openrouter.ai/api/v1'
   const [info, credits] = await Promise.all([getJson(`${base}/key`, key), getJson(`${base}/credits`, key)])
@@ -330,7 +349,14 @@ async function openRouterAccount(): Promise<Account> {
 
 async function agentRunAccount(cfg: UsageConfig): Promise<Account | undefined> {
   if (!cfg.agentrun?.bin) return undefined
-  const a: Account = { id: 'agentrun', kind: 'api', meters: [], source: 'provider' }
+  const a: Account = {
+    id: 'agentrun',
+    name: 'AgentRun',
+    agent: 'agentrun',
+    kind: 'api',
+    meters: [],
+    source: 'provider'
+  }
   const env = cfg.agentrun.config_home ? { XDG_CONFIG_HOME: cfg.agentrun.config_home } : undefined
   const credit = cfg.credits?.agentrun
   const total = async (from?: string): Promise<number | undefined> => {
@@ -352,22 +378,69 @@ async function agentRunAccount(cfg: UsageConfig): Promise<Account | undefined> {
   return a
 }
 
+function creditIdsFor(a: Login): string[] {
+  if (a.agent === 'meta' || a.agent === 'river') return [a.id]
+  if (a.agent !== 'omp') return []
+  return ['anthropic-api', 'openai-api'].map((id) => (a.id === 'omp' ? id : a.id + '-' + id))
+}
+export function creditIds(): string[] {
+  return [...accounts().flatMap(creditIdsFor), 'agentrun']
+}
+
 export async function readAccounts(): Promise<Account[]> {
   const cfg = readUsageConfig()
-  const jobs: Promise<Account | undefined>[] = [claudeAccount('claude')]
-  const claude2 = join(homeDir(), '.claude-2')
-  if (existsSync(claude2)) jobs.push(claudeAccount('claude2', claude2))
-  jobs.push(codexAccount('codex'))
-  if (harnessConfigured('codex2') && siblingHome('codex2')) jobs.push(codexAccount('codex2', siblingHome('codex2')))
-  jobs.push(agyAccount(), openRouterAccount(), agentRunAccount(cfg))
-  for (const [id, harness] of [
-    ['meta', 'meta'],
-    ['river', 'river'],
-    ['anthropic-api', 'omp'],
-    ['openai-api', 'omp']
-  ]) {
-    jobs.push(Promise.resolve(ledgerAccount(id, harness, cfg.credits?.[id])))
+  const jobs: Promise<Account | undefined>[] = []
+  const list = accounts()
+  // The original board has the main Claude login first, unlike reserve routing.
+  const legacy = legacyOrder()
+  if (legacy) {
+    const order = ['claude', 'claude2', 'codex', 'codex2', 'agy', 'openrouter-fanout', 'meta', 'river', 'omp']
+    list.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
   }
+  function probe(a: Login, run: () => Promise<Account>) {
+    const problem = spendingRefusal(a.id)
+    const job: Promise<Account> = problem
+      ? Promise.resolve({
+          id: a.id,
+          kind: a.agent === 'openrouter-fanout' ? 'api' : 'subscription',
+          meters: [],
+          problem
+        })
+      : run()
+    jobs.push(job.then((r) => ({ ...r, name: a.name ?? a.id, agent: a.agent })))
+  }
+  for (const a of list) {
+    const home = accountHome(a)
+    if ((a.id === 'claude2' || a.id === 'codex2') && home && !existsSync(home)) continue
+    if (a.agent === 'claude')
+      probe(a, () =>
+        home
+          ? claudeAccount(a.id, a.id === 'claude' && a.home === '~/.claude' ? undefined : home)
+          : Promise.resolve({ id: a.id, kind: 'subscription', meters: [], problem: 'set a login home to read quota' })
+      )
+    if (a.agent === 'codex') probe(a, () => codexAccount(a.id, home))
+    if (a.agent === 'agy') probe(a, () => agyAccount(a))
+    if (a.agent === 'openrouter-fanout') probe(a, () => openRouterAccount(a))
+    if (legacy && a.agent === 'openrouter-fanout') jobs.push(agentRunAccount(cfg))
+    if (!legacy && (a.agent === 'modelscope' || a.agent === 'opencode')) {
+      jobs.push(
+        Promise.resolve({
+          id: a.id,
+          name: a.name ?? a.id,
+          agent: a.agent,
+          kind: a.agent === 'opencode' ? 'subscription' : 'api',
+          meters: [],
+          problem: 'no usage meter available'
+        })
+      )
+    }
+    for (const id of creditIdsFor(a)) {
+      const provider = id.endsWith('openai-api') ? 'OpenAI API' : 'Anthropic API'
+      const name = a.agent === 'omp' ? (a.id === 'omp' ? provider : `${a.name ?? a.id} ${provider}`) : (a.name ?? a.id)
+      jobs.push(Promise.resolve({ ...ledgerAccount(id, a.id, cfg.credits?.[id]), name, agent: a.agent }))
+    }
+  }
+  if (!legacy) jobs.push(agentRunAccount(cfg))
   // One broken CLI must not hide the other accounts.
   const done = await Promise.allSettled(jobs)
   return done.flatMap((r) => (r.status === 'fulfilled' && r.value !== undefined ? [r.value] : []))

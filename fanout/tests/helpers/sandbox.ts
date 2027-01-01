@@ -90,9 +90,9 @@ export class Sandbox {
   private briefCount = 0
   private catalogFile: string
 
-  constructor() {
+  constructor(plain = false) {
     this.home = mkdtempSync(join(tmpdir(), 'fanout-home-'))
-    this.repo = initRepo()
+    this.repo = plain ? mkdtempSync(join(tmpdir(), 'fanout-plain-')) : initRepo()
     mkdirSync(join(this.home, 'bin'), { recursive: true })
     this.catalogFile = join(this.home, 'catalog.csv')
     const fixture = resolve(import.meta.dir, '../fixtures/catalog.fake.csv')

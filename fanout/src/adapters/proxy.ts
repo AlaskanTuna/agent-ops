@@ -1,3 +1,4 @@
+import { accountHome, type Account } from '../accounts'
 import { selfArgv } from '../self'
 import { openSync, closeSync, readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -32,12 +33,13 @@ export interface ProxyModelInfo {
 // The value is never the real upstream and never reaches a worker.
 export const UNVERIFIED_UPSTREAM = 'stealth/unverified-upstream'
 
-export function proxyDir(): string {
+export function proxyDir(a?: Account): string {
+  if (a?.home) return accountHome(a)!
   return process.env.FANOUT_PROXY_DIR ?? join(homeDir(), '.cli-proxy-api')
 }
 
-function configPath(): string {
-  return join(proxyDir(), 'config.yaml')
+function configPath(a?: Account): string {
+  return join(proxyDir(a), 'config.yaml')
 }
 
 function isEntry(raw: unknown): raw is { name: unknown; alias?: unknown } {
@@ -69,8 +71,8 @@ export function normalizeProviders(o: Record<string, unknown>): Record<string, u
 
 // The token lives in the parsed file, never in an error: every failure below
 // reports only the config path.
-export function readProxyConfig(): ProxyConfig {
-  const path = configPath()
+export function readProxyConfig(a?: Account): ProxyConfig {
+  const path = configPath(a)
   const fail = (): Error => new Error(`proxy config unreadable: ${path}`)
   let raw: unknown
   try {
@@ -109,9 +111,9 @@ export function readProxyConfig(): ProxyConfig {
 
 // The first upstream API key of one provider, for a direct check with that
 // provider. Callers must never print or log it.
-export function providerKey(provider: string): string | undefined {
+export function providerKey(provider: string, a?: Account): string | undefined {
   try {
-    const o = Bun.YAML.parse(readFileSync(configPath(), 'utf8')) as Record<string, unknown>
+    const o = Bun.YAML.parse(readFileSync(configPath(a), 'utf8')) as Record<string, unknown>
     const p = normalizeProviders(o)?.find((x) => x?.name === provider)
     const keys = p?.['api-keys']
     return Array.isArray(keys) && typeof keys[0] === 'string' && keys[0] !== '' ? keys[0] : undefined
@@ -122,8 +124,8 @@ export function providerKey(provider: string): string | undefined {
 
 // The upstream model name for the provider entry whose alias (else name)
 // matches, or undefined when the provider or alias is not configured.
-export function upstreamOf(provider: string, aliasOrName: string): string | undefined {
-  const cfg = readProxyConfig()
+export function upstreamOf(provider: string, aliasOrName: string, a?: Account): string | undefined {
+  const cfg = readProxyConfig(a)
   const p = cfg.providers.find((p) => p.name === provider)
   if (!p) return undefined
   return p.models.find((m) => (m.alias ?? m.name) === aliasOrName)?.name
@@ -151,16 +153,16 @@ export function tcpUp(port: number, budgetMs: number): boolean {
 // True when the proxy answers on 127.0.0.1:<port>. When it is down, start
 // ${CLIPROXY_BIN} detached with its output appended to <dir>/proxy.log and
 // wait up to 6 s. Never throws and never reports the token.
-export function ensureProxy(): boolean {
+export function ensureProxy(a?: Account): boolean {
   let cfg: ProxyConfig
   try {
-    cfg = readProxyConfig()
+    cfg = readProxyConfig(a)
   } catch {
     return false
   }
   if (tcpUp(cfg.port, 300)) return true
   const bin = process.env.CLIPROXY_BIN ?? join(homeDir(), '.local', 'opt', 'cliproxyapi', 'cli-proxy-api')
-  const dir = proxyDir()
+  const dir = proxyDir(a)
   try {
     const log = openSync(join(dir, 'proxy.log'), 'a')
     try {
@@ -184,10 +186,10 @@ export function ensureProxy(): boolean {
 
 // The live model list for full preflight and discovery. Fail-open: any
 // failure returns an empty list and the caller treats nothing as live.
-export async function proxyModels(): Promise<ProxyModelInfo[]> {
+export async function proxyModels(a?: Account): Promise<ProxyModelInfo[]> {
   let cfg: ProxyConfig
   try {
-    cfg = readProxyConfig()
+    cfg = readProxyConfig(a)
   } catch {
     return []
   }

@@ -1,3 +1,4 @@
+import { AccountError, agentOf, loadAccounts } from './accounts'
 import type { BuiltCommand } from './adapters/types'
 import { SkipCandidate } from './adapters/types'
 import { createHash } from 'node:crypto'
@@ -20,6 +21,7 @@ import {
   applyEffort,
   candidates,
   nextCandidate,
+  noCandidates,
   namedRefusal,
   nextRung,
   refusalReason,
@@ -199,8 +201,9 @@ export async function runDetached(o: RunOptions, passthrough: string[]): Promise
   }
   const list = candidates(rows, input)
   if (list.length === 0 && !reason) {
-    console.log('REFUSED no eligible candidate')
-    return { code: 3, block: 'REFUSED no eligible candidate' }
+    const block = noCandidates(rows)
+    console.log(block)
+    return { code: 3, block }
   }
   const root = newId()
   mkdirSync(join(dataDir(), 'logs'), { recursive: true, mode: 0o700 })
@@ -451,8 +454,9 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
   }
   if (o.pin && list.length > 1) list = list.slice(0, 1)
   if (list.length === 0) {
-    console.log('REFUSED no eligible candidate')
-    return { code: 3, block: 'REFUSED no eligible candidate', root: o.root ?? '' }
+    const block = noCandidates(rows)
+    console.log(block)
+    return { code: 3, block, root: o.root ?? '' }
   }
   if (o.bypass && !inGit(dir)) {
     console.error('--bypass needs a git repository')
@@ -573,18 +577,18 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         return false
       }
     }
-    /** End the chain on a signal that arrived while no worker was running. */
-    const interrupted = (): { code: number; block: string; root: string } => {
+    /** End the chain between attempts, preserving the cost of completed work. */
+    const interrupted = (error?: AccountError): { code: number; block: string; root: string } => {
       if (activeTrial) {
         releaseTrial(activeTrial)
         activeTrial = undefined
       }
-      const failedText = `FAILED interrupted by ${signal} before the next attempt`
+      const failedText = error ? `FAILED ${error.message}` : `FAILED interrupted by ${signal} before the next attempt`
       if (attempts.length === 0) recordNoAttempt(root, dir, failedText)
       const block = liveBlock(root, { ...(preFallback ? { preFallback } : {}), notes, failedText }, liveValues())
       console.log(block)
       writeBlock(root, block)
-      return { code: signal === 'SIGTERM' ? 143 : 130, block, root }
+      return { code: error ? 1 : signal === 'SIGTERM' ? 143 : 130, block, root }
     }
     for (;;) {
       if (signal) return interrupted()
@@ -712,6 +716,13 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         }
       }
       // The previous attempt or a concurrent chain may have cooled the whole account.
+      activeTrial = heldKey
+      try {
+        loadAccounts()
+      } catch (err) {
+        if (err instanceof AccountError) return interrupted(err)
+        throw err
+      }
       const fresh = loadCatalog().rows.find((r) => r.harness === next.row.harness && r.model === next.row.model)
       const input = pickInput()
       // A planned retry can continue its own first use even after a no-effect verdict.
@@ -736,7 +747,6 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       finalJob = job
       finalHarness = next.row.harness
       finalModel = next.row.model
-      activeTrial = heldKey
       if (next.row.status === 'trial' && !trialNoted) {
         trialNoted = true
         notes.push(`NOTE model ${next.row.harness}/${next.row.model} has no proof of compatibility yet`)
@@ -874,7 +884,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         repo
       })
       pendingReason = undefined
-      lease.update({ job, harness: next.row.harness, model: next.row.model })
+      lease.update({ job, agent: agentOf(next.row.harness), harness: next.row.harness, model: next.row.model })
       const env = workerEnv(adapter, built)
       const logOut = join(dataDir(), 'logs', `${job}.log`)
       const logErr = join(dataDir(), 'logs', `${job}.err`)
@@ -984,7 +994,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
             endTs,
             root,
             adapter,
-            (h) => adapterFor(h).proxyBacked === true
+            (h, agent) => adapterFor(h, agent).proxyBacked === true
           )
         : { fields: { cost_source: usage ? 'computed' : 'unknown' } as Record<string, unknown>, line: undefined }
       const endEvent: Record<string, unknown> = {

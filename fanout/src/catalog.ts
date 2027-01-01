@@ -3,7 +3,7 @@ import { parseCsv } from './csv'
 import { orderEfforts } from './effort'
 import { readBenchmarks, type BenchmarkMap } from './benchmarks'
 import type { Billing } from './adapters/types'
-import { harnessConfigured, siblingOf } from './adapters/siblings'
+import { accounts, agentOf, configured, paidBilling } from './accounts'
 import { autoCatalogPath, catalogOverridePath, privateCatalogPath } from './paths'
 // @ts-expect-error bun text import: inlined at bundle time, no type declarations
 import bundledCsv from '../catalog/catalog.default.csv' with { type: 'text' }
@@ -58,7 +58,7 @@ function splitPipe(v: string): string[] {
     .filter(Boolean)
 }
 
-function parseRow(raw: Record<string, string>): { row?: CatalogRow; error?: string } {
+function parseRow(raw: Record<string, string>, inheritPrices = false): { row?: CatalogRow; error?: string } {
   const key = `${raw.harness}/${raw.model}`
   const tier = num(raw.tier ?? '')
   if (tier !== 1 && tier !== 2 && tier !== 3) return { error: `${key}: tier must be 1, 2 or 3` }
@@ -70,10 +70,10 @@ function parseRow(raw: Record<string, string>): { row?: CatalogRow; error?: stri
   const priceCached = num(raw.price_cached ?? '')
   const priceOut = num(raw.price_out ?? '')
   const priceCall = num(raw.price_call ?? '')
-  if (billing === 'paid' && (priceIn === undefined || priceOut === undefined)) {
+  if (!inheritPrices && billing === 'paid' && (priceIn === undefined || priceOut === undefined)) {
     return { error: `${key}: paid row needs price_in and price_out` }
   }
-  if (billing === 'per_call' && priceCall === undefined) {
+  if (!inheritPrices && billing === 'per_call' && priceCall === undefined) {
     return { error: `${key}: per_call row needs price_call` }
   }
   const dataClass = (raw.data_class ?? '') === '' ? 'any' : raw.data_class
@@ -228,7 +228,7 @@ function readPrivateRows(): { rows: Record<string, string>[]; fatal?: string } {
   return { rows: parsed }
 }
 
-export function loadCatalog(): LoadedCatalog {
+export function loadCatalog(history = false): LoadedCatalog {
   const warnings: string[] = []
   // Artificial Analysis prices fill only the missing prices of auto rows,
   // before validation, so a newly priced auto row becomes routable.
@@ -271,7 +271,7 @@ export function loadCatalog(): LoadedCatalog {
       if (replace) {
         let raw = r
         if (layer === 0) {
-          const b = bench[`${r.harness}/${r.model}`]
+          const b = bench[`${r.harness}/${r.model}`] ?? bench[`${agentOf(r.harness)}/${r.model}`]
           if (b) {
             if ((r.price_in ?? '') === '' && typeof b.aa_price_in === 'number')
               raw = { ...raw, price_in: String(b.aa_price_in) }
@@ -280,7 +280,7 @@ export function loadCatalog(): LoadedCatalog {
             }
           }
         }
-        const parsed = parseRow(fullRow(raw))
+        const parsed = parseRow(fullRow(raw), layer === 0 && agentOf(r.harness) !== r.harness)
         if (!parsed.row) {
           if (!silent) warnings.push(`WARN catalog row skipped: ${parsed.error}`)
           continue
@@ -323,11 +323,25 @@ export function loadCatalog(): LoadedCatalog {
   // A discovered row of a sibling harness (codex2) takes its tier, status and
   // efforts from the primary's row (codex) once the primary's own wildcards
   // have applied. The sibling's wildcards run after, so a `codex2,*` line wins.
-  applyWildcards((h) => siblingOf(h) === undefined)
+  applyWildcards((h) => agentOf(h) === h)
+  // Claude has no listing. Clone its final template before applying the
+  // account's private overrides. The legacy second login has its own rows.
+  for (const a of accounts()) {
+    if (a.agent !== 'claude' || a.id === a.agent || a.id === 'claude2') continue
+    for (const { row, waiting } of rows.values()) {
+      if (row.harness !== a.agent || waiting) continue
+      const key = `${a.id}/${row.model}`
+      const specific = privateRows.rows.filter((r) => r.harness === a.id && r.model === row.model)
+      const copy = { ...row, harness: a.id }
+      for (const r of specific) mergeInto(copy, r)
+      if (!rows.has(key) || rows.get(key)?.waiting || specific.length)
+        rows.set(key, { row: copy, specLayer: specific.length ? 2 : 0 })
+    }
+  }
   for (const entry of rows.values()) {
-    const sibling = siblingOf(entry.row.harness)
-    if (!sibling || entry.specLayer !== 0) continue
-    const primary = rows.get(`${sibling.primary}/${entry.row.model}`)
+    const agent = agentOf(entry.row.harness)
+    if (agent === entry.row.harness || entry.specLayer !== 0 || entry.row.harness === 'claude2') continue
+    const primary = rows.get(`${agent}/${entry.row.model}`)
     if (!primary || primary.waiting) continue
     const { harness, model, effortsSupported } = entry.row
     Object.assign(entry.row, primary.row, { harness, model })
@@ -336,12 +350,14 @@ export function loadCatalog(): LoadedCatalog {
     entry.row.climb = [...primary.row.climb]
     entry.row.effortsSupported = effortsSupported.length > 0 ? effortsSupported : [...primary.row.effortsSupported]
   }
-  applyWildcards((h) => siblingOf(h) !== undefined)
+  applyWildcards((h) => agentOf(h) !== h)
   const out: CatalogRow[] = []
   for (const [key, entry] of rows) {
     if (entry.waiting) continue
     // A sibling harness whose account home is missing is not set up here.
-    if (!harnessConfigured(entry.row.harness)) continue
+    if (!history && !configured(entry.row.harness)) continue
+    const { harness, model, billing } = entry.row
+    if ((billing === 'subscription' || billing === 'free') && paidBilling(harness, model)) entry.row.billing = 'paid'
     const problem = validateFinal(entry.row)
     if (problem) {
       const autoOnly = entry.specLayer === 0
@@ -402,4 +418,13 @@ export function unknownKindMessage(kind: string): string | undefined {
   const names = kindNames()
   if (names.includes(kind)) return undefined
   return `unknown kind ${kind}; valid kinds: ${names.join(', ')}`
+}
+
+/** Historical lookups may use an inactive ID or its agent's template. */
+export function historicalRow(harness: string, model: string, agent = agentOf(harness)): CatalogRow | undefined {
+  const { rows } = loadCatalog(true)
+  const found =
+    rows.find((r) => r.harness === harness && r.model === model) ??
+    rows.find((r) => r.harness === agent && r.model === model)
+  return found && { ...found, harness }
 }

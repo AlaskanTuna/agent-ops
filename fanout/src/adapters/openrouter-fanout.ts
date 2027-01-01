@@ -1,3 +1,4 @@
+import { builtinAccount, workerFolder, type Account } from '../accounts'
 import type { BuildInput, BuiltCommand, Classified, ModelInfo, Preflight, RunOutput } from './types'
 import { SkipCandidate } from './types'
 import { ClaudeCliAdapter, type ClaudeCliConfig } from './claude-cli'
@@ -24,25 +25,28 @@ function openRouterFanoutRules(): Rule[] {
   }
 }
 
-const openRouterFanoutConfig: ClaudeCliConfig = {
-  name: 'openrouter-fanout',
-  baseUrl: () => `http://127.0.0.1:${readProxyConfig().port}`,
-  token: () => {
-    try {
-      return readProxyConfig().token
-    } catch {
-      return undefined
-    }
-  },
-  missingKeyNote: 'proxy config unreadable; check FANOUT_PROXY_DIR or ~/.cli-proxy-api/config.yaml',
-  defaults: { timeoutS: 1500, maxTurns: 120 },
-  billing: 'paid'
+function openRouterFanoutConfig(a: Account): ClaudeCliConfig {
+  return {
+    name: a.id,
+    configDir: workerFolder(a),
+    baseUrl: () => `http://127.0.0.1:${readProxyConfig(a).port}`,
+    token: () => {
+      try {
+        return readProxyConfig(a).token
+      } catch {
+        return undefined
+      }
+    },
+    missingKeyNote: 'proxy config unreadable; check FANOUT_PROXY_DIR or ~/.cli-proxy-api/config.yaml',
+    defaults: { timeoutS: 1500, maxTurns: 120 },
+    billing: 'paid'
+  }
 }
 
-function openRouterAliases(): string[] {
+function openRouterAliases(a: Account): string[] {
   try {
     return (
-      readProxyConfig()
+      readProxyConfig(a)
         .providers.find((p) => p.name === 'openrouter')
         ?.models.map((m) => m.alias ?? m.name) ?? []
     )
@@ -89,8 +93,8 @@ async function openRouterPrices(): Promise<Map<string, OpenRouterPrice>> {
 }
 
 /** True only on a clear 401 from OpenRouter; any other failure leaves the adapter usable. */
-async function keyRefused(): Promise<boolean> {
-  const key = providerKey('openrouter')
+async function keyRefused(a: Account): Promise<boolean> {
+  const key = providerKey('openrouter', a)
   if (key === undefined) return false
   const url = process.env.FANOUT_OPENROUTER_KEY_URL ?? 'https://openrouter.ai/api/v1/key'
   try {
@@ -102,19 +106,20 @@ async function keyRefused(): Promise<boolean> {
 }
 
 export class OpenRouterFanoutAdapter extends ClaudeCliAdapter {
-  constructor() {
-    super(openRouterFanoutConfig, openRouterFanoutRules())
+  readonly proxyBacked = true
+  constructor(private account = builtinAccount('openrouter-fanout')) {
+    super(openRouterFanoutConfig(account), openRouterFanoutRules())
   }
 
   override build(i: BuildInput): BuiltCommand {
     let aliases: string[]
     try {
-      aliases = openRouterAliases()
+      aliases = openRouterAliases(this.account)
     } catch {
       throw new SkipCandidate('openrouter-fanout: proxy config unreadable')
     }
     if (!aliases.includes(i.model)) throw new SkipCandidate(`openrouter-fanout: ${i.model} is not an openrouter alias`)
-    if (!ensureProxy()) throw new SkipCandidate('openrouter-fanout: proxy not reachable')
+    if (!ensureProxy(this.account)) throw new SkipCandidate('openrouter-fanout: proxy not reachable')
     return super.build(i)
   }
 
@@ -125,7 +130,7 @@ export class OpenRouterFanoutAdapter extends ClaudeCliAdapter {
     // config) is unverified, and unverified means public-only.
     let raw: string | undefined
     try {
-      raw = upstreamOf('openrouter', model)
+      raw = upstreamOf('openrouter', model, this.account)
     } catch {
       return UNVERIFIED_UPSTREAM
     }
@@ -145,11 +150,11 @@ export class OpenRouterFanoutAdapter extends ClaudeCliAdapter {
 
   override async listModels(): Promise<ModelInfo[]> {
     const prices = await openRouterPrices()
-    return openRouterAliases().map((model) => {
+    return openRouterAliases(this.account).map((model) => {
       const info: ModelInfo = { model, billing: 'paid' }
       let raw: string | undefined
       try {
-        raw = upstreamOf('openrouter', model)
+        raw = upstreamOf('openrouter', model, this.account)
       } catch {
         raw = undefined
       }
@@ -171,18 +176,18 @@ export class OpenRouterFanoutAdapter extends ClaudeCliAdapter {
     if (!Bun.which(this.binary)) return { ok: false, outcome: 'model_unavailable', detail: 'claude not found on PATH' }
     let aliases: string[]
     try {
-      readProxyConfig()
-      aliases = openRouterAliases()
+      readProxyConfig(this.account)
+      aliases = openRouterAliases(this.account)
     } catch {
       return { ok: false, outcome: 'auth_error', detail: 'openrouter-fanout: proxy config unreadable' }
     }
     if (o?.quick) return { ok: true }
-    if (!ensureProxy())
+    if (!ensureProxy(this.account))
       return { ok: false, outcome: 'model_unavailable', detail: 'openrouter-fanout: proxy not reachable' }
-    const live = new Set(modelIds(await proxyModels()))
+    const live = new Set(modelIds(await proxyModels(this.account)))
     if (aliases.some((a) => live.has(a))) {
       // The proxy lists its configured aliases even when OpenRouter refuses the key.
-      if (await keyRefused())
+      if (await keyRefused(this.account))
         return { ok: false, outcome: 'auth_error', detail: 'openrouter-fanout: OpenRouter refuses the API key (401)' }
       return { ok: true }
     }

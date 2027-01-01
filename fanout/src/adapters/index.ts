@@ -1,6 +1,6 @@
 import type { Adapter, BuildInput, BuiltCommand, Classified, RunOutput, Usage } from './types'
 import { SkipCandidate } from './types'
-import { CodexAdapter, Codex2Adapter } from './codex'
+import { CodexAdapter } from './codex'
 import { AgyAdapter } from './agy'
 import { FakeAdapter } from './fake'
 import { MetaAdapter } from './meta'
@@ -10,7 +10,7 @@ import { ModelScopeAdapter } from './modelscope'
 import { OpenCodeAdapter } from './opencode'
 import { OmpAdapter } from './omp'
 import { ClaudeAdapter } from './claude'
-import { Claude2Adapter } from './claude2'
+import { historicalAccount, type Agent, type Account } from '../accounts'
 
 class UnwiredAdapter implements Adapter {
   readonly name: string
@@ -40,42 +40,21 @@ class UnwiredAdapter implements Adapter {
   }
 }
 
-export function adapterFor(harness: string): Adapter {
-  if (harness === 'fake' || harness === 'fake2' || harness === 'fake3') {
-    return new FakeAdapter(harness)
-  }
-  if (harness === 'codex') {
-    return new CodexAdapter()
-  }
-  if (harness === 'codex2') {
-    return new Codex2Adapter()
-  }
-  if (harness === 'agy') {
-    return new AgyAdapter()
-  }
-  if (harness === 'meta') {
-    return new MetaAdapter()
-  }
-  if (harness === 'river') {
-    return new RiverAdapter()
-  }
-  if (harness === 'openrouter-fanout') {
-    return new OpenRouterFanoutAdapter()
-  }
-  if (harness === 'modelscope') {
-    return new ModelScopeAdapter()
-  }
-  if (harness === 'opencode') {
-    return new OpenCodeAdapter()
-  }
-  if (harness === 'omp') {
-    return new OmpAdapter()
-  }
-  if (harness === 'claude') {
-    return new ClaudeAdapter()
-  }
-  if (harness === 'claude2') {
-    return new Claude2Adapter()
-  }
+const adapters: Record<Agent, new (a: Account) => Adapter> = {
+  codex: CodexAdapter,
+  claude: ClaudeAdapter,
+  agy: AgyAdapter,
+  opencode: OpenCodeAdapter,
+  meta: MetaAdapter,
+  river: RiverAdapter,
+  'openrouter-fanout': OpenRouterFanoutAdapter,
+  modelscope: ModelScopeAdapter,
+  omp: OmpAdapter
+}
+
+export function adapterFor(harness: string, agent?: unknown): Adapter {
+  const a = historicalAccount(harness, agent)
+  if (a) return new adapters[a.agent](a)
+  if (/^fake[23]?$/.test(harness)) return new FakeAdapter(harness)
   return new UnwiredAdapter(harness)
 }

@@ -296,8 +296,9 @@ for (const [problem, body] of Object.entries({
     async () => {
       const { path } = release('0.2.1', body)
       await update('auto', 'on')
-      for (let i = 0; i < 2; i++) {
-        expect((await run(bin, 'update', '--auto')).code).toBe(1)
+      // The first check reports the failure. Later ones skip that version without an error.
+      for (const code of [1, 0]) {
+        expect((await run(bin, 'update', '--auto')).code).toBe(code)
         expect(active()).toBe('0.2.0')
         expect(state().failed).toContain('0.2.1')
       }
@@ -352,7 +353,7 @@ test('three consecutive updater crashes restore the old version with no working 
   }
   expect(active()).toBe('0.2.0')
   expect(state().failed).toContain('0.2.1')
-  expect((await run(bin, 'update', '--auto')).out).toContain('failed before')
+  expect((await run(bin, 'update', '--auto')).out).toContain('this machine went back from it')
   expect(read(app + '/skill/SKILL.md')).toBe(read(build + '/skill/SKILL.md'))
 })
 
@@ -571,7 +572,7 @@ test('a version that failed for a local reason can be tried again by hand', asyn
   release('0.2.1')
   await ok('sh', '-c', `mkdir -p "${home}/.config/agent-ops" && echo broken >"${home}/.config/agent-ops/catalog.csv"`)
   writeFileSync(app + '/state.json', '{"pending":"","highest":"","hash":"","auto":true,"failed":["0.2.1"]}')
-  expect((await run(bin, 'update', '--auto')).out).toContain('failed before')
+  expect((await run(bin, 'update', '--auto')).out).toContain('this machine went back from it')
   expect(active()).toBe('0.2.0')
   await update()
   expect(active()).toBe('0.2.1')
