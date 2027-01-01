@@ -9,7 +9,7 @@ import { scan, catalogId, itemKind } from '../sync/items'
 import { writeDurable } from '../durable'
 import { nowMs } from '../clock'
 import { accept, undo, publish, type Result } from '../sync/publish'
-import { address } from '../sync/repo'
+import { address, Repo } from '../sync/repo'
 import {
   access,
   answer,
@@ -21,6 +21,7 @@ import {
   deploy,
   failure,
   report,
+  removalWarning,
   syncLines
 } from '../sync/screens'
 import { locked, stateDir, checkParent, ensureDir, readState } from '../sync/state'
@@ -51,9 +52,11 @@ function result(r: Result) {
   const held = Object.entries(r.held).map(([id, f]) =>
     clean(id + ' (' + f.rule + ' in ' + f.file.replace(id + '/', '') + ')')
   )
-  if (r.state === 'held' && !held.length) held.push('Changes need approval. Run fanout sync now.')
+  const removed = r.removed.map(clean).sort()
+  const pending = r.state === 'held' ? removed : (r.pendingRemovals ?? []).map(clean).sort()
   const omitted = Object.entries(r.omitted).map(([id, why]) => clean('Left out: ' + id + ' (' + why + ')'))
-  report({ held, omitted, risks: [], failed: undefined, problem: undefined })
+  if (pending.length) held.push(removalWarning(pending))
+  report({ held, removed: pending, omitted, risks: [], failed: undefined, problem: undefined })
   const summary = {
     published: 'Setup shared.',
     waiting: 'Waiting for edits to settle.',
@@ -65,9 +68,16 @@ function result(r: Result) {
     revision: r.revision,
     omitted,
     held,
-    message: summary + (held.length ? ' ' + held.length + ' held: ' + held.join(', ') : '')
+    removed,
+    message:
+      summary +
+      (held.length ? ' ' + held.length + ' held: ' + held.join(', ') : '') +
+      (r.state === 'published' && removed.length ? ' ' + removed.length + ' removed: ' + removed.join(', ') : '')
   }
 }
+
+const existingSetup =
+  'Run fanout sync init --new-key on a machine that joined, or run fanout sync init <address> with a new private repository.'
 
 async function init(url: string | undefined, args: string[], interactive: boolean) {
   const prior = current()
@@ -104,7 +114,10 @@ async function init(url: string | undefined, args: string[], interactive: boolea
   if (!url && interactive) url = await answer(p.text({ message: 'Private Git repository address' }))
   if (!url) throw new SyncError('No private repository. Run fanout sync init <address> or gh auth login.')
   const repo = github(address(url))
-  if (repo && !create && gh('repo', 'view', repo, '--json', 'isPrivate', '--jq', '.isPrivate') === 'false')
+  const privacy = repo && !create ? gh('repo', 'view', repo, '--json', 'isPrivate', '--jq', '.isPrivate') : 'true'
+  const warning =
+    privacy === 'true' ? '' : 'Could not verify that this GitHub repository is private. Check it before sharing.'
+  if (privacy === 'false')
     throw new SyncError('This GitHub repository is public. Run fanout sync init with a private repository.')
   const target = repo ? 'git@github.com:' + repo + '.git' : url
   const paths = folders()
@@ -118,6 +131,7 @@ async function init(url: string | undefined, args: string[], interactive: boolea
   )
   const lines = [
     (create ? 'Create private repository ' : 'Share through ') + clean(target),
+    ...(warning ? [warning] : []),
     ...ids.map((id) => {
       const problem = findings[id]
       return clean(
@@ -144,8 +158,21 @@ async function init(url: string | undefined, args: string[], interactive: boolea
     const git = makeKey(join(temp, 'git'))
     const signer = makeKey(join(temp, 'sign'))
     if (create && gh('repo', 'create', repo!, '--private') === undefined)
-      throw new SyncError('Cannot create the private repository. Check gh auth status and run fanout sync init.')
-    await access(target, git, true, interactive)
+      throw new SyncError(
+        'Cannot create the private repository. Check gh auth status. It may already exist. ' + existingSetup
+      )
+    try {
+      await access(target, git, true, interactive)
+    } catch (error) {
+      if (warning && error instanceof SyncError) throw new SyncError(warning + ' ' + error.message)
+      throw error
+    }
+    if (!previous && !create) {
+      const remote = new Repo({ home: paths.home, state: temp, config: temp, address: target })
+      const head = remote.fetch(true)
+      if (head && remote.has(head, 'setup.json'))
+        throw new SyncError('This repository already has a setup. ' + existingSetup)
+    }
     return await locked(async () => {
       if (JSON.stringify(current()) !== JSON.stringify(prior))
         throw new SyncError('Another setup started. Run fanout sync.')
@@ -165,7 +192,11 @@ async function init(url: string | undefined, args: string[], interactive: boolea
       const schedule = timer(true)
       const r = result(await publish({ ...paths, now: true }))
       const value = encode(published())
-      return { ...r, code: value, message: r.message + ' Sync runs ' + schedule + '.\nfanout join ' + value }
+      return {
+        ...r,
+        code: value,
+        message: (warning ? warning + ' ' : '') + r.message + ' Sync runs ' + schedule + '.\nfanout join ' + value
+      }
     })
   } finally {
     rmSync(temp, { recursive: true, force: true })
@@ -201,9 +232,11 @@ async function run(action: string, arg: string, auto: boolean, dropEdits: boolea
   if (auto && paused) return { message: '' }
   if (!action) {
     const notices = syncLines(nowMs(), true)
-    report({ risks: [] })
+    const { held = [], removed = [] } = report({ risks: [] })
     return {
       role,
+      held,
+      removed,
       paused,
       notices,
       message: ['This machine is a ' + role + '. Sync is ' + (paused ? 'paused.' : 'on.'), ...notices].join('\n')
@@ -212,7 +245,8 @@ async function run(action: string, arg: string, auto: boolean, dropEdits: boolea
   if (['pause', 'resume', 'leave'].includes(action))
     return locked(() => {
       if (action === 'leave') {
-        if (readState('journal'))
+        const source = join(stateDir(), 'source.json')
+        if (readState('journal') || (existsSync(source) && JSON.parse(readFileSync(source, 'utf8')).undo))
           throw new SyncError('An update was interrupted. Run fanout sync now before fanout sync leave.')
         return leave()
       }
@@ -253,7 +287,9 @@ async function run(action: string, arg: string, auto: boolean, dropEdits: boolea
     const paths = folders()
     if (action === 'ok') return result(await accept(arg, paths))
     if (action === 'undo') {
-      return result(await undo(paths, { dropEdits }))
+      const restored = await undo(paths, { dropEdits })
+      const out = result(restored)
+      return { ...out, backup: restored.backup, message: out.message + ' Backup: ' + restored.backup }
     }
     return result(await publish({ ...paths, now: !auto }))
   })

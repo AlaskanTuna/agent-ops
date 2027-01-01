@@ -212,35 +212,30 @@ function readSharedRows(warnings: string[]): Record<string, string>[] {
     if (!info) return []
     if (!info.isFile() || info.size > 20 * 1024 ** 2) throw Error()
     const text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path))
-    const rows = parseCsv(text)
-    if (!rows.length || text.includes('\0') || text.split('"').length % 2 === 0) throw Error()
-    return rows.map((r) => {
-      const { harness, model, tier, status, data_class } = r
-      if (!harness || !model || (tier && !/^[123]$/.test(tier))) throw Error()
-      if (status && !STATUSES.includes(status as RowStatus)) throw Error()
-      if (data_class && data_class !== 'any' && data_class !== 'public-only') throw Error()
-      const row: Record<string, string> = { harness, model }
-      for (const field of [
-        'tier',
-        'status',
-        'efforts',
-        'note',
-        'price_in',
-        'price_cached',
-        'price_out',
-        'price_call'
-      ]) {
-        if (!r[field]) continue
-        if (field.startsWith('price_') && !(Number.isFinite(+r[field]) && +r[field] >= 0)) throw Error()
-        row[field] = r[field]
-      }
-      if (data_class === 'public-only') row.data_class = data_class
-      return row
-    })
+    return sharedRows(text)
   } catch {
     warnings.push('WARN unreadable or invalid ~/.config/agent-ops/catalog.shared.csv. Using local catalogs.')
     return []
   }
+}
+
+export function sharedRows(text: string) {
+  const rows = parseCsv(text)
+  if (!rows.length || text.includes('\0') || text.split('"').length % 2 === 0) throw Error()
+  return rows.map((r) => {
+    const { harness, model, tier, status, data_class } = r
+    if (!harness || !model || (tier && !/^[123]$/.test(tier))) throw Error()
+    if (status && !STATUSES.includes(status as RowStatus)) throw Error()
+    if (data_class && data_class !== 'any' && data_class !== 'public-only') throw Error()
+    const row: Record<string, string> = { harness, model }
+    for (const field of ['tier', 'status', 'efforts', 'note', 'price_in', 'price_cached', 'price_out', 'price_call']) {
+      if (!r[field]) continue
+      if (field.startsWith('price_') && !(Number.isFinite(+r[field]) && +r[field] >= 0)) throw Error()
+      row[field] = r[field]
+    }
+    if (data_class === 'public-only') row.data_class = data_class
+    return row
+  })
 }
 
 function readPrivateRows(): { rows: Record<string, string>[]; fatal?: string } {

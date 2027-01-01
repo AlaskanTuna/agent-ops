@@ -183,7 +183,8 @@ test('without systemd, only a top-level command starts a detached sync once an h
   expect(b.read(doc)).toBe('one')
   delete b.env.FANOUT_DEPTH
   b.run('--version')
-  for (let i = 0; i < 50 && b.read(doc) === 'one'; i++) await Bun.sleep(50)
+  // The file is missing for a moment while it is switched.
+  for (let i = 0; i < 50 && (!existsSync(b.path(doc)) || b.read(doc) === 'one'); i++) await Bun.sleep(50)
   expect(b.read(doc)).toBe('two')
   a.file(doc, 'three')
   a.json('sync', 'now')
@@ -363,4 +364,135 @@ test('a key in place lets a script join, and a first join does not report every 
   expect(b.run('status', '--brief').out).toContain('gained')
   expect(b.run('sync').out).toContain('gained')
   expect(b.run('status', '--brief').out).not.toContain('gained')
+})
+
+test('promotion keeps the verified model list with or without a private catalog', () => {
+  for (const partial of [false, true]) {
+    const a = source(),
+      b = device(),
+      c = device()
+    const file = '.config/agent-ops/catalog.csv'
+    const shared = '.config/agent-ops/catalog.shared.csv'
+    a.file(file, 'harness,model,tier\nx,y,2\nx,z,3\n')
+    if (partial) b.file(file, 'harness,model,tier\nx,y,1\n')
+    b.json('join', a.init(), '--yes')
+    const next = b.json('sync', 'init', '--new-key', '--share')
+    c.json('join', next.code, '--yes')
+    expect(c.read(shared)).toBe(b.read(shared))
+    expect(next.message).toContain(shared)
+  }
+})
+
+test('a removal hold names every item alongside a login file and now reports what it removed', () => {
+  const a = source()
+  const removed = ['a', 'b', 'c', 'd'].map((name) => '.claude/' + name + '.md')
+  for (const id of removed) a.file(id, 'shared')
+  a.init()
+  renameSync(a.path('.claude'), a.path('aside'))
+  a.file(skill + '/SKILL.md', 'private')
+  a.file(skill + '/.env', 'local')
+  a.run('sync', '--auto')
+  const warning = '4 removed: ' + removed.join(', ') + '. Run fanout sync now to remove them everywhere'
+  expect(a.run('status', '--brief').out).toContain(warning)
+  const status = a.json('sync')
+  expect(status.message).toContain(warning)
+  expect(status.removed).toEqual(removed)
+  expect(status.held).toContain(warning)
+  expect(JSON.parse(a.read(state + 'alerts.json')).held).toContain(warning)
+  expect(a.run('sync').out).toContain('login file')
+  const result = a.json('sync', 'now')
+  expect(result.removed).toEqual(removed)
+  expect(result.message).toContain('4 removed: ' + removed.join(', '))
+  expect(result.message).not.toContain('to remove them')
+})
+
+test('undo requires consent to move a clone and reports its backup', () => {
+  const a = source()
+  a.file(skill + '/SKILL.md', 'first')
+  a.init()
+  a.file(skill + '/SKILL.md', 'second')
+  a.file(skill + '/.git/config', 'private')
+  a.json('sync', 'now')
+  expect(a.run('sync', 'undo').out).toContain('--drop-edits')
+  const result = a.json('sync', 'undo', '--drop-edits')
+  expect(result.message).toContain(result.backup)
+  expect(existsSync(join(result.backup, skill, '.git/config'))).toBeTrue()
+  expect(a.read(skill + '/SKILL.md')).toBe('first')
+})
+
+test('undo of the first shared model list clears only shared columns', () => {
+  const a = source()
+  a.init()
+  const file = '.config/agent-ops/catalog.csv'
+  const header = 'harness,model,tier,billing,note,aliases\n'
+  a.file(file, header + 'x,y,1,free,shared,"a,b"\nx,z,,paid,,local\n')
+  a.json('sync', 'now')
+  a.json('sync', 'undo')
+  expect(a.read(file)).toBe(header + 'x,y,,free,,"a,b"\nx,z,,paid,,local\n')
+  expect(a.json('sync', 'now').state).toBe('current')
+  a.json('sync', 'undo')
+  expect(a.read(file)).toContain('x,y,1,free,shared,"a,b"')
+})
+
+test('the timer includes the gitleaks directory found at init', () => {
+  const a = source()
+  a.bin('gitleaks', 'exit 0')
+  a.init()
+  expect(a.read(timer.replace('.timer', '.service'))).toContain(a.path('bin'))
+})
+
+test('a gitleaks hold survives a missing scanner until the same bytes are approved', () => {
+  const a = source()
+  a.init()
+  a.bin('gitleaks', `echo '[{"File":"${doc}"}]'; exit 42`)
+  a.file(doc, 'scanner only')
+  expect(a.json('sync', 'now').state).toBe('held')
+  renameSync(a.path('bin/gitleaks'), a.path('disabled'))
+  a.env.FANOUT_NOW = new Date(Date.now() + 3600000).toISOString()
+  a.run('sync', '--auto')
+  expect(decode(a.json('sync', 'code').code).revision).toBe(1)
+  expect(a.json('sync').message).toContain('possible secret')
+  expect(a.json('sync', 'ok', doc).revision).toBe(2)
+  a.file(doc, 'changed')
+  expect(a.json('sync', 'now').revision).toBe(3)
+})
+
+test('leave refuses to forget an interrupted source undo', () => {
+  const a = source()
+  a.init()
+  const path = state + 'source.json'
+  a.file(path, JSON.stringify({ ...JSON.parse(a.read(path)), undo: { backup: '1-abc', steps: [] } }))
+  expect(a.run('sync', 'leave').out).toContain('fanout sync now')
+  expect(JSON.parse(a.read(path)).undo.backup).toBe('1-abc')
+  expect(a.json('sync').role).toBe('source')
+})
+
+test('init after source leave explains how to reuse a setup or start fresh', () => {
+  const a = source()
+  a.init()
+  a.json('sync', 'leave')
+  const result = a.run('sync', 'init', a.address, '--share')
+  expect(result.code).toBe(2)
+  expect(result.out).toContain('fanout sync init --new-key')
+  expect(result.out).toContain('new private repository')
+  expect(a.json('sync').role).toBeNull()
+})
+
+test('GitHub preview warns when gh cannot verify repository privacy', () => {
+  const m = device()
+  const preview = m.json('sync', 'init', 'https://github.com/team/setup')
+  expect(preview.message).toMatch(/could not verify.*private/i)
+  m.bin('gh', 'echo true')
+  expect(m.json('sync', 'init', 'https://github.com/team/setup').message).not.toContain('verify')
+})
+
+test('promotion never introduces a receiver-only private model list', () => {
+  const a = source(),
+    b = device(),
+    c = device()
+  b.file('.config/agent-ops/catalog.csv', 'harness,model,tier\nx,y,2\n')
+  b.json('join', a.init(), '--yes')
+  const next = b.json('sync', 'init', '--new-key', '--share')
+  c.json('join', next.code, '--yes')
+  expect(existsSync(c.path('.config/agent-ops/catalog.shared.csv'))).toBeFalse()
 })

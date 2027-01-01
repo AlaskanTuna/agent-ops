@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { nowMs } from '../clock'
 import { writeDurable } from '../durable'
 import { homeDir } from '../paths'
@@ -27,6 +27,9 @@ export function timer(on: boolean) {
   }
   if (systemctl('show-environment')) {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const scanner = Bun.which('gitleaks')
+    const path =
+      '%h/.local/bin:/usr/local/bin:/usr/bin:/bin' + (scanner ? ':' + dirname(scanner).replaceAll('%', '%%') : '')
     writeDurable(
       join(dir, 'agent-ops-sync.service'),
       `[Unit]
@@ -34,7 +37,7 @@ Description=Sync the agent-ops setup
 
 [Service]
 Type=oneshot
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=${JSON.stringify('PATH=' + path)}
 Nice=10
 TimeoutStartSec=900
 ExecStart=%h/.local/lib/agent-ops/app/active/fanout sync --auto

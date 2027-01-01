@@ -19,6 +19,7 @@ import { readStartTicks } from '../exec'
 import { nowMs } from '../clock'
 import { checks, type Finding } from './checks'
 import {
+  privateOnly,
   restoreCatalog,
   catalogId,
   checkManifest,
@@ -31,7 +32,7 @@ import {
 import { Repo, type Folders } from './repo'
 import { move } from './apply'
 import { diskHash } from './hash'
-import { render } from './render'
+import { invalidNotes, render } from './render'
 import { sign, verify } from './trust'
 import { SyncError, type Manifest, type Item } from './types'
 import { flush, readState } from './state'
@@ -61,6 +62,7 @@ interface Active {
   protected?: string[]
   missing?: Record<string, number>
   observed?: number
+  secrets?: Record<string, Held>
   accepted?: Record<string, string>
 }
 interface Held extends Finding {
@@ -72,6 +74,7 @@ export interface Result {
   held: Record<string, Held>
   omitted: Record<string, string>
   removed: string[]
+  pendingRemovals?: string[]
 }
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
 const hash = (item?: Item) => (item ? itemHash(item) : '')
@@ -96,7 +99,7 @@ function context(options: Source) {
     flush(state)
   }
   const repo = new Repo({ home, state, config, address: setup.address })
-  return { setup, active, save, repo }
+  return { setup, active, save, repo, home }
 }
 type Context = ReturnType<typeof context>
 
@@ -174,6 +177,7 @@ async function fetchSource(ctx: Context) {
         )
           stop('Receiver state does not match the previous setup')
         active.protected = [...receiver.held, ...receiver.kept]
+        if (m.items[catalogId] || !gone(ctx.home, catalogId)) active.protected.push(catalogId)
       }
       record(ctx, m, { commit: head, revision: m.revision, hash }, remote.publicKey)
       return head
@@ -251,14 +255,16 @@ async function run(options: Source, approve?: string): Promise<Result> {
   let head = fetched ? await fetchSource(ctx) : undefined
   rollback(ctx, options)
   const old = active.manifest?.items ?? {}
-  const { items, modified, read, omitted, logins } = scan(home, true)
+  const { items, modified, read, omitted, logins } = scan(home, true, Object.keys(old))
   const held: Record<string, Held> = {}
   for (const [id, file] of Object.entries(logins)) held[id] = { file, rule: 'login file', hash: '' }
+  for (const [id, rule] of Object.entries(omitted)) if (rule === invalidNotes) held[id] = { rule, file: id, hash: '' }
   const notice = join(state, 'notice.json')
+  const previous: Record<string, Held> = existsSync(notice) ? (json(notice).held ?? {}) : {}
   if (approve !== undefined) {
     itemKind(approve)
     if (logins[approve]) stop('Cannot accept a login file. Remove it')
-    const last = json(notice).held?.[approve]
+    const last = previous[approve]
     const deletion = active.protected?.includes(approve) && !omitted[approve] && gone(home, approve)
     if (!last || (!items[approve] && !deletion) || hash(items[approve]) !== last.hash)
       stop('Held item changed or not found')
@@ -290,13 +296,42 @@ async function run(options: Source, approve?: string): Promise<Result> {
       retain(id)
     }
   }
+  const pendingRemovals: string[] = []
+  for (const id of changed) {
+    const prior = active.secrets?.[id] ?? previous[id]
+    if (prior?.rule === 'possible secret' && prior.hash === hash(items[id]) && active.accepted?.[id] !== prior.hash) {
+      held[id] = prior
+      retain(id)
+    } else if (approve !== undefined && id !== approve) {
+      if (previous[id]?.hash === hash(items[id])) held[id] = previous[id]
+      retain(id)
+    }
+  }
+  if (approve !== undefined) {
+    for (const id of removed) {
+      if (id === approve) continue
+      pendingRemovals.push(id)
+      retain(id)
+    }
+  }
   function result(status: Result['state']): Result {
-    const out = { state: status, revision: active.manifest?.revision ?? 0, held, omitted, removed: [...removed] }
+    const out: Result = {
+      state: status,
+      revision: active.manifest?.revision ?? 0,
+      held,
+      omitted,
+      removed: [...removed]
+    }
+    if (status === 'held') {
+      // A removal guard can stop the scan before it rechecks previously held edits.
+      for (const id of changed) if (previous[id]?.hash === hash(items[id])) held[id] ??= previous[id]
+    }
+    if (pendingRemovals.length > 3) out.pendingRemovals = pendingRemovals
     writeDurable(notice, JSON.stringify(out))
     return out
   }
   const replacing = !!active.manifest && active.manifest.key !== setup.key
-  if (!now) {
+  if (approve === undefined && !now) {
     if (removed.size > 3) return result('held')
     for (const id of changed) {
       const prior = old[id]
@@ -321,7 +356,7 @@ async function run(options: Source, approve?: string): Promise<Result> {
       save()
     }
     for (const id of waiting) retain(id)
-  } else if (active.missing) {
+  } else if (approve === undefined && active.missing) {
     delete active.missing
     save()
   }
@@ -377,12 +412,17 @@ async function run(options: Source, approve?: string): Promise<Result> {
         const digest = hash(items[id])
         if (active.accepted?.[id] === digest) continue
         held[id] = { ...problem, hash: digest }
+        if (problem.rule === 'possible secret') {
+          active.secrets ??= {}
+          active.secrets[id] = held[id]
+        }
         retain(id)
       }
       links()
       if (!changed.size || changed.size === before) break
       problems = checks(folder, items, [...changed], false)
     }
+    if (Object.values(held).some((problem) => problem.rule === 'possible secret')) save()
     const final = unchanged()
     if (final) return final
     if (!fetched) head = await fetchSource(ctx)
@@ -405,7 +445,7 @@ export function publish(options: Source): Promise<Result> {
   return guarded(() => run(options))
 }
 export function accept(id: string, options: Folders): Promise<Result> {
-  return guarded(() => run({ ...options, now: true }, id))
+  return guarded(() => run(options, id))
 }
 
 function gone(home: string, id: string) {
@@ -433,8 +473,8 @@ function destination(home: string, id: string) {
 const present = (path: string) => !!lstatSync(path, { throwIfNoEntry: false })
 function fingerprint(path: string) {
   if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink())
-    return itemHash({ kind: 'link', to: readlinkSync(path) })
-  return diskHash(path).hash
+    return { hash: itemHash({ kind: 'link', to: readlinkSync(path) }), extra: false }
+  return diskHash(path)
 }
 
 function rollback({ active, save }: Context, { home, state }: Folders) {
@@ -450,7 +490,7 @@ function rollback({ active, save }: Context, { home, state }: Folders) {
     if (before && !present(saved)) continue
     if (after) {
       if (!present(staged) && present(path)) move(path, staged)
-      if (present(staged) && fingerprint(staged) !== after) move(staged, path)
+      if (present(staged) && fingerprint(staged).hash !== after) move(staged, path)
     }
     if (before && !present(path)) move(saved, path)
   }
@@ -480,16 +520,21 @@ async function restore(options: Folders, dropEdits: boolean) {
     stop('Unexpected local revision')
   const ids = new Set([...Object.keys(manifest.items), ...Object.keys(current.items)])
   const before = new Map([...ids].map((id) => [id, fingerprint(destination(home, id))]))
-  const local = scan(home, true)
+  const local = scan(home, true, Object.keys(current.items))
   // Items that were never shared, such as a held skill, are not part of an undo.
   const moves = new Set<string>()
   for (const id of ids) {
     const actual = hash(local.items[id])
     const file = destination(home, id)
-    if (!local.items[id] && present(file) && !local.logins[id]) stop('Unreadable item blocks undo')
+    if (!local.items[id] && present(file) && !local.logins[id] && local.omitted[id] !== privateOnly)
+      stop('Unreadable item blocks undo')
     if (!dropEdits && (local.logins[id] || actual !== hash(current.items[id])))
       throw new SyncError('Unpublished edit blocks undo. Run fanout sync now or fanout sync undo --drop-edits.')
-    if (local.logins[id] || actual !== hash(manifest.items[id])) moves.add(id)
+    if (local.logins[id] || actual !== hash(manifest.items[id])) {
+      if (!dropEdits && before.get(id)?.extra)
+        throw new SyncError('Skill has excluded files. Run fanout sync undo --drop-edits to back up the whole folder.')
+      moves.add(id)
+    }
   }
   const folder = snapshot(state)
   try {
@@ -519,17 +564,23 @@ async function restore(options: Folders, dropEdits: boolean) {
       const path = join(stage, file)
       mkdirSync(dirname(path), { recursive: true })
       const bytes =
-        id === catalogId && local.items[id]
+        id === catalogId && before.get(id)?.hash
           ? restoreCatalog(readFileSync(destination(home, id), 'utf8'), data.toString())
           : render(id, data, home, notes)
       writeFileSync(path, bytes, { flag: 'wx', flush: true })
       chmodSync(path, id === catalogId ? 0o600 : mode)
     })
+    if (moves.has(catalogId) && !manifest.items[catalogId] && local.items[catalogId]) {
+      const path = join(stage, catalogId)
+      mkdirSync(dirname(path), { recursive: true })
+      const bytes = restoreCatalog(readFileSync(destination(home, catalogId), 'utf8'), '')
+      writeFileSync(path, bytes, { flag: 'wx', flush: true, mode: 0o600 })
+    }
     const steps = [...moves].map((id) => {
       const path = destination(home, id)
       mkdirSync(dirname(path), { recursive: true })
       mkdirSync(dirname(join(backup, id)), { recursive: true })
-      return { id, before: before.has(id) ? before.get(id)! : fingerprint(path), after: fingerprint(join(stage, id)) }
+      return { id, before: before.get(id)!.hash, after: fingerprint(join(stage, id)).hash }
     })
     active.undo = { backup: basename(backup), steps }
     ctx.save()
@@ -537,7 +588,7 @@ async function restore(options: Folders, dropEdits: boolean) {
       for (const { id, before, after } of steps) {
         const path = destination(home, id)
         const saved = join(backup, id)
-        if (before && (!move(path, saved) || fingerprint(saved) !== before)) stop('Edit during undo')
+        if (before && (!move(path, saved) || fingerprint(saved).hash !== before)) stop('Edit during undo')
         if (after && !move(join(stage, id), path)) stop('New item appeared during undo')
       }
       await push(ctx, head, options, folder, manifest.items, new Set(Object.keys(manifest.items)))

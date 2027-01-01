@@ -12,6 +12,8 @@ const fail = (op: string) => new SyncError('Git ' + op + ' failed. Check reposit
 export function address(value: unknown): string {
   if (typeof value === 'string' && !/[\p{Cc}\\]/u.test(value)) {
     if (isAbsolute(value) || /^git@[a-z0-9][\w.-]*:(?!:)[^\s]+$/.test(value)) return value
+    if (value.startsWith('https://') && !/^https:\/\/github\.com(?::\d+)?\//i.test(value))
+      throw new SyncError('HTTPS is supported only for GitHub. Use an SSH address for other hosts.')
     if (/^(https:\/\/|ssh:\/\/(?:[\w.]+@)?)[a-z0-9][\w.-]*(?::\d+)?\/[^\s?#]+$/.test(value) && URL.canParse(value))
       return value
   }
@@ -97,7 +99,7 @@ export class Repo {
         cwd: this.dir,
         env: this.env,
         stdin: input === undefined ? 'ignore' : Buffer.from(input),
-        timeout: 120000
+        timeout: args[0] === 'fetch' || args[0] === 'push' ? 600000 : 120000
       })
       if (result.success) return result.stdout.toString()
       if (result.stderr.includes('Host key verification failed'))

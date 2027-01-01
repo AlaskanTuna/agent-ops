@@ -330,7 +330,12 @@ test('both instruction files omit actual local notes and undo renders them again
   }
   await publish(opts)
   await undo(opts)
-  for (const id of ids) expect(readFileSync(join(home, id), 'utf8')).toBe(home + '/a\n\n' + notes)
+  write('.config/agent-ops/local.md', 'different')
+  for (const id of ids) write(id, readFileSync(join(home, id), 'utf8') + 'more\n')
+  await publish(opts)
+  const latest = await remote()
+  for (const id of ids)
+    expect((await reader.blobs(latest.head, ['setup/' + id]))[0].toString()).toBe('@HOME@/a\nmore\n')
 })
 
 test('login files hold a whole skill even behind an alias and cannot be accepted', async () => {
@@ -606,4 +611,69 @@ test('undo leaves items alone that were never shared', async () => {
   await publish(opts)
   await undo(opts, { dropEdits: true })
   expect(readFileSync(join(home, '.agents/skills/held/SKILL.md'), 'utf8')).toContain('q7Rz2')
+}, 15000)
+
+test('ok shares just the approved bytes while edits and four deletions wait', async () => {
+  const { opts, remote } = fixture()
+  for (let i = 0; i < 4; i++) write('.claude/' + i + '.md', 'original')
+  write(held, '[link](missing.md)')
+  await publish(opts)
+  const first = await remote()
+  write(doc, 'pending')
+  rmSync(join(home, '.claude'), { recursive: true })
+  const guard = await publish({ ...opts, now: false })
+  expect(guard.state).toBe('held')
+  expect(guard.held[held]?.rule).toBe('broken link')
+  const result = await accept(held, opts)
+  const second = await remote()
+  expect(second.items[held]).toBeDefined()
+  expect(second.items).toEqual({ ...first.items, [held]: second.items[held] })
+  expect(result.removed).toEqual([])
+})
+
+test('unclosed or doubled notes markers hold only that instruction file', async () => {
+  const { opts, remote } = fixture()
+  const start = '<!-- agent-ops: notes for this machine -->'
+  const end = '<!-- agent-ops: end of notes -->'
+  await publish(opts)
+  const first = await remote()
+  for (const markers of [[start], [end], [start, start, end], [start, end, end], [start, end, start, end]]) {
+    write(doc, markers.join('\nprivate\n'))
+    write(held, markers.join(' '))
+    expect((await publish(opts)).held[doc]?.rule).toContain('notes')
+    expect((await remote()).items[doc]).toEqual(first.items[doc])
+  }
+}, 15000)
+
+test('case collisions keep the published spelling and allow unrelated edits', async () => {
+  const { opts, remote } = fixture()
+  const first = '.agents/docs/guide.md'
+  const second = '.agents/docs/Guide.md'
+  write(first, 'original')
+  await publish(opts)
+  write(second, 'conflict')
+  write(doc, 'second')
+  const result = await publish(opts)
+  expect(result.state).toBe('published')
+  expect(result.omitted[second]).toContain(first)
+  const latest = await remote()
+  expect(latest.items[first]).toBeDefined()
+  expect(latest.items[second]).toBeUndefined()
+})
+
+test('bad or empty shared settings never replace the last valid model list', async () => {
+  const { opts, remote } = fixture()
+  const file = '.config/agent-ops/catalog.csv'
+  const id = '.config/agent-ops/catalog.shared.csv'
+  write(file, 'harness,model,data_class\nx,y,public-only\n')
+  await publish(opts)
+  const first = await remote()
+  for (const row of ['9,,,', '1,bad,,', '2,active,-1,', ',,,unknown', ',,,']) {
+    write(file, 'harness,model,tier,status,price_in,data_class,billing\nx,y,' + row + ',free\n')
+    write(doc, row)
+    const result = await publish(opts)
+    expect(result.omitted[id]).toBeTruthy()
+    expect(result.state).toBe('published')
+    expect((await remote()).items[id]).toEqual(first.items[id])
+  }
 }, 15000)

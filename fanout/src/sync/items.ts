@@ -3,6 +3,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'no
 import { dirname, join, relative } from 'node:path'
 import { loginFile } from './checks'
 import { unrender } from './render'
+import { sharedRows } from '../catalog'
 import { parseCsv } from '../csv'
 import { homeDir, privateCatalogPath } from '../paths'
 import { SyncError, type Item, type Manifest, type ReadFiles, type SharedFile } from './types'
@@ -50,7 +51,7 @@ function record(value: unknown, keys?: string[]): asserts value is Record<string
   if (keys) requireValid(Object.keys(value).length === keys.length && keys.every((k) => Object.hasOwn(value, k)))
 }
 
-function distinct(names: string[]) {
+function distinct(names: string[], omit?: (name: string, conflict: string) => void) {
   const seen = new Map<string, string>()
   for (const name of names) {
     let prefix = ''
@@ -58,7 +59,12 @@ function distinct(names: string[]) {
       prefix += part
       const key = prefix.normalize().toLowerCase()
       const path = prefix === name ? prefix : prefix + '/'
-      requireValid(!seen.has(key) || seen.get(key) === path)
+      const conflict = seen.get(key)
+      if (conflict && conflict !== path) {
+        requireValid(omit)
+        omit(name, conflict)
+        break
+      }
       seen.set(key, path)
       prefix += '/'
     }
@@ -158,22 +164,34 @@ type Row = Record<string, string>
 function csv(fields: string[], rows: Row[]) {
   const escape = (value: string) => (/[,"\r\n]|^\s|\s$/.test(value) ? '"' + value.replaceAll('"', '""') + '"' : value)
   return Buffer.from(
-    [fields.join(','), ...rows.map((row) => fields.map((k) => escape(row[k] ?? '')).join(','))].join('\n') + '\n'
+    [fields.map(escape).join(','), ...rows.map((row) => fields.map((k) => escape(row[k] ?? '')).join(','))].join('\n') +
+      '\n'
   )
 }
 
+export const privateOnly = 'no shared model settings'
+
 function projectCatalog(text: string) {
-  const rows = parseCsv(text).filter((row) => row.harness && row.model)
-  for (const row of rows) if (row.data_class !== 'public-only') row.data_class = ''
-  return csv(
-    shared,
-    rows.filter((row) => shared.slice(2).some((k) => row[k]))
-  )
+  let rows: Row[]
+  try {
+    rows = sharedRows(text).filter((row) => shared.slice(2).some((k) => row[k]))
+  } catch {
+    throw new SyncError('invalid shared model settings')
+  }
+  if (!rows.length) throw new SyncError(privateOnly)
+  return csv(shared, rows)
 }
 
 export function restoreCatalog(current: string, previous: string) {
   const key = (row: Row) => JSON.stringify([row.harness, row.model])
   const local = parseCsv(current)
+  if (!previous) {
+    const fields = Object.keys(local[0])
+    for (const row of local) {
+      for (const field of shared.slice(2)) if (field !== 'data_class' || row[field] === 'public-only') row[field] = ''
+    }
+    return csv(fields, local)
+  }
   const byModel = new Map(local.map((row) => [key(row), row]))
   const fields = [...new Set([...Object.keys(local[0] ?? {}), ...shared])]
   const rows = parseCsv(previous).map((row) => {
@@ -188,7 +206,7 @@ export function restoreCatalog(current: string, previous: string) {
   return csv(fields, rows)
 }
 
-export function scan(home = homeDir(), sourceCatalog: boolean | string = true) {
+export function scan(home = homeDir(), sourceCatalog: boolean | string = true, published: string[] = []) {
   const items: Manifest['items'] = {}
   const logins: Record<string, string> = {}
   const omitted: Record<string, string> = {}
@@ -341,6 +359,10 @@ export function scan(home = homeDir(), sourceCatalog: boolean | string = true) {
   for (const folder of ['.claude', '.claude/agents', ...skillRoots]) list(folder)
   for (const folder of docs) list(folder, true)
   visit(catalogId, catalog)
+  distinct([...published, ...Object.keys(items).sort()], (id, conflict) => {
+    omitted[id] = 'path conflicts with ' + conflict
+    delete items[id]
+  })
   for (const [id, item] of Object.entries(items)) {
     if (item.kind === 'link' && !items[item.to]) {
       omitted[id] = 'link target is not shared'

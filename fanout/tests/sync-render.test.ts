@@ -11,7 +11,14 @@ test('render matches Python byte replacements and trims only LF before local not
   const plain = bytes('\xff/srv/a.b and /srv/a.b/docs\r\n\n\n')
   for (const id of ['.agents/AGENTS.md', '.claude/CLAUDE.md']) {
     const result = render(id, data, home, notes)
-    expect(result).toEqual(bytes('\xff/srv/a.b and /srv/a.b/docs\r\n\nlocal @HOME@\n'))
+    const legacy = '\xff/srv/a.b and /srv/a.b/docs\r\n\nlocal @HOME@\n'
+    const start = '<!-- agent-ops: notes for this machine -->'
+    const end = '<!-- agent-ops: end of notes -->'
+    expect(result).toEqual(bytes('\xff/srv/a.b and /srv/a.b/docs\r\n\n' + start + '\nlocal @HOME@\n' + end + '\n'))
+    expect(unrender(id, bytes(legacy), home, notes)).toEqual(bytes('\xff@HOME@ and @HOME@/docs\r\n'))
+    expect(unrender(id, bytes(result.toString('latin1') + 'more'), home, bytes('changed'))).toEqual(
+      bytes('\xff@HOME@ and @HOME@/docs\r\nmore')
+    )
     expect(render(id, data, home, Buffer.alloc(0))).toEqual(plain)
     expect(unrender(id, result, home, notes)).toEqual(bytes('\xff@HOME@ and @HOME@/docs\r\n'))
   }

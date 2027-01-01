@@ -79,9 +79,11 @@ test('preview from a bare repo has both texts only on request. Kept items wait u
   put(doc, 'mine')
   chmodSync(path(doc), 0o600)
   put('.config/agent-ops/local.md', 'notes')
+  const marked = (s: string) =>
+    '\n\n<!-- agent-ops: notes for this machine -->\n' + s + '\n<!-- agent-ops: end of notes -->\n'
   const m = docs('@HOME@/one\n')
   expect(await sync.preview(m, fromRepo, true)).toEqual([
-    { ...held(doc), state: 'held', local: 'mine', incoming: home + '/one\n\nnotes' }
+    { ...held(doc), state: 'held', local: 'mine', incoming: home + '/one' + marked('notes') }
   ])
   expect(await sync.preview(m, fromRepo)).toEqual([{ ...held(doc), state: 'held' }])
   expect(readState('active')).toBeUndefined()
@@ -90,14 +92,14 @@ test('preview from a bare repo has both texts only on request. Kept items wait u
   expect(await sync.apply(docs('two', 2), reader('two'))).toEqual({ applied: [], held: [], waiting: [doc] })
   expect(read(doc)).toBe('mine')
   expect((await sync.take(doc)).applied).toEqual([doc])
-  expect(read(doc)).toBe('two\n\nnotes')
+  expect(read(doc)).toBe('two' + marked('notes'))
   const folder = join(stateDir(), 'backups')
   const backup = join(folder, readdirSync(folder)[0], doc)
   expect(readFileSync(backup, 'utf8')).toBe('mine')
   expect(statSync(backup).mode & 0o777).toBe(0o600)
   put('.config/agent-ops/local.md', 'new')
   await sync.apply(docs('two', 2), reader('two'))
-  expect(read(doc)).toBe('two\n\nnew')
+  expect(read(doc)).toBe('two' + marked('new'))
 })
 
 test('one conflict leaves the rest free to update. Forget removed edits and hold local deletions', async () => {

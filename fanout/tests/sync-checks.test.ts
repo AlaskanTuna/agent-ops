@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test'
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { checks } from '../src/sync/checks'
+import { checks, hasSecret } from '../src/sync/checks'
 import { scan } from '../src/sync/items'
 
 test('checks report only the rule and path, including without gitleaks', () => {
@@ -55,4 +55,29 @@ test('checks report only the rule and path, including without gitleaks', () => {
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
+})
+
+const part = 'q7Rz2L' + 'mX9vKp'
+for (const [name, text] of [
+  ['Discord', [part.repeat(2), part.slice(0, 6), part.repeat(3)].join('.')],
+  ['SendGrid', ['SG', part.repeat(2).slice(0, 22), part.repeat(4).slice(0, 43)].join('.')],
+  ['Bearer', 'Bearer ' + 'ya29.' + part.repeat(3)],
+  ['Stripe', 'STRIPE_SECRET_KEY=' + 'sk_' + 'live_' + part.repeat(2)],
+  ['AWS', 'AWS_SECRET_ACCESS_KEY=' + part.repeat(4).slice(0, 40)],
+  ['PGP', '-----BEGIN ' + 'PGP PRIVATE KEY BLOCK-----\n\n' + part.repeat(4)],
+  ['PGP with headers', '-----BEGIN ' + 'PGP PRIVATE KEY BLOCK-----\nVersion: 1\n\n' + part.repeat(4)],
+  ['skill password', 'password=' + part + 'Xq4w']
+])
+  test('built-in checks hold ' + name, () => {
+    expect(hasSecret(text)).toBeTrue()
+  })
+
+test('skill code and sample credentials are not held', () => {
+  for (const text of [
+    'const token = makeToken(x)',
+    'api_key=' + '"your-key-here"',
+    'Bearer ' + 'YOUR_TOKEN',
+    'secret = random_id.tunnel_secret2.b64_std'
+  ])
+    expect(hasSecret(text)).toBeFalse()
 })

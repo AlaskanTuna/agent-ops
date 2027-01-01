@@ -1,4 +1,4 @@
-import { expect, test, afterEach } from 'bun:test'
+import { expect, test, afterEach, spyOn } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -60,13 +60,15 @@ test('join codes carry only public fields and reject unsafe Git transports', () 
       SyncError
     )
   }
-  for (const url of ['ssh://git@host:222/path', 'https://host/repo', 'git@host:path', '/a repo'])
+  for (const url of ['ssh://git@host:222/path', 'https://github.com/team/repo', 'git@host:path', '/a repo'])
     expect(address(url)).toBe(url)
   for (const url of [
     '-u',
     'ext::foo',
     'host:path',
     'git@-o:path',
+    'https://host/repo',
+    'https://github.com.other/team/repo',
     'https://user:password@host/x',
     'ssh://git:pwd@host/path',
     'https://token@host/x',
@@ -117,4 +119,22 @@ test('malformed ports and Git helper syntax are rejected before opening a reposi
   temp()
   for (const url of ['git@host::path', 'ssh://host:999999/path', 'https://host:70000/path'])
     expect(() => address(url)).toThrow(SyncError)
+})
+
+test('only fetch and push allow slow transfers past two minutes', () => {
+  const home = temp()
+  const repo = new Repo({ home, address: join(home, 'repo.git'), state: home, config: home })
+  const spawn = spyOn(Bun, 'spawnSync')
+  try {
+    repo.push(repo.commit(undefined, []))
+    repo.fetch(true)
+    function limit(command: string) {
+      return spawn.mock.calls.find(([args]) => Array.isArray(args) && args.includes(command))?.[1]?.timeout
+    }
+    expect(limit('fetch')).toBeGreaterThan(120000)
+    expect(limit('push')).toBeGreaterThan(120000)
+    expect(limit('rev-parse')).toBe(120000)
+  } finally {
+    spawn.mockRestore()
+  }
 })

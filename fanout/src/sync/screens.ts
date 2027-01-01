@@ -106,7 +106,12 @@ export async function access(url: string, key: string, write: boolean, interacti
   return !!repo
 }
 
+export function removalWarning(ids: string[]) {
+  return ids.length + ' removed: ' + ids.join(', ') + '. Run fanout sync now to remove them everywhere'
+}
+
 interface Notices {
+  removed?: string[]
   held?: string[]
   risks?: string[]
   omitted?: string[]
@@ -121,6 +126,7 @@ function notices(): Notices {
 export function report(update: Notices) {
   const next = { ...notices(), ...update }
   writeDurable(noticeFile(), JSON.stringify(next))
+  return next
 }
 
 export function failure(error: unknown) {
@@ -133,15 +139,19 @@ export function failure(error: unknown) {
 
 export function syncLines(now: number, full = false) {
   try {
-    const { held = [], risks = [], omitted = [], failed, problem } = notices()
+    const { held: all = [], removed = [], risks = [], omitted = [], failed, problem } = notices()
+    const warning = removed.length ? removalWarning(removed.map(clean)) : undefined
+    const held = all.filter((item) => item !== warning)
     const lines = []
     if (full) lines.push(...held.map((id) => 'Held: ' + id))
     else if (held.length) lines.push(held.length + ' held: ' + held.join(', ') + ' (fanout sync)')
     if (problem) lines.push(problem)
     if (failed !== undefined && now - failed >= 2 * DAY_MS)
       lines.push('Cannot fetch for two days. Run fanout sync now.')
-    if (full) return [...lines, ...risks, ...omitted].map(clean)
-    return [...lines, ...risks].map((s) => 'SYNC ' + clean(s)).slice(0, 10)
+    const messages = [...lines, ...risks].map(clean)
+    if (warning) messages.unshift(warning)
+    if (full) return [...messages, ...omitted.map(clean)]
+    return messages.map((s) => 'SYNC ' + s).slice(0, 10)
   } catch {
     return ['SYNC Cannot read notices. Run fanout sync now.']
   }
