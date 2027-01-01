@@ -127,7 +127,10 @@ export async function runRun(rawArgs: string[]): Promise<number> {
   }
   if (detach) {
     const passthrough = rawArgs.filter((a) => a !== '--detach')
-    const { code } = await runDetached({ brief, dir, kind, dataClass, timeoutS, startTier }, passthrough)
+    const { code } = await runDetached(
+      { brief, dir, kind, dataClass, timeoutS, startTier, model, harness, noPaid, pin },
+      passthrough
+    )
     return code
   }
   const { code, block } = await runChain({

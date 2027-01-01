@@ -177,3 +177,25 @@ test('an unknown provider never receives an Anthropic key', async () => {
   await run(sb, proxyDir(sb, KEY), 'unknown-model')
   expect(await Bun.file(join(sb.home, 'omp-argv')).exists()).toBe(false)
 })
+
+for (const total of [undefined, 0]) {
+  test(`OMP keeps a ${total === undefined ? 'missing' : 'zero'} total through verdict and report`, async () => {
+    const sb = sandbox().at('2026-11-18T01:00:00Z')
+    sb.catalog(`${HEADER}\n${OMP_ROW}\n${FAKE_ROW}\n`)
+    ompStub(sb, [assistantEnd(0), assistantEnd(0, { usage: { input: 100, cost: { total } } })], 0)
+    const r = await run(sb, proxyDir(sb, KEY))
+    const end = sb.ledger().find((e) => e.event === 'job_end')!
+    expect(end.cost_source).toBe(total === undefined ? 'unknown' : 'reported')
+    expect(end.cost_usd).toBe(total)
+    if (total === undefined) expect(r.stdout).toContain('actual unknown')
+    expect((await sb.fanout(['verdict', String(end.job), 'accepted'])).code).toBe(0)
+    expect(sb.learned('state.jsonl').at(-1)?.cost_usd).toBe(total)
+    const report = await sb.fanout(['report'])
+    expect(report.code).toBe(0)
+    for (const line of report.stdout.trim().split('\n').slice(1)) {
+      const fields = line.split('\t')
+      expect(fields[9]).toBe(total === undefined ? 'unknown' : '0')
+      expect(fields[12]).toBe(fields[9])
+    }
+  }, 30000)
+}

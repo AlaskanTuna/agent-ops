@@ -258,14 +258,20 @@ async function codexAccount(id: string, home?: string): Promise<Account> {
   return a
 }
 
-/** What fanout itself spent on one harness since a time, from the ledger. */
-export function ledgerSpend(harness: string, sinceMs: number, account?: string): number {
+/** What fanout itself spent on one harness since a time, from the ledger: the measured jobs, or undefined when none was. */
+export function ledgerSpend(harness: string, sinceMs: number, account?: string): number | undefined {
   let usd = 0
+  let measured = false
+  let missing = false
   for (const e of readEvents(sinceMs)) {
     if (harness === 'omp' && account && (account === 'openai-api') !== String(e.model).startsWith('gpt-')) continue
-    if (e.event === 'job_end' && e.harness === harness && typeof e.cost_usd === 'number') usd += e.cost_usd
+    if (e.event !== 'job_end' || e.harness !== harness) continue
+    if (typeof e.cost_usd === 'number') {
+      usd += e.cost_usd
+      measured = true
+    } else missing = true
   }
-  return usd
+  return missing && !measured ? undefined : usd
 }
 
 function monthStart(now: number): number {
@@ -284,7 +290,8 @@ function ledgerAccount(id: string, harness: string, credit: Credit | undefined):
   }
   const at = credit ? Date.parse(credit.at) : NaN
   if (credit && Number.isFinite(at)) {
-    a.leftUsd = credit.usd - ledgerSpend(harness, at, id)
+    const spent = ledgerSpend(harness, at, id)
+    if (spent !== undefined) a.leftUsd = credit.usd - spent
     a.source = 'ledger+credit'
   } else a.note = `no balance API; set it once: fanout usage --credit ${id}=<usd>`
   return a

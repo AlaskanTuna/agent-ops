@@ -166,3 +166,25 @@ test('insights compares this period with the one before and counts each response
   expect(r.stdout).toMatch(/tokens read\s+1\.0M\s+100k/)
   expect(r.stdout).toMatch(/share read above 400k context\s+90%\s+0%|share read above 400k context\s+90%\s+-/)
 }, 60000)
+
+test('an unmeasured job makes spend and remaining credit unknown only on its account', async () => {
+  const w = world(200)
+  try {
+    await w.sb.fanout(['usage', '--credit', 'anthropic-api=20'], { env: w.env })
+    w.sb.seed([
+      {
+        ts: '2026-12-16T00:00:00.000Z',
+        event: 'job_end',
+        harness: 'omp',
+        model: 'claude-haiku',
+        cost_source: 'unknown'
+      },
+      { ts: '2026-12-16T00:00:00.000Z', event: 'job_end', harness: 'omp', model: 'gpt-5', cost_usd: 0 }
+    ])
+    const r = await w.sb.fanout(['usage'], { env: w.env })
+    expect(r.stdout).toMatch(/Anthropic API\s+–\s+–/)
+    expect(r.stdout).toMatch(/OpenAI API\s+\$0\.00/)
+  } finally {
+    w.stop()
+  }
+}, 30000)

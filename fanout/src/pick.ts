@@ -1,12 +1,14 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Billing, type CatalogRow, kindInfo } from './catalog'
-import { upstreamClass } from './dataclass'
+import { rowClass } from './dataclass'
+import { adapterFor } from './adapters/index'
+import { formatLocalHM } from './result'
 import { compareRows } from './rank'
 import { nowMs } from './clock'
 import { runDir } from './paths'
 import { resolveEffort } from './effort'
-import { coolingOf, isCooling, readLearned, readState, trialStanding } from './state'
+import { isCooling, readLearned, readState, trialStanding } from './state'
 
 export interface PickInput {
   kind: string
@@ -15,7 +17,7 @@ export interface PickInput {
   briefBytes: number
   dataClass: 'public' | 'private'
   noPaid?: boolean
-  upstreamOf?: (row: CatalogRow) => string | undefined
+  named?: CatalogRow
   includeCooling?: boolean
 }
 
@@ -30,7 +32,7 @@ export function billingRank(b: Billing): number {
   return 2
 }
 
-/** Chain leases currently holding a trial row: a second job routes elsewhere. */
+/** Leases of other chains that hold a trial row: a second job routes elsewhere. */
 export function leasedTrialKeys(): Set<string> {
   const out = new Set<string>()
   let files: string[] = []
@@ -43,10 +45,12 @@ export function leasedTrialKeys(): Set<string> {
     if (!f.endsWith('.lease')) continue
     try {
       const data = JSON.parse(readFileSync(join(runDir(), f), 'utf8')) as {
+        pid?: unknown
         harness?: unknown
         model?: unknown
       }
       if (
+        data.pid !== process.pid &&
         typeof data.harness === 'string' &&
         typeof data.model === 'string' &&
         data.harness !== '' &&
@@ -61,6 +65,33 @@ export function leasedTrialKeys(): Set<string> {
   return out
 }
 
+export function refusalReason(
+  row: CatalogRow,
+  input: PickInput,
+  state = readState(nowMs()),
+  learned = readLearned()
+): string | undefined {
+  if (row.status === 'retired' || learned.gone.has(`${row.harness}/${row.model}`)) return 'is retired'
+  if (input.dataClass === 'private' && rowClass(row, adapterFor(row.harness)) === 'public-only')
+    return 'is public-only and this chunk is private'
+  if (input.noPaid && (row.billing === 'paid' || row.billing === 'per_call')) return 'costs money and --no-paid is set'
+  if (input.briefBytes < row.minBriefBytes) return `is not eligible for this brief (minimum ${row.minBriefBytes} bytes)`
+  if (input.startTier !== undefined && row.tier < input.startTier) return 'is not eligible for this tier'
+  const cooling = isCooling(state, row)
+  if (!input.includeCooling && cooling)
+    return `is cooling down until ${formatLocalHM(cooling.until)}, ${cooling.outcome}`
+  const named = input.named?.harness === row.harness && input.named.model === row.model
+  if (!named && row.status === 'trial' && trialStanding(row, learned, state.now) === 'hidden')
+    return 'has no proof of compatibility yet'
+}
+
+/** Why a named row stops the whole command. A named row that is only busy or too early falls back instead, unless pinned. */
+export function namedRefusal(row: CatalogRow, input: PickInput, pin = false): string | undefined {
+  if (pin) return refusalReason(row, input)
+  const lasting = refusalReason(row, { ...input, includeCooling: true, briefBytes: Infinity, startTier: undefined })
+  return lasting === 'is retired' ? undefined : lasting
+}
+
 export function candidates(rows: CatalogRow[], input: PickInput): Candidate[] {
   const startTier = input.startTier ?? kindInfo(input.kind).tier
   const now = nowMs()
@@ -69,29 +100,19 @@ export function candidates(rows: CatalogRow[], input: PickInput): Candidate[] {
   const leased = leasedTrialKeys()
   const proven: Candidate[] = []
   const trials: Candidate[] = []
+  let namedTrial: Candidate | undefined
   for (const row of rows) {
     const key = `${row.harness}/${row.model}`
-    if (learned.gone.has(key)) continue
+    if (row.tier < startTier || refusalReason(row, input, state, learned)) continue
     let display = row
     if (row.status === 'trial') {
       const standing = trialStanding(row, learned, now)
-      if (standing === 'hidden') continue
-      if (standing === 'trial-last') {
-        if (leased.has(key)) continue
-      } else {
-        display = { ...row, status: 'active' }
+      if (standing === 'hidden' || (standing === 'trial-last' && leased.has(key))) {
+        if (row === input.named) namedTrial = { row, effort: row.efforts[0] ?? '' }
+        continue
       }
-    } else if (row.status !== 'active') {
-      continue
+      if (standing === 'promoted') display = { ...row, status: 'active' }
     }
-    if (row.tier < startTier) continue
-    if (input.briefBytes < row.minBriefBytes) continue
-    if (input.dataClass === 'private' && row.dataClass === 'public-only') continue
-    if (input.dataClass === 'private' && upstreamClass(input.upstreamOf?.(row)) === 'public-only') {
-      continue
-    }
-    if (input.noPaid && (row.billing === 'paid' || row.billing === 'per_call')) continue
-    if (!input.includeCooling && isCooling(state, row)) continue
     const cand = { row: display, effort: row.efforts[0] ?? '' }
     if (display.status === 'active') proven.push(cand)
     else trials.push(cand)
@@ -112,6 +133,7 @@ export function candidates(rows: CatalogRow[], input: PickInput): Candidate[] {
       withEffort.unshift(moved)
     }
   }
+  if (namedTrial) withEffort.unshift(namedTrial)
   return withEffort
 }
 
@@ -149,32 +171,11 @@ export interface Rung {
 export function nextRung(
   job: { harness: string; model: string; effort?: string; tier: number },
   rows: CatalogRow[],
-  o: {
-    kind: string
-    briefBytes: number
-    dataClass: 'public' | 'private'
-    noPaid?: boolean
-    upstreamOf?: (row: CatalogRow) => string | undefined
-  }
+  o: PickInput
 ): Rung | 'top' | undefined {
   const state = readState(nowMs())
   const learned = readLearned()
-  const now = nowMs()
   const jobRow = rows.find((r) => r.harness === job.harness && r.model === job.model)
-  const eligible = (row: CatalogRow): boolean => {
-    if (learned.gone.has(`${row.harness}/${row.model}`)) return false
-    if (row.status === 'trial') {
-      if (trialStanding(row, learned, now) === 'hidden') return false
-    } else if (row.status !== 'active') {
-      return false
-    }
-    if (o.briefBytes < row.minBriefBytes) return false
-    if (o.dataClass === 'private' && row.dataClass === 'public-only') return false
-    if (o.dataClass === 'private' && upstreamClass(o.upstreamOf?.(row)) === 'public-only') return false
-    if (o.noPaid && (row.billing === 'paid' || row.billing === 'per_call')) return false
-    if (coolingOf(state, row)) return false
-    return true
-  }
   if (jobRow) {
     const steps = climbSteps(jobRow)
     const jobEffort = job.effort ?? ''
@@ -182,20 +183,13 @@ export function nextRung(
     if (idx < 0) idx = steps.findIndex((s) => s.model === job.model)
     for (const step of steps.slice(idx + 1)) {
       const target = rows.find((r) => r.harness === job.harness && r.model === step.model)
-      if (!target || !eligible(target)) continue
+      if (!target || refusalReason(target, o, state, learned)) continue
       return { row: target, effort: step.effort || target.efforts[0] || '' }
     }
   }
   const jobTier = jobRow ? jobRow.tier : job.tier
   if (jobTier >= 3) return 'top'
-  const above = candidates(rows, {
-    kind: o.kind,
-    startTier: jobTier + 1,
-    briefBytes: o.briefBytes,
-    dataClass: o.dataClass,
-    noPaid: o.noPaid,
-    upstreamOf: o.upstreamOf
-  })
+  const above = candidates(rows, { ...o, startTier: jobTier + 1 })
   const first = above[0]
   return first ? { row: first.row, effort: first.effort } : undefined
 }

@@ -73,8 +73,9 @@ async function closeOrphan(root: string): Promise<string | undefined> {
   }
   const startMs = Date.parse(String(last.ts))
   const row = loadCatalog().rows.find((r) => r.harness === harness && r.model === model)
-  let fields: Record<string, unknown> = { cost_source: 'unknown' }
-  if (row && Number.isFinite(startMs)) {
+  const billable = !row || row.billing === 'paid' || row.billing === 'per_call'
+  let fields: Record<string, unknown> = billable ? { cost_source: 'unknown' } : {}
+  if (row && billable && Number.isFinite(startMs)) {
     const est: Estimate | undefined =
       typeof last.cost_est_usd === 'number'
         ? { usd: last.cost_est_usd, basis: 'prior', samples: 0 }

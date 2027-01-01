@@ -87,7 +87,12 @@ export async function runVerdict(rawArgs: string[]): Promise<number> {
     job,
     task_kind: typeof start?.kind === 'string' ? start.kind : 'unknown',
     accepted,
-    cost_usd: typeof end?.cost_usd === 'number' ? end.cost_usd : 0
+    cost_usd:
+      typeof end?.cost_usd === 'number'
+        ? end.cost_usd
+        : start?.billing === 'free' || start?.billing === 'subscription'
+          ? 0
+          : undefined
   })
   console.log(`VERDICT ${job} ${word}`)
   return 0

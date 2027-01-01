@@ -108,3 +108,47 @@ test('a chain that ends with no attempt is still found by wait and incident add'
   expect(inc.stderr).not.toContain('unknown job')
   expect(inc.code).toBe(0)
 }, 30000)
+
+test('a limit recorded while waiting for a trial slot prevents the next start', async () => {
+  const sb = trialSandbox()
+  sb.script({ 'fake3/f1-trial': ['ok_slow', 'ok'] })
+  const first = sb.start(pinned(sb), { env: { FAKE_SLEEP_S: '2' } })
+  await waitFor(() => sb.ledger().some((e) => e.event === 'job_start'))
+  const second = sb.start(pinned(sb))
+  await waitFor(() => readdirSync(join(sb.home, 'run')).filter((f) => f.endsWith('.lease')).length === 2)
+  sb.seed([
+    {
+      ts: BASE,
+      event: 'limit_hit',
+      harness: 'fake3',
+      model: '*',
+      scope: 'account',
+      outcome: 'credits_exhausted',
+      source: 'backoff',
+      until: '2026-11-15T03:00:00Z'
+    }
+  ])
+  expect((await first.done()).code).toBe(0)
+  const result = await second.done()
+  expect(result.stdout).toContain('fake3/f1-trial not started (cooling down')
+  expect(sb.ledger().filter((e) => e.event === 'job_start')).toHaveLength(1)
+}, 30000)
+
+test('a trial model that was busy is asked again when nothing else can run', async () => {
+  const sb = trialSandbox()
+  sb.catalogPrivate('harness,model,status\n')
+  sb.catalog(
+    'harness,model,efforts,tier,billing,price_in,price_cached,price_out,price_call,min_brief_bytes,data_class,status,family,aliases,upstream,climb,as_of,notes\n' +
+      'fake3,f1-trial,,1,free,,,,,0,any,trial,f1-trial,,,,,\nfake2,f1-c,,1,subscription,,,,,0,any,active,f1-c,,,,,\n'
+  )
+  sb.script({ 'fake3/f1-trial': ['ok_slow', 'ok'], 'fake2/f1-c': ['credits_exhausted'] })
+  const first = sb.start(pinned(sb), { env: { FAKE_SLEEP_S: '3' } })
+  await waitFor(() => sb.ledger().some((e) => e.event === 'job_start'))
+  const args = pinned(sb).filter((a) => a !== '--pin')
+  const second = await sb.fanout([...args, '--no-paid'])
+  expect((await first.done()).code).toBe(0)
+  expect(second.stdout).not.toContain('exhausted. Tried')
+  expect(second.code).toBe(0)
+  const starts = sb.ledger().filter((e) => e.event === 'job_start')
+  expect(starts.at(-1)?.model).toBe('f1-trial')
+}, 60000)

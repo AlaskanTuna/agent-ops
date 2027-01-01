@@ -91,6 +91,7 @@ test('a limit is skipped and tried again', async () => {
   expect(first).toHaveLength(1)
   expect(first[0]).toMatchObject({ result: 'skipped' })
   expect(sb.learned('state.jsonl').some((l) => l.kind === 'smoke')).toBe(false)
+  sb.at('2026-11-15T01:16:00Z')
   await smokeOnly(sb)
   const second = smokeEvents(sb)
   expect(second).toHaveLength(2)
@@ -113,25 +114,61 @@ test('paid rows are never smoke-tested', async () => {
   expect(full.stdout).toContain('NEW (paid, promoted on first use): fake2/f1-paid')
 }, 60000)
 
-test('per-call rows are capped at 3 per upkeep with 2 turns each', async () => {
+test('per-call trials wait for first use without a smoke worker', async () => {
   const sb = sandbox().at(BASE)
-  let csv = HEADER
-  csv += 'fake,f1-a,medium|low,1,subscription,,,,,0,any,active,f1-a,,,,,\n'
-  csv += 'fake2,f1-c,medium|low,1,subscription,,,,,0,any,active,f1-c,,,,,\n'
-  for (let n = 1; n <= 5; n++) {
-    csv += `fake3,f1-call-${n},,1,per_call,,,,2,6000,any,trial,f1-call-${n},,,,,\n`
+  sb.catalogPrivate('harness,model,status\nfake3,f1-call,trial\nfake3,f1-trial,retired\n')
+  expect((await smokeOnly(sb)).code).toBe(0)
+  expect(jobStarts(sb)).toEqual([])
+  expect((await sb.fanout(['status'])).stdout).toContain('NEW (paid, promoted on first use): fake3/f1-call')
+}, 30000)
+
+for (const key of ['fake2/f1-paid', 'fake3/f1-call']) {
+  for (const args of [['run'], ['run', '--pin'], ['pick'], ['run', '--detach']]) {
+    test(`--no-paid refuses trial ${key} in ${args.join(' ')}`, async () => {
+      const sb = sandbox().at(BASE)
+      sb.catalogPrivate('harness,model,status\nfake2,f1-paid,trial\nfake3,f1-call,trial\n')
+      const r = await sb.fanout([
+        ...args,
+        '--brief',
+        sb.brief('x'.repeat(6100)),
+        '--dir',
+        sb.repo,
+        '--kind',
+        'transcribe',
+        '--model',
+        key,
+        '--no-paid'
+      ])
+      expect(jobStarts(sb)).toEqual([])
+      expect(r.code).toBe(3)
+      expect(r.stdout).toContain(`REFUSED ${key} costs money and --no-paid is set`)
+    }, 30000)
   }
-  sb.catalog(csv)
-  const script: Record<string, string[]> = {}
-  for (let n = 1; n <= 5; n++) script[`fake3/f1-call-${n}`] = ['smoke_ok']
-  sb.script(script)
-  await smokeOnly(sb)
-  const first = jobStarts(sb).filter((e) => e.billing === 'per_call')
-  expect(first).toHaveLength(3)
-  for (const j of first) expect(j).toMatchObject({ billing: 'per_call', calls_est: 2 })
-  await smokeOnly(sb)
-  expect(jobStarts(sb).filter((e) => e.billing === 'per_call')).toHaveLength(5)
-}, 120000)
+}
+
+test('a named free trial still respects its cooldown', async () => {
+  const sb = sandbox().at(BASE)
+  const args = runArgs(sb, ['--model', 'fake3/f1-trial', '--no-paid', '--pin'])
+  sb.seed([
+    {
+      ts: BASE,
+      event: 'limit_hit',
+      harness: 'fake3',
+      model: 'f1-trial',
+      scope: 'model',
+      outcome: 'rate_limited',
+      source: 'backoff',
+      until: '2026-11-15T01:15:00Z'
+    }
+  ])
+  const refused = await sb.fanout(args)
+  expect(refused.stdout).toContain('REFUSED fake3/f1-trial is cooling down')
+  expect(jobStarts(sb)).toEqual([])
+  sb.at('2026-11-15T01:16:00Z')
+  sb.script({ 'fake3/f1-trial': ['ok'] })
+  expect((await sb.fanout(args)).code).toBe(0)
+  expect(jobStarts(sb).map((e) => e.model)).toEqual(['f1-trial'])
+}, 30000)
 
 test('a trial paid row is the last candidate of its tier', async () => {
   const sb = sandbox().at(BASE)
@@ -259,3 +296,28 @@ test('status counts', async () => {
   const s = await sb.fanout(['status', '--brief'])
   expect(s.stdout).toContain('SMOKE pass=1 fail=1 pending=0')
 }, 60000)
+
+test('naming a trial does not waive the minimum brief size', async () => {
+  const sb = sandbox().at(BASE)
+  sb.catalogPrivate('harness,model,status\nfake3,f1-call,trial\n')
+  const args = runArgs(sb, ['--model', 'fake3/f1-call'])
+  const pinned = await sb.fanout([...args, '--pin'])
+  expect(pinned.code).toBe(3)
+  expect(pinned.stdout).toContain('minimum 6000 bytes')
+  expect(jobStarts(sb)).toEqual([])
+  // Without --pin the name is a starting point, and pick shows where a run goes.
+  const pick = await sb.fanout(['pick', ...args.slice(1)])
+  expect(pick.stderr).toContain('fake3/f1-call is not eligible for this brief (minimum 6000 bytes)')
+  expect(pick.stdout).toMatch(/^PICK harness=fake model=f1-a/)
+  sb.script({ 'fake/f1-a': ['ok'] })
+  const run = await sb.fanout(args)
+  expect(run.stdout).toContain('FALLBACK fake3/f1-call not started')
+  expect(jobStarts(sb).map((e) => e.model)).toEqual(['f1-a'])
+})
+
+test('a trial that needs a longer brief than the daily test is left alone', async () => {
+  const sb = sandbox().at(BASE)
+  sb.catalog(HEADER + 'fake,f1-big,medium|low,1,free,,,,,60000,any,trial,f1-big,,,,,\n')
+  expect((await smokeOnly(sb)).code).toBe(0)
+  expect(smokeEvents(sb)).toEqual([])
+}, 30000)

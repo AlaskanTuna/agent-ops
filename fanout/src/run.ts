@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { adapterFor } from './adapters/index'
 import { detectCaller } from './caller'
 import { kindInfo, type CatalogRow, loadCatalog } from './catalog'
-import { chunkClass, rowClass } from './dataclass'
+import { chunkClass } from './dataclass'
 import { defaultScope } from './classify'
 import { billableCost, billableCostAsync, estimate, estimateLine, type Estimate } from './cost'
 import { appendEvent, readEvents } from './events'
@@ -16,7 +16,16 @@ import { acquireLease, leasePath } from './lease'
 import { reapStaleLeases } from './reaper'
 import { dataDir } from './paths'
 import { selfArgv } from './self'
-import { applyEffort, candidates, nextCandidate, nextRung, resolveModel, type PickInput } from './pick'
+import {
+  applyEffort,
+  candidates,
+  nextCandidate,
+  namedRefusal,
+  nextRung,
+  refusalReason,
+  resolveModel,
+  type PickInput
+} from './pick'
 import { formatLocalHM, noChangeDetail, noChangeNote, renderBlock, type PreFallback, type RenderExtra } from './result'
 import {
   appendLearned,
@@ -157,6 +166,11 @@ function chainLogTail(path: string): string {
   }
 }
 
+/** A pinned active model on cooldown ends with a failure block that `wait` can find, not a refusal. */
+function waitablePin(row: CatalogRow, reason: string, pin?: boolean): boolean {
+  return pin === true && row.status === 'active' && reason.startsWith('is cooling down')
+}
+
 export async function runDetached(o: RunOptions, passthrough: string[]): Promise<{ code: number; block: string }> {
   const briefText = readFileSync(o.brief, 'utf8')
   const briefBytes = Buffer.byteLength(briefText, 'utf8')
@@ -168,15 +182,23 @@ export async function runDetached(o: RunOptions, passthrough: string[]): Promise
   await reapStaleLeases()
   for (const w of warnings) console.error(w)
   const actualClass = o.dataClass ?? chunkClass(o.dir)
-  const upstreamOf = (row: { harness: string; model: string }) => adapterFor(row.harness).upstream?.(row.model)
-  const list = candidates(rows, {
+  const named = o.model ? resolveModel(rows, o.model, o.harness) : undefined
+  const input: PickInput = {
     kind: o.kind,
-    startTier: o.startTier,
+    startTier: o.startTier ?? named?.tier,
     briefBytes,
     dataClass: actualClass,
-    upstreamOf
-  })
-  if (list.length === 0) {
+    noPaid: o.noPaid,
+    named
+  }
+  const reason = named && namedRefusal(named, input, o.pin)
+  if (named && reason && !waitablePin(named, reason, o.pin)) {
+    const block = `REFUSED ${named.harness}/${named.model} ${reason}`
+    console.log(block)
+    return { code: 3, block }
+  }
+  const list = candidates(rows, input)
+  if (list.length === 0 && !reason) {
     console.log('REFUSED no eligible candidate')
     return { code: 3, block: 'REFUSED no eligible candidate' }
   }
@@ -245,7 +267,7 @@ function recordFirstUse(
   session: string | undefined,
   repo: string
 ): void {
-  if (row.status !== 'trial' || row.billing !== 'paid') return
+  if (row.status !== 'trial' || (row.billing !== 'paid' && row.billing !== 'per_call')) return
   const key = `${row.harness}/${row.model}`
   if (readLearned().firstUse.has(key)) return
   if (outcome !== 'ok' && outcome !== 'no_effect' && outcome !== 'worker_error') return
@@ -289,7 +311,6 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
   for (const w of warnings) console.error(w)
   const dir = o.dir
   const actualClass = o.dataClass ?? chunkClass(dir)
-  const upstreamOf = (row: { harness: string; model: string }) => adapterFor(row.harness).upstream?.(row.model)
   if (o.escalateFrom) {
     const prior = readEvents(nowMs() - 30 * 24 * 3600 * 1000).find(
       (e) => e.event === 'job_start' && e.job === o.escalateFrom
@@ -306,7 +327,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         tier: typeof prior.tier === 'number' ? prior.tier : 1
       },
       rows,
-      { kind: o.kind, briefBytes, dataClass: actualClass, noPaid: o.noPaid, upstreamOf }
+      { kind: o.kind, briefBytes, dataClass: actualClass, noPaid: o.noPaid }
     )
     if (rung === 'top') {
       console.log('REFUSED already at the top tier')
@@ -324,11 +345,6 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
     console.error(`unknown model ${o.model}`)
     return { code: 2, block: '', root: o.root ?? '' }
   }
-  if (startRow && actualClass === 'private' && rowClass(startRow, adapterFor(startRow.harness)) === 'public-only') {
-    const block = `REFUSED ${startRow.harness}/${startRow.model} is public-only and this chunk is private`
-    console.log(block)
-    return { code: 3, block, root: o.root ?? '' }
-  }
   // --pin never uses another model: remember the row it names.
   const pinnedRow: CatalogRow | undefined = o.pin ? startRow : undefined
   const pickInput = (): PickInput => ({
@@ -338,8 +354,14 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
     briefBytes,
     dataClass: actualClass,
     noPaid: o.noPaid,
-    upstreamOf
+    named: startRow
   })
+  const reason = startRow && namedRefusal(startRow, pickInput(), o.pin)
+  if (startRow && reason && !waitablePin(startRow, reason, o.pin)) {
+    const block = `REFUSED ${startRow.harness}/${startRow.model} ${reason}`
+    console.log(block)
+    return { code: 3, block, root: o.root ?? '' }
+  }
   let list = candidates(rows, pickInput())
   let expectedKey = o.expect
   if (o.model && startRow && !o.expect) expectedKey = `${startRow.harness}/${startRow.model}`
@@ -352,15 +374,12 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
   if (expectedKey) {
     let reason: string | undefined
     if (!expectedRow) reason = 'not in the catalog'
-    else if (expectedRow.status === 'retired') reason = 'retired'
-    else if (!inList(expectedRow) && expectedRow.status !== 'trial') {
-      const cooling = coolingOf(readState(nowMs()), expectedRow)
-      reason = cooling ? `cooling down until ${formatLocalHM(cooling.until)}, ${cooling.outcome}` : 'not routable'
-    }
+    else if (!inList(expectedRow))
+      reason = refusalReason(expectedRow, pickInput())?.replace(/^is /, '') ?? 'not routable'
     const startKey = startRow ? `${startRow.harness}/${startRow.model}` : undefined
     if (reason && startKey === expectedKey) startRow = undefined
     if (reason && startKey !== expectedKey) {
-      const start = startRow && (inList(startRow) || startRow.status === 'trial') ? startRow : list[0]?.row
+      const start = startRow && inList(startRow) ? startRow : list[0]?.row
       if (start) {
         preFallback = {
           expected: expectedKey,
@@ -370,7 +389,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         }
       }
     } else if (!reason && expectedRow && startRow && startKey !== expectedKey) {
-      if (inList(startRow) || startRow.status === 'trial') {
+      if (inList(startRow)) {
         preFallback = {
           expected: expectedKey,
           reason: 'overridden by --model',
@@ -397,8 +416,6 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
     const idx = list.findIndex((c) => c.row.harness === positioned.harness && c.row.model === positioned.model)
     if (idx >= 0) {
       list = list.slice(idx)
-    } else if (positioned.status === 'trial') {
-      list = [{ row: positioned, effort: positioned.efforts[0] ?? '' }, ...list]
     } else {
       startRow = undefined
     }
@@ -573,6 +590,11 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       if (signal) return interrupted()
       const next = nextCandidate(list, tried, skippedHarness, deferred)
       if (!next) {
+        // A trial row that was busy before may be free now. Ask again before giving up.
+        if (deferred.size > 0 && nextCandidate(list, tried, skippedHarness, new Set())) {
+          deferred.clear()
+          continue
+        }
         const now = nowMs()
         const full = candidates(rows, { ...pickInput(), includeCooling: true }).filter(
           (c) => !skippedHarness.has(c.row.harness)
@@ -582,7 +604,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           full.map((c) => c.row)
         )
         if (target && !waited && !o.pin && target.until - now < 30 * 60 * 1000) {
-          const waitS = Math.max(1, Math.round((target.until - now) / 1000))
+          const waitS = Math.max(1, Math.ceil((target.until - now) / 1000))
           console.error(`WAIT ${waitS}s until ${formatLocalHM(target.until)}`)
           await sleepClock(waitS * 1000, () => signal !== undefined)
           if (signal) continue
@@ -599,6 +621,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           list = candidates(rows, pickInput())
           continue
         }
+        for (const sk of pendingSkips) notes.push(`NOTE ${sk.from} not started (${sk.reason})`)
         const triedText = attempts.map((a) => `${a.harness}/${a.model} (${a.outcome})`).join(', ')
         const failedText = `FAILED all candidates exhausted. Tried: ${triedText}`
         if (attempt === 0) recordNoAttempt(root, dir, failedText)
@@ -644,8 +667,12 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
       const trialKey = halfOpenTrialKey(readState(nowMs()), next.row)
       // An unproven trial row takes at most one concurrent job: claim it
       // atomically, and route elsewhere while another chain holds it.
-      const gated = next.row.status === 'trial' && trialStanding(next.row, readLearned(), nowMs()) === 'trial-last'
+      const gated = next.row.status === 'trial' && trialStanding(next.row, readLearned(), nowMs()) !== 'promoted'
       const heldKey = trialKey ?? (gated ? gateRowKey : undefined)
+      if (activeTrial && activeTrial !== heldKey) {
+        releaseTrial(activeTrial)
+        activeTrial = undefined
+      }
       if (heldKey && !takeTrial(heldKey)) {
         const another = nextCandidate(list, tried, skippedHarness, new Set([...deferred, gateRowKey]))
         if (another) {
@@ -684,6 +711,26 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           return { code: signal === 'SIGTERM' ? 143 : signal === 'SIGINT' ? 130 : 1, block, root }
         }
       }
+      // The previous attempt or a concurrent chain may have cooled the whole account.
+      const fresh = loadCatalog().rows.find((r) => r.harness === next.row.harness && r.model === next.row.model)
+      const input = pickInput()
+      // A planned retry can continue its own first use even after a no-effect verdict.
+      if (pendingReason === 'retry') input.named = next.row
+      const denied = fresh && refusalReason(fresh, input)
+      if (!fresh || denied) {
+        if (heldKey) releaseTrial(heldKey)
+        activeTrial = undefined
+        tried.add(gateRowKey)
+        pendingSkips.push({ from: gateRowKey, reason: denied?.replace(/^is /, '') ?? 'not in the catalog' })
+        pendingReason = 'fallback'
+        briefFile = workerBrief
+        turnsNow = maxTurns
+        continue
+      }
+      next.row =
+        fresh.status === 'trial' && trialStanding(fresh, readLearned(), nowMs()) === 'promoted'
+          ? { ...fresh, status: 'active' }
+          : fresh
       attempt += 1
       const job = attempt === 1 ? root : newId()
       finalJob = job
@@ -873,7 +920,9 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         } catch {
           logUsage = undefined
         }
-        const interruptCost = billableCost(next.row, est, logUsage, 'computed from the worker log')
+        const interruptCost = billable
+          ? billableCost(next.row, est, logUsage, 'computed from the worker log')
+          : undefined
         appendEvent({
           v: 1,
           ts: nowIso(),
@@ -887,7 +936,7 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
           detail,
           exit: out.exit,
           duration_s: durationS,
-          ...interruptCost.fields,
+          ...interruptCost?.fields,
           caller,
           ...(session !== undefined ? { session } : {}),
           ...(terminal !== undefined ? { terminal } : {}),
@@ -1040,8 +1089,8 @@ export async function runChain(o: RunOptions): Promise<{ code: number; block: st
         finishAttempt()
         const failed =
           outcome === 'job_error'
-            ? `FAILED job_error: ${classified.match ?? 'job_error'}. The chunk is too large or malformed for this model; split it, or run: fanout run --escalate-from ${finalJob}`
-            : `FAILED no_effect: the worker exited 0 but changed no file. Read LOG=${logOut}, then re-brief, or run: fanout run --escalate-from ${finalJob}`
+            ? `FAILED job_error: ${classified.match ?? 'job_error'}. The chunk is too large or malformed for this model; split it, or run: fanout run --escalate-from ${finalJob}${o.noPaid ? ' --no-paid' : ''}`
+            : `FAILED no_effect: the worker exited 0 but changed no file. Read LOG=${logOut}, then re-brief, or run: fanout run --escalate-from ${finalJob}${o.noPaid ? ' --no-paid' : ''}`
         const block = liveBlock(
           root,
           {
